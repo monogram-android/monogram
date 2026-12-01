@@ -198,6 +198,22 @@ pub struct ChatDto {
     /// `channel.autotranslation`.
     #[uniffi(default = false)]
     pub autotranslation: bool,
+    #[uniffi(default = false)]
+    pub is_scam: bool,
+    #[uniffi(default = false)]
+    pub is_fake: bool,
+    #[uniffi(default = None)]
+    pub emoji_status_until: Option<i64>,
+    #[uniffi(default = None)]
+    pub mute_until: Option<i32>,
+    #[uniffi(default = None)]
+    pub draft_text: Option<String>,
+    #[uniffi(default = None)]
+    pub cloud_draft: Option<CloudDraft>,
+    #[uniffi(default = None)]
+    pub last_message_sender_name: Option<String>,
+    #[uniffi(default = None)]
+    pub last_message_cache: Option<DialogPreviewCache>,
 }
 
 pub type DialogsCursorDto = mono_proto_types::dto::DialogsCursorDto;
@@ -310,6 +326,71 @@ pub struct MessageDto {
     /// `message.summary_from_language`: server marked the message summarizable.
     #[uniffi(default = None)]
     pub summary_from_language: Option<String>,
+    #[uniffi(default = None)]
+    pub photo_candidate: Option<ExactPhotoCandidate>,
+    #[uniffi(default = None)]
+    pub hidden_edit_date: Option<i64>,
+    #[uniffi(default = None)]
+    pub reply_quote_source: Option<ReplyQuoteSource>,
+    #[uniffi(default = None)]
+    pub reply_target: Option<ReplyTargetDto>,
+    #[uniffi(default = None)]
+    pub photo_save_eligible: Option<bool>,
+    #[uniffi(default = None)]
+    pub safe_to_retain: Option<bool>,
+    #[uniffi(default = None)]
+    pub from_rank: Option<String>,
+    #[uniffi(default = None)]
+    pub reply_sender_name: Option<String>,
+    #[uniffi(default = None)]
+    pub reply_media_kind: Option<String>,
+}
+
+pub type DialogPreviewCache = mono_proto_types::message::DialogPreviewCache;
+
+#[uniffi::remote(Enum)]
+pub enum DialogPreviewCache {
+    Omit,
+    Text {
+        edit_date: Option<i64>,
+    },
+    Media {
+        label: String,
+        edit_date: Option<i64>,
+    },
+}
+
+pub type ExactPhotoCandidate = mono_proto_types::message::ExactPhotoCandidate;
+
+#[uniffi::remote(Record)]
+pub struct ExactPhotoCandidate {
+    pub photo_id: i64,
+    pub thumb_size: String,
+    pub file_size: i64,
+}
+
+pub type ReplyTargetDto = mono_proto_types::message::ReplyTargetDto;
+
+#[uniffi::remote(Record)]
+pub struct ReplyTargetDto {
+    pub peer_id: i64,
+    pub message_id: Option<i32>,
+}
+
+pub type ReplyQuoteSource = mono_proto_types::message::ReplyQuoteSource;
+
+#[uniffi::remote(Enum)]
+pub enum ReplyQuoteSource {
+    Explicit,
+    Derived,
+}
+
+pub type InlineWebThumbnailDto = mono_proto_types::dto::InlineWebThumbnailDto;
+
+#[uniffi::remote(Record)]
+pub struct InlineWebThumbnailDto {
+    pub url: String,
+    pub access_hash: i64,
 }
 
 pub type MessagesPageDto = mono_proto_types::dto::MessagesPageDto;
@@ -331,9 +412,7 @@ pub struct SavedGifDto {
     pub height: Option<i32>,
 }
 
-pub type ForumTopicDto = mono_proto_types::dto::ForumTopicDto;
-
-#[uniffi::remote(Record)]
+#[derive(uniffi::Record)]
 pub struct ForumTopicDto {
     pub id: i32,
     pub title: String,
@@ -351,14 +430,48 @@ pub struct ForumTopicDto {
     pub short: bool,
     pub deleted: bool,
     pub last_message_preview: Option<String>,
+    #[uniffi(default = None)]
+    pub mute_until: Option<i32>,
+    #[uniffi(default = false)]
+    pub has_notify_settings: bool,
 }
 
-pub type ForumTopicsPageDto = mono_proto_types::dto::ForumTopicsPageDto;
-
-#[uniffi::remote(Record)]
+#[derive(uniffi::Record)]
 pub struct ForumTopicsPageDto {
     pub count: i32,
     pub topics: Vec<ForumTopicDto>,
+}
+
+impl From<mono_proto_types::dto::ForumTopicsPageDto> for ForumTopicsPageDto {
+    fn from(page: mono_proto_types::dto::ForumTopicsPageDto) -> Self {
+        Self {
+            count: page.count,
+            topics: page
+                .topics
+                .into_iter()
+                .map(|topic| ForumTopicDto {
+                    id: topic.id,
+                    title: topic.title,
+                    icon_color: topic.icon_color,
+                    icon_emoji_id: topic.icon_emoji_id,
+                    top_message: topic.top_message,
+                    date: topic.date,
+                    unread_count: topic.unread_count,
+                    unread_mentions_count: topic.unread_mentions_count,
+                    unread_reactions_count: topic.unread_reactions_count,
+                    read_inbox_max_id: topic.read_inbox_max_id,
+                    pinned: topic.pinned,
+                    closed: topic.closed,
+                    hidden: topic.hidden,
+                    short: topic.short,
+                    deleted: topic.deleted,
+                    last_message_preview: topic.last_message_preview,
+                    mute_until: topic.mute_until.flatten(),
+                    has_notify_settings: topic.mute_until.is_some(),
+                })
+                .collect(),
+        }
+    }
 }
 
 pub type DiscussionDto = mono_proto_types::dto::DiscussionDto;
@@ -367,6 +480,8 @@ pub type DiscussionDto = mono_proto_types::dto::DiscussionDto;
 pub struct DiscussionDto {
     pub chat_id: i64,
     pub message_id: i32,
+    #[uniffi(default = None)]
+    pub read_inbox_max_id: Option<i32>,
 }
 
 pub type ReactionChoiceDto = mono_proto_types::dto::ReactionChoiceDto;
@@ -449,6 +564,15 @@ pub enum UpdateEventDto {
         poll_id: i64,
     },
     ChatsChanged,
+    ChannelHistoryLost {
+        chat_id: i64,
+    },
+    MessagePinsChanged {
+        chat_id: i64,
+    },
+    DialogPinsChanged {
+        folder_id: i32,
+    },
     FoldersChanged,
     DraftChanged {
         draft: crate::dto::CloudDraft,
@@ -482,6 +606,7 @@ pub enum UpdateEventDto {
     PeerTyping {
         chat_id: i64,
         user_id: i64,
+        thread_id: Option<i32>,
         typing: bool,
         action: String,
     },
@@ -493,6 +618,11 @@ pub enum UpdateEventDto {
     PeerEmojiStatus {
         user_id: i64,
         document_id: Option<i64>,
+        until: Option<i64>,
+    },
+    PeerDisplayNameChanged {
+        user_id: i64,
+        title: Option<String>,
     },
     ReadInbox {
         chat_id: i64,
@@ -546,9 +676,7 @@ pub struct UpdateBatchDto {
     pub channel_pts_after: Vec<ChannelCursorDto>,
 }
 
-pub type UpdateDrainDto = mono_proto_types::dto::UpdateDrainDto;
-
-#[uniffi::remote(Record)]
+#[derive(uniffi::Record)]
 pub struct UpdateDrainDto {
     pub batches: Vec<UpdateBatchDto>,
     pub live_events: Vec<UpdateEventDto>,
@@ -644,6 +772,8 @@ pub struct InlineBotResultDto {
     pub url: Option<String>,
     pub document_id: Option<i64>,
     pub thumb_cache_key: Option<String>,
+    #[uniffi(default = None)]
+    pub proxied_thumbnail: Option<InlineWebThumbnailDto>,
 }
 
 pub type InlineBotResultsDto = mono_proto_types::dto::InlineBotResultsDto;

@@ -13,8 +13,19 @@ import org.monogram.network.bridge.message.toModel as toMessageModel
  * request a refresh, so they map to nothing and the caller schedules the fetch.
  */
 internal fun UpdateEventDto.toMtprotoUpdates(): List<MtprotoUpdate> = when (val event = this) {
-    is UpdateEventDto.ChatsChanged, is UpdateEventDto.FoldersChanged -> {
+    is UpdateEventDto.ChatsChanged,
+    is UpdateEventDto.FoldersChanged,
+    is UpdateEventDto.DialogPinsChanged,
+    is UpdateEventDto.PeerDisplayNameChanged -> {
         emptyList()
+    }
+
+    is UpdateEventDto.ChannelHistoryLost -> {
+        listOf(MtprotoUpdate.Ignored("channel_difference_too_long:${event.chatId}"))
+    }
+
+    is UpdateEventDto.MessagePinsChanged -> {
+        listOf(MtprotoUpdate.MessagePinsChanged(PeerId(event.chatId)))
     }
 
     is UpdateEventDto.OutgoingMessageAcknowledged -> {
@@ -80,6 +91,7 @@ internal fun UpdateEventDto.toMtprotoUpdates(): List<MtprotoUpdate> = when (val 
                 userId = PeerId(event.userId),
                 typing = event.typing,
                 action = event.action.ifBlank { if (event.typing) "typing" else "" },
+                threadId = event.threadId,
             ),
         )
     }

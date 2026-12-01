@@ -465,6 +465,18 @@ internal class UpdatesPump(
         for ((index, event) in events.withIndex()) {
             if (!core.isCurrentHandle(handle)) return
             when (event) {
+                is UpdateEventDto.ChatsChanged,
+                is UpdateEventDto.ChannelHistoryLost,
+                is UpdateEventDto.DialogPinsChanged,
+                is UpdateEventDto.PeerDisplayNameChanged -> {
+                    chatsInvalidation.invalidate()
+                    core.dialogSnapshotGeneration.incrementAndGet()
+                    premiumRefreshPending = true
+                }
+
+                else -> Unit
+            }
+            when (event) {
                 is UpdateEventDto.SyncState -> {
                     if (event.isSyncing) {
                         completionHandle = 0L
@@ -476,12 +488,6 @@ internal class UpdatesPump(
                     } else {
                         completionHandle = handle
                     }
-                }
-
-                is UpdateEventDto.ChatsChanged -> {
-                    chatsInvalidation.invalidate()
-                    core.dialogSnapshotGeneration.incrementAndGet()
-                    premiumRefreshPending = true
                 }
 
                 is UpdateEventDto.FoldersChanged -> {

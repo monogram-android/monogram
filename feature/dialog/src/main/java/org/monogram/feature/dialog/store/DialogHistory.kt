@@ -60,15 +60,16 @@ internal suspend fun DialogExecutor.hydratePinned(generation: Int = historyGen) 
     rememberPinned()
 }
 
-internal fun DialogExecutor.loadPinned() {
-    if (pinnedRequested) return
-    if (snapshot().pinnedMessages.isNotEmpty()) {
+internal fun DialogExecutor.loadPinned(force: Boolean = false) {
+    if (!force && pinnedRequested) return
+    if (!force && snapshot().pinnedMessages.isNotEmpty()) {
         pinnedRequested = true
         rememberPinned()
         return
     }
     pinnedRequested = true
-    work.launch {
+    pinnedLoadJob?.cancel()
+    pinnedLoadJob = work.launch {
         when (val result = client.getPinnedMessages(chatId)) {
             is Outcome.Ok -> {
                 emit(Msg.Pinned(result.value))

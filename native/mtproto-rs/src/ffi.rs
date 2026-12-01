@@ -537,6 +537,7 @@ pub fn get_forum_topics(
         offset_topic,
         limit,
     )
+    .map(Into::into)
 }
 
 #[uniffi::export]
@@ -545,7 +546,7 @@ pub fn get_forum_topics_by_id(
     chat_id: i64,
     topic_ids: Vec<i32>,
 ) -> Result<ForumTopicsPageDto, MtprotoError> {
-    mono_proto_client::dispatch::get_forum_topics_by_id(handle, chat_id, topic_ids)
+    mono_proto_client::dispatch::get_forum_topics_by_id(handle, chat_id, topic_ids).map(Into::into)
 }
 
 #[uniffi::export]
@@ -1286,7 +1287,12 @@ pub fn clear_active_dialog(handle: u64) -> Result<(), MtprotoError> {
 
 #[uniffi::export]
 pub fn drain_updates(handle: u64) -> Result<UpdateDrainDto, MtprotoError> {
-    mono_proto_client::updates::drain_updates(handle)
+    let drain = mono_proto_client::updates::drain_updates(handle)?;
+    Ok(UpdateDrainDto {
+        batches: drain.batches,
+        live_events: drain.live_events,
+        replay_required: drain.replay_required,
+    })
 }
 
 #[uniffi::export]

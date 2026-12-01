@@ -126,6 +126,7 @@ internal class DialogExecutor(
 
     internal var activeOlderRequestId: Int? = null
     internal var pinnedRequested = false
+    internal var pinnedLoadJob: Job? = null
     internal var cachedOlderTail: List<Message> = emptyList()
 
     internal val olderPageAdmission = HistoryPageAdmission()
@@ -248,9 +249,14 @@ internal class DialogExecutor(
                 }
 
                 is MtprotoUpdate.PeerTyping -> {
-                    if (update.chatId == chatId) {
+                    val threadId = update.threadId
+                    if (update.chatId == chatId && (threadId == null || threadId == ForumIo.historyThreadId(threadTopMsgId))) {
                         applyTyping(update.userId, update.typing, update.action)
                     }
+                }
+
+                is MtprotoUpdate.MessagePinsChanged -> {
+                    if (update.chatId == chatId) loadPinned(force = true)
                 }
 
                 is MtprotoUpdate.UnreadMentions, is MtprotoUpdate.UnreadReactions, is MtprotoUpdate.UnreadMentionsDelta, is MtprotoUpdate.UnreadReactionsDelta -> {

@@ -441,6 +441,44 @@ class DialogForumStoreTest {
         }
 
     @Test
+    fun messagePinsChangedReloadsPreviouslyLoadedPins() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val chatId = PeerId(5)
+            val pin = Message(
+                id = MessageId(chatId, 7),
+                senderId = null,
+                text = "Pinned",
+                date = 1L,
+                outgoing = false,
+            )
+            val client = FakeClient().apply {
+                history = listOf(pin)
+                pinned = listOf(pin)
+            }
+            val store = DialogStoreFactory(
+                DefaultStoreFactory(),
+                client,
+                FakeWarmup(),
+                sessionStore = null,
+                chatId = chatId,
+                seedIsForum = false,
+                mainContext = dispatcher,
+                markupContext = dispatcher,
+            ).create()
+            try {
+                runCurrent()
+                assertEquals(listOf(pin.id), store.state.pinnedMessages.map { it.id })
+                client.pinned = emptyList()
+                client.events.emit(MtprotoUpdate.MessagePinsChanged(chatId))
+                runCurrent()
+                assertTrue(store.state.pinnedMessages.isEmpty())
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
     fun rememberedHistoryPaintsBeforeRpc() =
         runBlocking {
             val gate = CompletableDeferred<Unit>()

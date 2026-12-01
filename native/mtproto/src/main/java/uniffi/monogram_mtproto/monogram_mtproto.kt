@@ -3011,6 +3011,22 @@ data class ChatDto (
      * `channel.autotranslation`.
      */
     var `autotranslation`: kotlin.Boolean = false
+    ,
+    var `isScam`: kotlin.Boolean = false
+    ,
+    var `isFake`: kotlin.Boolean = false
+    ,
+    var `emojiStatusUntil`: kotlin.Long? = null
+    ,
+    var `muteUntil`: kotlin.Int? = null
+    ,
+    var `draftText`: kotlin.String? = null
+    ,
+    var `cloudDraft`: CloudDraft? = null
+    ,
+    var `lastMessageSenderName`: kotlin.String? = null
+    ,
+    var `lastMessageCache`: DialogPreviewCache? = null
 
 ){
 
@@ -3066,6 +3082,14 @@ public object FfiConverterTypeChatDto: FfiConverterRustBuffer<ChatDto> {
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalLong.read(buf),
+            FfiConverterOptionalInt.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalTypeCloudDraft.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalTypeDialogPreviewCache.read(buf),
         )
     }
 
@@ -3108,7 +3132,15 @@ public object FfiConverterTypeChatDto: FfiConverterRustBuffer<ChatDto> {
             FfiConverterInt.allocationSize(value.`unreadReactionsCount`) +
             FfiConverterBoolean.allocationSize(value.`canManageTopics`) +
             FfiConverterBoolean.allocationSize(value.`translationsDisabled`) +
-            FfiConverterBoolean.allocationSize(value.`autotranslation`)
+            FfiConverterBoolean.allocationSize(value.`autotranslation`) +
+            FfiConverterBoolean.allocationSize(value.`isScam`) +
+            FfiConverterBoolean.allocationSize(value.`isFake`) +
+            FfiConverterOptionalLong.allocationSize(value.`emojiStatusUntil`) +
+            FfiConverterOptionalInt.allocationSize(value.`muteUntil`) +
+            FfiConverterOptionalString.allocationSize(value.`draftText`) +
+            FfiConverterOptionalTypeCloudDraft.allocationSize(value.`cloudDraft`) +
+            FfiConverterOptionalString.allocationSize(value.`lastMessageSenderName`) +
+            FfiConverterOptionalTypeDialogPreviewCache.allocationSize(value.`lastMessageCache`)
     )
 
     override fun write(value: ChatDto, buf: ByteBuffer) {
@@ -3151,6 +3183,14 @@ public object FfiConverterTypeChatDto: FfiConverterRustBuffer<ChatDto> {
             FfiConverterBoolean.write(value.`canManageTopics`, buf)
             FfiConverterBoolean.write(value.`translationsDisabled`, buf)
             FfiConverterBoolean.write(value.`autotranslation`, buf)
+            FfiConverterBoolean.write(value.`isScam`, buf)
+            FfiConverterBoolean.write(value.`isFake`, buf)
+            FfiConverterOptionalLong.write(value.`emojiStatusUntil`, buf)
+            FfiConverterOptionalInt.write(value.`muteUntil`, buf)
+            FfiConverterOptionalString.write(value.`draftText`, buf)
+            FfiConverterOptionalTypeCloudDraft.write(value.`cloudDraft`, buf)
+            FfiConverterOptionalString.write(value.`lastMessageSenderName`, buf)
+            FfiConverterOptionalTypeDialogPreviewCache.write(value.`lastMessageCache`, buf)
     }
 }
 
@@ -3767,6 +3807,8 @@ data class DiscussionDto (
     var `chatId`: kotlin.Long
     ,
     var `messageId`: kotlin.Int
+    ,
+    var `readInboxMaxId`: kotlin.Int? = null
 
 ){
 
@@ -3785,17 +3827,63 @@ public object FfiConverterTypeDiscussionDto: FfiConverterRustBuffer<DiscussionDt
         return DiscussionDto(
             FfiConverterLong.read(buf),
             FfiConverterInt.read(buf),
+            FfiConverterOptionalInt.read(buf),
         )
     }
 
     override fun allocationSize(value: DiscussionDto) = (
             FfiConverterLong.allocationSize(value.`chatId`) +
-            FfiConverterInt.allocationSize(value.`messageId`)
+            FfiConverterInt.allocationSize(value.`messageId`) +
+            FfiConverterOptionalInt.allocationSize(value.`readInboxMaxId`)
     )
 
     override fun write(value: DiscussionDto, buf: ByteBuffer) {
             FfiConverterLong.write(value.`chatId`, buf)
             FfiConverterInt.write(value.`messageId`, buf)
+            FfiConverterOptionalInt.write(value.`readInboxMaxId`, buf)
+    }
+}
+
+
+
+data class ExactPhotoCandidate (
+    var `photoId`: kotlin.Long
+    ,
+    var `thumbSize`: kotlin.String
+    ,
+    var `fileSize`: kotlin.Long
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeExactPhotoCandidate: FfiConverterRustBuffer<ExactPhotoCandidate> {
+    override fun read(buf: ByteBuffer): ExactPhotoCandidate {
+        return ExactPhotoCandidate(
+            FfiConverterLong.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ExactPhotoCandidate) = (
+            FfiConverterLong.allocationSize(value.`photoId`) +
+            FfiConverterString.allocationSize(value.`thumbSize`) +
+            FfiConverterLong.allocationSize(value.`fileSize`)
+    )
+
+    override fun write(value: ExactPhotoCandidate, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`photoId`, buf)
+            FfiConverterString.write(value.`thumbSize`, buf)
+            FfiConverterLong.write(value.`fileSize`, buf)
     }
 }
 
@@ -3934,6 +4022,10 @@ data class ForumTopicDto (
     var `deleted`: kotlin.Boolean
     ,
     var `lastMessagePreview`: kotlin.String?
+    ,
+    var `muteUntil`: kotlin.Int? = null
+    ,
+    var `hasNotifySettings`: kotlin.Boolean = false
 
 ){
 
@@ -3966,6 +4058,8 @@ public object FfiConverterTypeForumTopicDto: FfiConverterRustBuffer<ForumTopicDt
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalInt.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -3985,7 +4079,9 @@ public object FfiConverterTypeForumTopicDto: FfiConverterRustBuffer<ForumTopicDt
             FfiConverterBoolean.allocationSize(value.`hidden`) +
             FfiConverterBoolean.allocationSize(value.`short`) +
             FfiConverterBoolean.allocationSize(value.`deleted`) +
-            FfiConverterOptionalString.allocationSize(value.`lastMessagePreview`)
+            FfiConverterOptionalString.allocationSize(value.`lastMessagePreview`) +
+            FfiConverterOptionalInt.allocationSize(value.`muteUntil`) +
+            FfiConverterBoolean.allocationSize(value.`hasNotifySettings`)
     )
 
     override fun write(value: ForumTopicDto, buf: ByteBuffer) {
@@ -4005,6 +4101,8 @@ public object FfiConverterTypeForumTopicDto: FfiConverterRustBuffer<ForumTopicDt
             FfiConverterBoolean.write(value.`short`, buf)
             FfiConverterBoolean.write(value.`deleted`, buf)
             FfiConverterOptionalString.write(value.`lastMessagePreview`, buf)
+            FfiConverterOptionalInt.write(value.`muteUntil`, buf)
+            FfiConverterBoolean.write(value.`hasNotifySettings`, buf)
     }
 }
 
@@ -4215,6 +4313,8 @@ data class InlineBotResultDto (
     var `documentId`: kotlin.Long?
     ,
     var `thumbCacheKey`: kotlin.String?
+    ,
+    var `proxiedThumbnail`: InlineWebThumbnailDto? = null
 
 ){
 
@@ -4238,6 +4338,7 @@ public object FfiConverterTypeInlineBotResultDto: FfiConverterRustBuffer<InlineB
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalLong.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalTypeInlineWebThumbnailDto.read(buf),
         )
     }
 
@@ -4248,7 +4349,8 @@ public object FfiConverterTypeInlineBotResultDto: FfiConverterRustBuffer<InlineB
             FfiConverterOptionalString.allocationSize(value.`description`) +
             FfiConverterOptionalString.allocationSize(value.`url`) +
             FfiConverterOptionalLong.allocationSize(value.`documentId`) +
-            FfiConverterOptionalString.allocationSize(value.`thumbCacheKey`)
+            FfiConverterOptionalString.allocationSize(value.`thumbCacheKey`) +
+            FfiConverterOptionalTypeInlineWebThumbnailDto.allocationSize(value.`proxiedThumbnail`)
     )
 
     override fun write(value: InlineBotResultDto, buf: ByteBuffer) {
@@ -4259,6 +4361,7 @@ public object FfiConverterTypeInlineBotResultDto: FfiConverterRustBuffer<InlineB
             FfiConverterOptionalString.write(value.`url`, buf)
             FfiConverterOptionalLong.write(value.`documentId`, buf)
             FfiConverterOptionalString.write(value.`thumbCacheKey`, buf)
+            FfiConverterOptionalTypeInlineWebThumbnailDto.write(value.`proxiedThumbnail`, buf)
     }
 }
 
@@ -4312,6 +4415,44 @@ public object FfiConverterTypeInlineBotResultsDto: FfiConverterRustBuffer<Inline
             FfiConverterOptionalString.write(value.`nextOffset`, buf)
             FfiConverterInt.write(value.`cacheTime`, buf)
             FfiConverterSequenceTypeInlineBotResultDto.write(value.`results`, buf)
+    }
+}
+
+
+
+data class InlineWebThumbnailDto (
+    var `url`: kotlin.String
+    ,
+    var `accessHash`: kotlin.Long
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeInlineWebThumbnailDto: FfiConverterRustBuffer<InlineWebThumbnailDto> {
+    override fun read(buf: ByteBuffer): InlineWebThumbnailDto {
+        return InlineWebThumbnailDto(
+            FfiConverterString.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: InlineWebThumbnailDto) = (
+            FfiConverterString.allocationSize(value.`url`) +
+            FfiConverterLong.allocationSize(value.`accessHash`)
+    )
+
+    override fun write(value: InlineWebThumbnailDto, buf: ByteBuffer) {
+            FfiConverterString.write(value.`url`, buf)
+            FfiConverterLong.write(value.`accessHash`, buf)
     }
 }
 
@@ -4636,6 +4777,24 @@ data class MessageDto (
      * `message.summary_from_language`: server marked the message summarizable.
      */
     var `summaryFromLanguage`: kotlin.String? = null
+    ,
+    var `photoCandidate`: ExactPhotoCandidate? = null
+    ,
+    var `hiddenEditDate`: kotlin.Long? = null
+    ,
+    var `replyQuoteSource`: ReplyQuoteSource? = null
+    ,
+    var `replyTarget`: ReplyTargetDto? = null
+    ,
+    var `photoSaveEligible`: kotlin.Boolean? = null
+    ,
+    var `safeToRetain`: kotlin.Boolean? = null
+    ,
+    var `fromRank`: kotlin.String? = null
+    ,
+    var `replySenderName`: kotlin.String? = null
+    ,
+    var `replyMediaKind`: kotlin.String? = null
 
 ){
 
@@ -4689,6 +4848,15 @@ public object FfiConverterTypeMessageDto: FfiConverterRustBuffer<MessageDto> {
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalBoolean.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalTypeExactPhotoCandidate.read(buf),
+            FfiConverterOptionalLong.read(buf),
+            FfiConverterOptionalTypeReplyQuoteSource.read(buf),
+            FfiConverterOptionalTypeReplyTargetDto.read(buf),
+            FfiConverterOptionalBoolean.read(buf),
+            FfiConverterOptionalBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -4729,7 +4897,16 @@ public object FfiConverterTypeMessageDto: FfiConverterRustBuffer<MessageDto> {
             FfiConverterBoolean.allocationSize(value.`forumTopic`) +
             FfiConverterOptionalString.allocationSize(value.`senderPhotoCacheKey`) +
             FfiConverterOptionalBoolean.allocationSize(value.`mediaPreviewRestricted`) +
-            FfiConverterOptionalString.allocationSize(value.`summaryFromLanguage`)
+            FfiConverterOptionalString.allocationSize(value.`summaryFromLanguage`) +
+            FfiConverterOptionalTypeExactPhotoCandidate.allocationSize(value.`photoCandidate`) +
+            FfiConverterOptionalLong.allocationSize(value.`hiddenEditDate`) +
+            FfiConverterOptionalTypeReplyQuoteSource.allocationSize(value.`replyQuoteSource`) +
+            FfiConverterOptionalTypeReplyTargetDto.allocationSize(value.`replyTarget`) +
+            FfiConverterOptionalBoolean.allocationSize(value.`photoSaveEligible`) +
+            FfiConverterOptionalBoolean.allocationSize(value.`safeToRetain`) +
+            FfiConverterOptionalString.allocationSize(value.`fromRank`) +
+            FfiConverterOptionalString.allocationSize(value.`replySenderName`) +
+            FfiConverterOptionalString.allocationSize(value.`replyMediaKind`)
     )
 
     override fun write(value: MessageDto, buf: ByteBuffer) {
@@ -4770,6 +4947,15 @@ public object FfiConverterTypeMessageDto: FfiConverterRustBuffer<MessageDto> {
             FfiConverterOptionalString.write(value.`senderPhotoCacheKey`, buf)
             FfiConverterOptionalBoolean.write(value.`mediaPreviewRestricted`, buf)
             FfiConverterOptionalString.write(value.`summaryFromLanguage`, buf)
+            FfiConverterOptionalTypeExactPhotoCandidate.write(value.`photoCandidate`, buf)
+            FfiConverterOptionalLong.write(value.`hiddenEditDate`, buf)
+            FfiConverterOptionalTypeReplyQuoteSource.write(value.`replyQuoteSource`, buf)
+            FfiConverterOptionalTypeReplyTargetDto.write(value.`replyTarget`, buf)
+            FfiConverterOptionalBoolean.write(value.`photoSaveEligible`, buf)
+            FfiConverterOptionalBoolean.write(value.`safeToRetain`, buf)
+            FfiConverterOptionalString.write(value.`fromRank`, buf)
+            FfiConverterOptionalString.write(value.`replySenderName`, buf)
+            FfiConverterOptionalString.write(value.`replyMediaKind`, buf)
     }
 }
 
@@ -5672,6 +5858,44 @@ public object FfiConverterTypeReadReceiptConfigDto: FfiConverterRustBuffer<ReadR
             FfiConverterInt.write(value.`chatReadMarkExpirePeriod`, buf)
             FfiConverterInt.write(value.`pmReadDateExpirePeriod`, buf)
             FfiConverterBoolean.write(value.`fromServer`, buf)
+    }
+}
+
+
+
+data class ReplyTargetDto (
+    var `peerId`: kotlin.Long
+    ,
+    var `messageId`: kotlin.Int?
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeReplyTargetDto: FfiConverterRustBuffer<ReplyTargetDto> {
+    override fun read(buf: ByteBuffer): ReplyTargetDto {
+        return ReplyTargetDto(
+            FfiConverterLong.read(buf),
+            FfiConverterOptionalInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ReplyTargetDto) = (
+            FfiConverterLong.allocationSize(value.`peerId`) +
+            FfiConverterOptionalInt.allocationSize(value.`messageId`)
+    )
+
+    override fun write(value: ReplyTargetDto, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`peerId`, buf)
+            FfiConverterOptionalInt.write(value.`messageId`, buf)
     }
 }
 
@@ -6648,6 +6872,107 @@ public object FfiConverterTypeWallpaperDto: FfiConverterRustBuffer<WallpaperDto>
 
 
 
+sealed class DialogPreviewCache {
+
+    object Omit : DialogPreviewCache()
+
+
+    data class Text(
+        val `editDate`: kotlin.Long?) : DialogPreviewCache()
+
+    {
+
+
+        companion object
+    }
+
+    data class Media(
+        val `label`: kotlin.String,
+        val `editDate`: kotlin.Long?) : DialogPreviewCache()
+
+    {
+
+
+        companion object
+    }
+
+
+
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeDialogPreviewCache : FfiConverterRustBuffer<DialogPreviewCache>{
+    override fun read(buf: ByteBuffer): DialogPreviewCache {
+        return when(buf.getInt()) {
+            1 -> DialogPreviewCache.Omit
+            2 -> DialogPreviewCache.Text(
+                FfiConverterOptionalLong.read(buf),
+                )
+            3 -> DialogPreviewCache.Media(
+                FfiConverterString.read(buf),
+                FfiConverterOptionalLong.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: DialogPreviewCache): ULong = when(value) {
+        is DialogPreviewCache.Omit -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is DialogPreviewCache.Text -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterOptionalLong.allocationSize(value.`editDate`)
+            )
+        }
+        is DialogPreviewCache.Media -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`label`)
+                + FfiConverterOptionalLong.allocationSize(value.`editDate`)
+            )
+        }
+    }
+
+    override fun write(value: DialogPreviewCache, buf: ByteBuffer) {
+        when(value) {
+            is DialogPreviewCache.Omit -> {
+                buf.putInt(1)
+                Unit
+            }
+            is DialogPreviewCache.Text -> {
+                buf.putInt(2)
+                FfiConverterOptionalLong.write(value.`editDate`, buf)
+                Unit
+            }
+            is DialogPreviewCache.Media -> {
+                buf.putInt(3)
+                FfiConverterString.write(value.`label`, buf)
+                FfiConverterOptionalLong.write(value.`editDate`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
 
 
 sealed class MtprotoException: kotlin.Exception() {
@@ -6925,6 +7250,40 @@ public object FfiConverterTypeQrLoginDto : FfiConverterRustBuffer<QrLoginDto>{
 
 
 
+
+enum class ReplyQuoteSource {
+
+    EXPLICIT,
+    DERIVED;
+
+
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeReplyQuoteSource: FfiConverterRustBuffer<ReplyQuoteSource> {
+    override fun read(buf: ByteBuffer) = try {
+        ReplyQuoteSource.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: ReplyQuoteSource) = 4UL
+
+    override fun write(value: ReplyQuoteSource, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
 sealed class UpdateEventDto {
 
     data class PollChanged(
@@ -6938,6 +7297,33 @@ sealed class UpdateEventDto {
 
     object ChatsChanged : UpdateEventDto()
 
+
+    data class ChannelHistoryLost(
+        val `chatId`: kotlin.Long) : UpdateEventDto()
+
+    {
+
+
+        companion object
+    }
+
+    data class MessagePinsChanged(
+        val `chatId`: kotlin.Long) : UpdateEventDto()
+
+    {
+
+
+        companion object
+    }
+
+    data class DialogPinsChanged(
+        val `folderId`: kotlin.Int) : UpdateEventDto()
+
+    {
+
+
+        companion object
+    }
 
     object FoldersChanged : UpdateEventDto()
 
@@ -7022,6 +7408,7 @@ sealed class UpdateEventDto {
     data class PeerTyping(
         val `chatId`: kotlin.Long,
         val `userId`: kotlin.Long,
+        val `threadId`: kotlin.Int?,
         val `typing`: kotlin.Boolean,
         val `action`: kotlin.String) : UpdateEventDto()
 
@@ -7044,7 +7431,18 @@ sealed class UpdateEventDto {
 
     data class PeerEmojiStatus(
         val `userId`: kotlin.Long,
-        val `documentId`: kotlin.Long?) : UpdateEventDto()
+        val `documentId`: kotlin.Long?,
+        val `until`: kotlin.Long?) : UpdateEventDto()
+
+    {
+
+
+        companion object
+    }
+
+    data class PeerDisplayNameChanged(
+        val `userId`: kotlin.Long,
+        val `title`: kotlin.String?) : UpdateEventDto()
 
     {
 
@@ -7151,78 +7549,93 @@ public object FfiConverterTypeUpdateEventDto : FfiConverterRustBuffer<UpdateEven
                 FfiConverterLong.read(buf),
                 )
             2 -> UpdateEventDto.ChatsChanged
-            3 -> UpdateEventDto.FoldersChanged
-            4 -> UpdateEventDto.DraftChanged(
+            3 -> UpdateEventDto.ChannelHistoryLost(
+                FfiConverterLong.read(buf),
+                )
+            4 -> UpdateEventDto.MessagePinsChanged(
+                FfiConverterLong.read(buf),
+                )
+            5 -> UpdateEventDto.DialogPinsChanged(
+                FfiConverterInt.read(buf),
+                )
+            6 -> UpdateEventDto.FoldersChanged
+            7 -> UpdateEventDto.DraftChanged(
                 FfiConverterTypeCloudDraft.read(buf),
                 )
-            5 -> UpdateEventDto.OutgoingMessageAcknowledged(
+            8 -> UpdateEventDto.OutgoingMessageAcknowledged(
                 FfiConverterLong.read(buf),
                 FfiConverterTypeOutgoingMessageResult.read(buf),
                 )
-            6 -> UpdateEventDto.ScheduledMessageChanged(
+            9 -> UpdateEventDto.ScheduledMessageChanged(
                 FfiConverterTypeScheduledMessageDto.read(buf),
                 )
-            7 -> UpdateEventDto.ScheduledMessagesDeleted(
+            10 -> UpdateEventDto.ScheduledMessagesDeleted(
                 FfiConverterLong.read(buf),
                 FfiConverterSequenceInt.read(buf),
                 FfiConverterOptionalSequenceInt.read(buf),
                 )
-            8 -> UpdateEventDto.NewMessage(
+            11 -> UpdateEventDto.NewMessage(
                 FfiConverterTypeMessageDto.read(buf),
                 )
-            9 -> UpdateEventDto.MessageContentInvalidated(
+            12 -> UpdateEventDto.MessageContentInvalidated(
                 FfiConverterLong.read(buf),
                 FfiConverterInt.read(buf),
                 )
-            10 -> UpdateEventDto.MessageEdited(
+            13 -> UpdateEventDto.MessageEdited(
                 FfiConverterTypeMessageDto.read(buf),
                 )
-            11 -> UpdateEventDto.MessagesDeleted(
+            14 -> UpdateEventDto.MessagesDeleted(
                 FfiConverterOptionalLong.read(buf),
                 FfiConverterSequenceInt.read(buf),
                 )
-            12 -> UpdateEventDto.PeerTyping(
+            15 -> UpdateEventDto.PeerTyping(
                 FfiConverterLong.read(buf),
                 FfiConverterLong.read(buf),
+                FfiConverterOptionalInt.read(buf),
                 FfiConverterBoolean.read(buf),
                 FfiConverterString.read(buf),
                 )
-            13 -> UpdateEventDto.PeerStatus(
+            16 -> UpdateEventDto.PeerStatus(
                 FfiConverterLong.read(buf),
                 FfiConverterOptionalString.read(buf),
                 FfiConverterOptionalLong.read(buf),
                 )
-            14 -> UpdateEventDto.PeerEmojiStatus(
+            17 -> UpdateEventDto.PeerEmojiStatus(
                 FfiConverterLong.read(buf),
                 FfiConverterOptionalLong.read(buf),
+                FfiConverterOptionalLong.read(buf),
                 )
-            15 -> UpdateEventDto.ReadInbox(
+            18 -> UpdateEventDto.PeerDisplayNameChanged(
+                FfiConverterLong.read(buf),
+                FfiConverterOptionalString.read(buf),
+                )
+            19 -> UpdateEventDto.ReadInbox(
                 FfiConverterLong.read(buf),
                 FfiConverterInt.read(buf),
                 FfiConverterInt.read(buf),
                 )
-            16 -> UpdateEventDto.ReadOutbox(
+            20 -> UpdateEventDto.ReadOutbox(
                 FfiConverterLong.read(buf),
                 FfiConverterInt.read(buf),
                 )
-            17 -> UpdateEventDto.SavedGifsChanged
-            18 -> UpdateEventDto.MessageReactions(
+            21 -> UpdateEventDto.SavedGifsChanged
+            22 -> UpdateEventDto.MessageReactions(
                 FfiConverterLong.read(buf),
                 FfiConverterInt.read(buf),
                 FfiConverterString.read(buf),
                 )
-            19 -> UpdateEventDto.DiscussionInbox(
+            23 -> UpdateEventDto.DiscussionInbox(
                 FfiConverterLong.read(buf),
                 FfiConverterInt.read(buf),
                 FfiConverterInt.read(buf),
                 )
-            20 -> UpdateEventDto.DialogsPatched(
+            24 -> UpdateEventDto.DialogsPatched(
                 FfiConverterSequenceTypeChatDto.read(buf),
                 )
-            21 -> UpdateEventDto.SyncState(
+            25 -> UpdateEventDto.SyncState(
                 FfiConverterBoolean.read(buf),
                 )
-            22 -> UpdateEventDto.Ignored(
+            26 -> UpdateEventDto.Ignored(
                 FfiConverterString.read(buf),
                 )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
@@ -7241,6 +7654,27 @@ public object FfiConverterTypeUpdateEventDto : FfiConverterRustBuffer<UpdateEven
             // Add the size for the Int that specifies the variant plus the size needed for all fields
             (
                 4UL
+            )
+        }
+        is UpdateEventDto.ChannelHistoryLost -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterLong.allocationSize(value.`chatId`)
+            )
+        }
+        is UpdateEventDto.MessagePinsChanged -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterLong.allocationSize(value.`chatId`)
+            )
+        }
+        is UpdateEventDto.DialogPinsChanged -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterInt.allocationSize(value.`folderId`)
             )
         }
         is UpdateEventDto.FoldersChanged -> {
@@ -7316,6 +7750,7 @@ public object FfiConverterTypeUpdateEventDto : FfiConverterRustBuffer<UpdateEven
                 4UL
                 + FfiConverterLong.allocationSize(value.`chatId`)
                 + FfiConverterLong.allocationSize(value.`userId`)
+                + FfiConverterOptionalInt.allocationSize(value.`threadId`)
                 + FfiConverterBoolean.allocationSize(value.`typing`)
                 + FfiConverterString.allocationSize(value.`action`)
             )
@@ -7335,6 +7770,15 @@ public object FfiConverterTypeUpdateEventDto : FfiConverterRustBuffer<UpdateEven
                 4UL
                 + FfiConverterLong.allocationSize(value.`userId`)
                 + FfiConverterOptionalLong.allocationSize(value.`documentId`)
+                + FfiConverterOptionalLong.allocationSize(value.`until`)
+            )
+        }
+        is UpdateEventDto.PeerDisplayNameChanged -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterLong.allocationSize(value.`userId`)
+                + FfiConverterOptionalString.allocationSize(value.`title`)
             )
         }
         is UpdateEventDto.ReadInbox -> {
@@ -7412,119 +7856,142 @@ public object FfiConverterTypeUpdateEventDto : FfiConverterRustBuffer<UpdateEven
                 buf.putInt(2)
                 Unit
             }
-            is UpdateEventDto.FoldersChanged -> {
+            is UpdateEventDto.ChannelHistoryLost -> {
                 buf.putInt(3)
+                FfiConverterLong.write(value.`chatId`, buf)
+                Unit
+            }
+            is UpdateEventDto.MessagePinsChanged -> {
+                buf.putInt(4)
+                FfiConverterLong.write(value.`chatId`, buf)
+                Unit
+            }
+            is UpdateEventDto.DialogPinsChanged -> {
+                buf.putInt(5)
+                FfiConverterInt.write(value.`folderId`, buf)
+                Unit
+            }
+            is UpdateEventDto.FoldersChanged -> {
+                buf.putInt(6)
                 Unit
             }
             is UpdateEventDto.DraftChanged -> {
-                buf.putInt(4)
+                buf.putInt(7)
                 FfiConverterTypeCloudDraft.write(value.`draft`, buf)
                 Unit
             }
             is UpdateEventDto.OutgoingMessageAcknowledged -> {
-                buf.putInt(5)
+                buf.putInt(8)
                 FfiConverterLong.write(value.`randomId`, buf)
                 FfiConverterTypeOutgoingMessageResult.write(value.`result`, buf)
                 Unit
             }
             is UpdateEventDto.ScheduledMessageChanged -> {
-                buf.putInt(6)
+                buf.putInt(9)
                 FfiConverterTypeScheduledMessageDto.write(value.`message`, buf)
                 Unit
             }
             is UpdateEventDto.ScheduledMessagesDeleted -> {
-                buf.putInt(7)
+                buf.putInt(10)
                 FfiConverterLong.write(value.`chatId`, buf)
                 FfiConverterSequenceInt.write(value.`messageIds`, buf)
                 FfiConverterOptionalSequenceInt.write(value.`sentMessageIds`, buf)
                 Unit
             }
             is UpdateEventDto.NewMessage -> {
-                buf.putInt(8)
+                buf.putInt(11)
                 FfiConverterTypeMessageDto.write(value.`message`, buf)
                 Unit
             }
             is UpdateEventDto.MessageContentInvalidated -> {
-                buf.putInt(9)
+                buf.putInt(12)
                 FfiConverterLong.write(value.`chatId`, buf)
                 FfiConverterInt.write(value.`messageId`, buf)
                 Unit
             }
             is UpdateEventDto.MessageEdited -> {
-                buf.putInt(10)
+                buf.putInt(13)
                 FfiConverterTypeMessageDto.write(value.`message`, buf)
                 Unit
             }
             is UpdateEventDto.MessagesDeleted -> {
-                buf.putInt(11)
+                buf.putInt(14)
                 FfiConverterOptionalLong.write(value.`chatId`, buf)
                 FfiConverterSequenceInt.write(value.`messageIds`, buf)
                 Unit
             }
             is UpdateEventDto.PeerTyping -> {
-                buf.putInt(12)
+                buf.putInt(15)
                 FfiConverterLong.write(value.`chatId`, buf)
                 FfiConverterLong.write(value.`userId`, buf)
+                FfiConverterOptionalInt.write(value.`threadId`, buf)
                 FfiConverterBoolean.write(value.`typing`, buf)
                 FfiConverterString.write(value.`action`, buf)
                 Unit
             }
             is UpdateEventDto.PeerStatus -> {
-                buf.putInt(13)
+                buf.putInt(16)
                 FfiConverterLong.write(value.`userId`, buf)
                 FfiConverterOptionalString.write(value.`status`, buf)
                 FfiConverterOptionalLong.write(value.`statusAt`, buf)
                 Unit
             }
             is UpdateEventDto.PeerEmojiStatus -> {
-                buf.putInt(14)
+                buf.putInt(17)
                 FfiConverterLong.write(value.`userId`, buf)
                 FfiConverterOptionalLong.write(value.`documentId`, buf)
+                FfiConverterOptionalLong.write(value.`until`, buf)
+                Unit
+            }
+            is UpdateEventDto.PeerDisplayNameChanged -> {
+                buf.putInt(18)
+                FfiConverterLong.write(value.`userId`, buf)
+                FfiConverterOptionalString.write(value.`title`, buf)
                 Unit
             }
             is UpdateEventDto.ReadInbox -> {
-                buf.putInt(15)
+                buf.putInt(19)
                 FfiConverterLong.write(value.`chatId`, buf)
                 FfiConverterInt.write(value.`maxId`, buf)
                 FfiConverterInt.write(value.`stillUnread`, buf)
                 Unit
             }
             is UpdateEventDto.ReadOutbox -> {
-                buf.putInt(16)
+                buf.putInt(20)
                 FfiConverterLong.write(value.`chatId`, buf)
                 FfiConverterInt.write(value.`maxId`, buf)
                 Unit
             }
             is UpdateEventDto.SavedGifsChanged -> {
-                buf.putInt(17)
+                buf.putInt(21)
                 Unit
             }
             is UpdateEventDto.MessageReactions -> {
-                buf.putInt(18)
+                buf.putInt(22)
                 FfiConverterLong.write(value.`chatId`, buf)
                 FfiConverterInt.write(value.`messageId`, buf)
                 FfiConverterString.write(value.`reactionsJson`, buf)
                 Unit
             }
             is UpdateEventDto.DiscussionInbox -> {
-                buf.putInt(19)
+                buf.putInt(23)
                 FfiConverterLong.write(value.`channelId`, buf)
                 FfiConverterInt.write(value.`topMessageId`, buf)
                 FfiConverterInt.write(value.`readMaxId`, buf)
                 Unit
             }
             is UpdateEventDto.DialogsPatched -> {
-                buf.putInt(20)
+                buf.putInt(24)
                 FfiConverterSequenceTypeChatDto.write(value.`chats`, buf)
                 Unit
             }
             is UpdateEventDto.SyncState -> {
-                buf.putInt(21)
+                buf.putInt(25)
                 FfiConverterBoolean.write(value.`isSyncing`, buf)
                 Unit
             }
             is UpdateEventDto.Ignored -> {
-                buf.putInt(22)
+                buf.putInt(26)
                 FfiConverterString.write(value.`kind`, buf)
                 Unit
             }
@@ -7826,6 +8293,38 @@ public object FfiConverterOptionalByteArray: FfiConverterRustBuffer<kotlin.ByteA
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeCloudDraft: FfiConverterRustBuffer<CloudDraft?> {
+    override fun read(buf: ByteBuffer): CloudDraft? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeCloudDraft.read(buf)
+    }
+
+    override fun allocationSize(value: CloudDraft?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeCloudDraft.allocationSize(value)
+        }
+    }
+
+    override fun write(value: CloudDraft?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeCloudDraft.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeDialogsCursorDto: FfiConverterRustBuffer<DialogsCursorDto?> {
     override fun read(buf: ByteBuffer): DialogsCursorDto? {
         if (buf.get().toInt() == 0) {
@@ -7858,6 +8357,70 @@ public object FfiConverterOptionalTypeDialogsCursorDto: FfiConverterRustBuffer<D
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeExactPhotoCandidate: FfiConverterRustBuffer<ExactPhotoCandidate?> {
+    override fun read(buf: ByteBuffer): ExactPhotoCandidate? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeExactPhotoCandidate.read(buf)
+    }
+
+    override fun allocationSize(value: ExactPhotoCandidate?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeExactPhotoCandidate.allocationSize(value)
+        }
+    }
+
+    override fun write(value: ExactPhotoCandidate?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeExactPhotoCandidate.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeInlineWebThumbnailDto: FfiConverterRustBuffer<InlineWebThumbnailDto?> {
+    override fun read(buf: ByteBuffer): InlineWebThumbnailDto? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeInlineWebThumbnailDto.read(buf)
+    }
+
+    override fun allocationSize(value: InlineWebThumbnailDto?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeInlineWebThumbnailDto.allocationSize(value)
+        }
+    }
+
+    override fun write(value: InlineWebThumbnailDto?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeInlineWebThumbnailDto.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeMessageDto: FfiConverterRustBuffer<MessageDto?> {
     override fun read(buf: ByteBuffer): MessageDto? {
         if (buf.get().toInt() == 0) {
@@ -7880,6 +8443,38 @@ public object FfiConverterOptionalTypeMessageDto: FfiConverterRustBuffer<Message
         } else {
             buf.put(1)
             FfiConverterTypeMessageDto.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeReplyTargetDto: FfiConverterRustBuffer<ReplyTargetDto?> {
+    override fun read(buf: ByteBuffer): ReplyTargetDto? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeReplyTargetDto.read(buf)
+    }
+
+    override fun allocationSize(value: ReplyTargetDto?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeReplyTargetDto.allocationSize(value)
+        }
+    }
+
+    override fun write(value: ReplyTargetDto?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeReplyTargetDto.write(value, buf)
         }
     }
 }
@@ -8008,6 +8603,70 @@ public object FfiConverterOptionalTypeVpxFrame: FfiConverterRustBuffer<VpxFrame?
         } else {
             buf.put(1)
             FfiConverterTypeVpxFrame.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeDialogPreviewCache: FfiConverterRustBuffer<DialogPreviewCache?> {
+    override fun read(buf: ByteBuffer): DialogPreviewCache? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeDialogPreviewCache.read(buf)
+    }
+
+    override fun allocationSize(value: DialogPreviewCache?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeDialogPreviewCache.allocationSize(value)
+        }
+    }
+
+    override fun write(value: DialogPreviewCache?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeDialogPreviewCache.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeReplyQuoteSource: FfiConverterRustBuffer<ReplyQuoteSource?> {
+    override fun read(buf: ByteBuffer): ReplyQuoteSource? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeReplyQuoteSource.read(buf)
+    }
+
+    override fun allocationSize(value: ReplyQuoteSource?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeReplyQuoteSource.allocationSize(value)
+        }
+    }
+
+    override fun write(value: ReplyQuoteSource?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeReplyQuoteSource.write(value, buf)
         }
     }
 }

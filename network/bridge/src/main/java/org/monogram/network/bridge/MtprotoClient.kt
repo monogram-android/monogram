@@ -90,6 +90,8 @@ sealed class MtprotoUpdate {
         val persisted: Boolean = false,
     ) : MtprotoUpdate()
 
+    data class MessagePinsChanged(val chatId: PeerId) : MtprotoUpdate()
+
     data class FoldersChanged(
         val folders: List<Folder>,
     ) : MtprotoUpdate()
@@ -99,6 +101,7 @@ sealed class MtprotoUpdate {
         val userId: PeerId,
         val typing: Boolean,
         val action: String = "",
+        val threadId: Int? = null,
     ) : MtprotoUpdate()
 
     data class PeerStatus(

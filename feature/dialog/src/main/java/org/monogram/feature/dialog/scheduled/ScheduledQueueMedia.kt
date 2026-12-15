@@ -55,7 +55,7 @@ internal fun ScheduledQueueMediaThumb(
         ?: message.message.mediaCacheKey?.let(::mediaThumbCacheKey)
     val file = rememberEnsuredFile(
         generation,
-        message to key,
+        Triple(repository, message, key),
         resolve = { key?.let { repository?.cachedFile(it) } },
         ensure = {
             val repo = repository ?: return@rememberEnsuredFile null

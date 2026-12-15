@@ -126,13 +126,18 @@ class HistoryLoadingDeviceTest {
                     emptyFlow<Unit>()
                 }
 
-                "getOlderHistoryPage", "getHistoryPage", "getHistoryPageBackground" -> {
+                "getOlderHistoryPage", "getNewerHistoryPage", "getHistoryPage", "getHistoryPageBackground" -> {
                     val limit = args!![1] as Int
                     check(limit <= 100)
                     val offset = args[2] as Int
-                    val metadata = method.name == "getOlderHistoryPage"
-                    val addOffset = if (metadata) 0 else args[4] as Int
-                    val initial = metadata && offset == 0
+                    val olderPage = method.name == "getOlderHistoryPage"
+                    val newerPage = method.name == "getNewerHistoryPage"
+                    val addOffset = when {
+                        olderPage -> 0
+                        newerPage -> -limit
+                        else -> args[4] as Int
+                    }
+                    val initial = olderPage && offset == 0
                     if (initial) {
                         historyCalls++
                     } else if (addOffset < 0) {
@@ -160,10 +165,10 @@ class HistoryLoadingDeviceTest {
                                 Outcome.Err("offline")
                             } else {
                                 val messages = rows.map(::message)
-                                if (metadata) {
-                                    Outcome.Ok(HistoryPage(messages, rows.size, rows.minOrNull()))
-                                } else {
-                                    Outcome.Ok(messages)
+                                when {
+                                    olderPage -> Outcome.Ok(HistoryPage(messages, rows.size, rows.minOrNull()))
+                                    newerPage -> Outcome.Ok(HistoryPage(messages, rows.size, rows.maxOrNull()))
+                                    else -> Outcome.Ok(messages)
                                 }
                             },
                         )

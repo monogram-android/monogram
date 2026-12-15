@@ -3,11 +3,11 @@ package org.monogram.core.models
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Account generation plus the accepted batch order. Generation 0 is an untracked
- * live edit and always applies. A repeated or older order does not.
+ * Orders batches within a journal. Native journal generations are random and
+ * identify a journal even when different accounts share a peer ID.
  */
-object IncomingOrder {
-    private val applied = ConcurrentHashMap<Long, Pair<Long, Long>>()
+private object IncomingOrder {
+    private val applied = ConcurrentHashMap<Pair<Long, Long>, Long>()
 
     fun accept(
         chatId: Long,
@@ -15,14 +15,8 @@ object IncomingOrder {
         acceptedOrder: Long,
     ): Boolean {
         if (accountGeneration == 0L) return true
-        val previous = applied[chatId]
-        if (previous != null) {
-            val (generation, order) = previous
-            if (accountGeneration < generation) return false
-            if (accountGeneration == generation && acceptedOrder < order) return false
-        }
-        applied[chatId] = accountGeneration to acceptedOrder
-        return true
+        val journalChat = accountGeneration to chatId
+        return applied.merge(journalChat, acceptedOrder, ::maxOf) == acceptedOrder
     }
 }
 

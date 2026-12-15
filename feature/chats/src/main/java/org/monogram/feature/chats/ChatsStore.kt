@@ -20,6 +20,8 @@ interface ChatsStore : Store<ChatsStore.Intent, ChatsStore.State, Nothing> {
 
         data object LoadMore : Intent
 
+        data class FolderBadgeFiltersChanged(val folders: List<Folder>) : Intent
+
         data class FolderUnderfilled(
             val folderId: Int,
             val remainingPages: Int,
@@ -78,8 +80,12 @@ interface ChatsStore : Store<ChatsStore.Intent, ChatsStore.State, Nothing> {
         val searchHasMore: Boolean = false,
         val searchError: TelegramError? = null,
         val connectionStatus: ConnectionStatus = ConnectionStatus.Idle,
+        val cachedBadgeRows: List<Chat> = emptyList(),
+        val folderBadgeCatalogRows: List<Chat> = emptyList(),
+        val folderBadgeCatalogComplete: Boolean? = null,
     ) {
-        internal fun chat(id: PeerId): Chat? = chats.firstOrNull { it.id == id }
-            ?: folderActivation?.cachedMembers?.firstOrNull { it.id == id }
+        internal fun chat(id: PeerId): Chat? =
+            chats.firstOrNull { it.id == id }
+                ?: folderActivation?.cachedMembers?.firstOrNull { it.id == id }
     }
 }

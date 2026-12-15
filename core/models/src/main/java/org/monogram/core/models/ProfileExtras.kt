@@ -1,19 +1,36 @@
 package org.monogram.core.models
 
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
+import kotlinx.serialization.json.Json
+
+@Serializable
 data class ProfileExtra(
     val phone: String? = null,
+    @SerialName("members")
     val membersCount: Int? = null,
+    @SerialName("online")
     val onlineCount: Int? = null,
+    @SerialName("common")
     val commonChatsCount: Int? = null,
+    @SerialName("bot")
     val isBot: Boolean = false,
+    @SerialName("verified")
     val isVerified: Boolean = false,
+    @SerialName("scam")
     val isScam: Boolean = false,
+    @SerialName("premium")
     val isPremium: Boolean = false,
+    @SerialName("emoji")
     val emojiStatusDocumentId: Long? = null,
     /** `null` = unknown (not a channel or not fetched). */
+    @SerialName("participants")
     val canViewParticipants: Boolean? = null,
     /** `userFull.blocked`: this account blocked the user. */
+    @SerialName("blocked")
     val blockedByMe: Boolean = false,
+    @Transient
     val chatAccess: ChatAccess? = null,
 )
 
@@ -62,23 +79,14 @@ object ProfileExtras {
     )
 
     fun serialize(extra: ProfileExtra): String? {
-        if (extra == ProfileExtra()) return null
-        val parts = mutableListOf<String>()
-        extra.phone?.takeIf { it.isNotBlank() }?.let {
-            parts += "\"phone\":\"${CompactJson.escape(it)}\""
-        }
-        extra.membersCount?.takeIf { it > 0 }?.let { parts += "\"members\":$it" }
-        extra.onlineCount?.takeIf { it > 0 }?.let { parts += "\"online\":$it" }
-        extra.commonChatsCount?.takeIf { it > 0 }?.let { parts += "\"common\":$it" }
-        if (extra.isBot) parts += "\"bot\":true"
-        if (extra.isVerified) parts += "\"verified\":true"
-        if (extra.isScam) parts += "\"scam\":true"
-        if (extra.isPremium) parts += "\"premium\":true"
-        extra.emojiStatusDocumentId?.let { parts += "\"emoji\":$it" }
-        extra.canViewParticipants?.let { parts += "\"participants\":$it" }
-        if (extra.blockedByMe) parts += "\"blocked\":true"
-        if (parts.isEmpty()) return null
-        return "{${parts.joinToString(",")}}"
+        val value = extra.copy(
+            phone = extra.phone?.takeIf { it.isNotBlank() },
+            membersCount = extra.membersCount?.takeIf { it > 0 },
+            onlineCount = extra.onlineCount?.takeIf { it > 0 },
+            commonChatsCount = extra.commonChatsCount?.takeIf { it > 0 },
+            chatAccess = null,
+        )
+        return value.takeUnless { it == ProfileExtra() }?.let { Json.encodeToString(it) }
     }
 
     fun parse(json: String?): ProfileExtra {

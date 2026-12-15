@@ -6,10 +6,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import org.monogram.core.common.Outcome
 import org.monogram.core.common.TelegramCredentials
+import org.monogram.core.models.PeerId
 import org.monogram.mtproto.MtprotoNative
 import org.monogram.mtproto.MtprotoNativeLoader
 import org.monogram.network.bridge.chat.ChatOps
 import org.monogram.network.bridge.media.MediaOps
+import org.monogram.network.bridge.message.HistoryPage
 import org.monogram.network.bridge.message.MessageOps
 import org.monogram.network.bridge.notify.NotifyOps
 import org.monogram.network.bridge.profile.ProfileOps
@@ -82,4 +84,20 @@ class BridgedMtprotoClient internal constructor(
     override suspend fun isLocallyAuthorized(): Outcome<Boolean> = apis.core.isLocallyAuthorized()
 
     override suspend fun isAuthorized(): Outcome<Boolean> = apis.core.isAuthorized()
+
+    internal suspend fun consumePreparedDialogHistory(chatId: PeerId, limit: Int): Outcome<HistoryPage> =
+        apis.message.getInitialDialogHistoryPage(chatId, limit)
+
+    internal fun cancelPreparedDialogHistory() = apis.message.discardPreparedDialogHistory()
+}
+
+suspend fun MtprotoClient.getInitialDialogHistoryPage(chatId: PeerId, limit: Int): Outcome<HistoryPage> =
+    if (this is BridgedMtprotoClient) {
+        consumePreparedDialogHistory(chatId, limit)
+    } else {
+        getOlderHistoryPage(chatId, limit, offsetId = 0)
+    }
+
+fun MtprotoClient.discardPreparedDialogHistory() {
+    (this as? BridgedMtprotoClient)?.cancelPreparedDialogHistory()
 }

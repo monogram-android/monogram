@@ -34,6 +34,7 @@ class TextEntitiesTest {
         val json = """[{"kind":"diff_replace","offset":3,"length":5,"text":"old\ntext"}]"""
         val parsed = TextEntities.parse(json)
         assertEquals("old\ntext", parsed.single().oldText)
+        assertEquals(json, TextEntities.serialize(parsed))
         assertEquals(parsed, TextEntities.parse(TextEntities.serialize(parsed)))
     }
 

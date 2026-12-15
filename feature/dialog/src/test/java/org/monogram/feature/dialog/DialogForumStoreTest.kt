@@ -244,7 +244,7 @@ class DialogForumStoreTest {
                         peer,
                         text = "unsupported draft",
                         date = 20,
-                        hasUnsupportedContent = true
+                        hasUnsupportedContent = true,
                     ),
                 )
             val client = FakeClient()
@@ -445,27 +445,30 @@ class DialogForumStoreTest {
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
             val chatId = PeerId(5)
-            val pin = Message(
-                id = MessageId(chatId, 7),
-                senderId = null,
-                text = "Pinned",
-                date = 1L,
-                outgoing = false,
-            )
-            val client = FakeClient().apply {
-                history = listOf(pin)
-                pinned = listOf(pin)
-            }
-            val store = DialogStoreFactory(
-                DefaultStoreFactory(),
-                client,
-                FakeWarmup(),
-                sessionStore = null,
-                chatId = chatId,
-                seedIsForum = false,
-                mainContext = dispatcher,
-                markupContext = dispatcher,
-            ).create()
+            val pin =
+                Message(
+                    id = MessageId(chatId, 7),
+                    senderId = null,
+                    text = "Pinned",
+                    date = 1L,
+                    outgoing = false,
+                )
+            val client =
+                FakeClient().apply {
+                    history = listOf(pin)
+                    pinned = listOf(pin)
+                }
+            val store =
+                DialogStoreFactory(
+                    DefaultStoreFactory(),
+                    client,
+                    FakeWarmup(),
+                    sessionStore = null,
+                    chatId = chatId,
+                    seedIsForum = false,
+                    mainContext = dispatcher,
+                    markupContext = dispatcher,
+                ).create()
             try {
                 runCurrent()
                 assertEquals(listOf(pin.id), store.state.pinnedMessages.map { it.id })
@@ -1274,7 +1277,7 @@ class DialogForumStoreTest {
                     assertEquals(1, client.emojiConfigCalls)
                     assertEquals(
                         if (premium) emptyList<Long>() else listOf(42L),
-                        client.emojiFreeCalls
+                        client.emojiFreeCalls,
                     )
                     assertEquals(
                         2,
@@ -1535,17 +1538,18 @@ class DialogForumStoreTest {
                 store.accept(
                     DialogStore.Intent.VisibleRead(
                         11,
-                        atLiveEdge = isHistoryLiveEdge(
-                            firstVisibleIndex = 1,
-                            canScrollBackward = true
-                        ),
+                        atLiveEdge =
+                            isHistoryLiveEdge(
+                                firstVisibleIndex = 1,
+                                canScrollBackward = true,
+                            ),
                     ),
                 )
                 advanceUntilIdle()
                 assertEquals(
                     "reads=${client.readIds} messages=${store.state.messages.map { it.id.id }}",
                     listOf(11),
-                    client.readIds
+                    client.readIds,
                 )
                 assertEquals(11, store.state.readInboxMaxId)
                 assertEquals(1, store.state.unreadCount)
@@ -1573,25 +1577,25 @@ class DialogForumStoreTest {
             try {
                 client.events.emit(
                     MtprotoUpdate.NewMessage(
-                        client.topicMessage(10).copy(senderId = null)
-                    )
+                        client.topicMessage(10).copy(senderId = null),
+                    ),
                 )
                 client.events.emit(
                     MtprotoUpdate.NewMessage(
-                        client.topicMessage(11).copy(senderId = null)
-                    )
+                        client.topicMessage(11).copy(senderId = null),
+                    ),
                 )
                 client.events.emit(
                     MtprotoUpdate.NewMessage(
-                        client.topicMessage(12).copy(senderId = null)
-                    )
+                        client.topicMessage(12).copy(senderId = null),
+                    ),
                 )
                 store.accept(DialogStore.Intent.VisibleRead(11, atLiveEdge = true))
                 advanceUntilIdle()
                 assertEquals(
                     "reads=${client.readIds} messages=${store.state.messages.map { it.id.id }}",
                     listOf(12),
-                    client.readIds
+                    client.readIds,
                 )
                 assertEquals(12, store.state.readInboxMaxId)
                 assertEquals(0, store.state.unreadCount)
@@ -1663,7 +1667,7 @@ class DialogForumStoreTest {
                 assertEquals(
                     "reads=${client.readIds} messages=${store.state.messages.map { it.id.id }}",
                     listOf(11),
-                    client.readIds
+                    client.readIds,
                 )
             } finally {
                 store.dispose()
@@ -1924,7 +1928,7 @@ class DialogForumStoreTest {
                             ),
                             topicMessage(9).copy(
                                 mediaKind = "poll",
-                                fileName = """{"q":"Private","a":[]}"""
+                                fileName = """{"q":"Private","a":[]}""",
                             ),
                         )
                 }
@@ -2030,7 +2034,7 @@ class DialogForumStoreTest {
                     .topicMessage(8)
                     .copy(
                         mediaKind = "poll",
-                        fileName = """{"q":"Fixture","id":"123","n":0,"a":[]}"""
+                        fileName = """{"q":"Fixture","id":"123","n":0,"a":[]}""",
                     )
             val newer = before.copy(fileName = """{"q":"Fixture","id":"123","n":20,"a":[]}""")
             val gate = CompletableDeferred<Unit>()
@@ -3175,7 +3179,8 @@ class DialogForumStoreTest {
                 assertEquals("ada", client.lastResolve)
                 assertEquals(
                     listOf(7L, 11L, 99L),
-                    store.state.mentionCandidates.map { it.peerId.value })
+                    store.state.mentionCandidates.map { it.peerId.value },
+                )
                 assertEquals(null, store.state.inlineQuery)
             } finally {
                 store.dispose()
@@ -3660,15 +3665,31 @@ class DialogForumStoreTest {
         }
 
     @Test
-    fun dateJumpInvalidatesInFlightNewerRequest() =
+    fun centeredAndDateJumpsInvalidateInFlightNewerRequests() =
         runTest {
             val dispatcher = UnconfinedTestDispatcher(testScheduler)
-            val newerGate = CompletableDeferred<Unit>()
+            val centeredJumpGate = CompletableDeferred<Unit>()
+            val dateJumpGate = CompletableDeferred<Unit>()
             val client =
-                FakeClient().apply {
+                object : FakeClient() {
+                    override suspend fun getNewerHistoryPage(
+                        chatId: PeerId,
+                        limit: Int,
+                        offsetId: Int,
+                    ): Outcome<HistoryPage> {
+                        val gate =
+                            when (offsetId) {
+                                100 -> centeredJumpGate
+                                300 -> dateJumpGate
+                                else -> error("unexpected newer offset $offsetId")
+                            }
+                        gate.await()
+                        return Outcome.Ok(HistoryPage(listOf(topicMessage(offsetId + 1)), 1, offsetId + 1))
+                    }
+                }.apply {
                     history = (1..80).reversed().map { topicMessage(it) }
-                    historyPage = (401..440).reversed().map { topicMessage(it) }
-                    historyPageGate = newerGate
+                    jumpPage = listOf(topicMessage(100))
+                    historyPagesByOffset = mapOf(300 to listOf(topicMessage(300)))
                 }
             val store =
                 DialogStoreFactory(
@@ -3688,12 +3709,25 @@ class DialogForumStoreTest {
                 store.accept(DialogStore.Intent.LoadNewer)
                 advanceUntilIdle()
                 assertTrue(store.state.loadingNewer)
-                store.accept(DialogStore.Intent.JumpToDate(43))
+                store.accept(DialogStore.Intent.JumpToMessage(300))
                 advanceUntilIdle()
-                newerGate.complete(Unit)
+                centeredJumpGate.complete(Unit)
                 advanceUntilIdle()
                 assertFalse(store.state.loadingNewer)
-                assertEquals(401, store.state.messages.minOf { it.id.id })
+                assertTrue(store.state.hasNewer)
+                assertEquals(listOf(300), store.state.messages.map { it.id.id })
+
+                store.accept(DialogStore.Intent.LoadNewer)
+                advanceUntilIdle()
+                assertTrue(store.state.loadingNewer)
+                client.jumpPage = listOf(client.topicMessage(600))
+                store.accept(DialogStore.Intent.JumpToDate(43))
+                advanceUntilIdle()
+                dateJumpGate.complete(Unit)
+                advanceUntilIdle()
+                assertFalse(store.state.loadingNewer)
+                assertTrue(store.state.hasNewer)
+                assertEquals(listOf(600), store.state.messages.map { it.id.id })
             } finally {
                 store.dispose()
             }
@@ -3917,7 +3951,7 @@ class DialogForumStoreTest {
                             "Dialog",
                             lastMessageId = 2,
                             unreadCount = 1,
-                            readInboxMaxId = 1
+                            readInboxMaxId = 1,
                         )
                     storedMessages[chatId.value] = rows
                     latestSlice =
@@ -3951,8 +3985,8 @@ class DialogForumStoreTest {
                         id = chatId,
                         kind = "user",
                         title = "Stale",
-                        isBot = true
-                    )
+                        isBot = true,
+                    ),
                 )
                 runCurrent()
                 assertFalse(store.state.isBot)
@@ -4361,10 +4395,10 @@ class DialogForumStoreTest {
                             Chat(
                                 id = PeerId(5),
                                 title = "Group",
-                                accessKnown = true
-                            )
-                        )
-                    )
+                                accessKnown = true,
+                            ),
+                        ),
+                    ),
                 )
                 advanceUntilIdle()
                 store.accept(DialogStore.Intent.Send("same text"))
@@ -4722,6 +4756,50 @@ class DialogForumStoreTest {
                 store.dispose()
             }
         }
+
+    @Test
+    fun checklistEditStatePreservesLegacyPayload() {
+        val legacy =
+            """{"v":1,"chat":-1000000000005,"thread":4,"id":8,"date":1700000000000,"list":"{\"title\":\"Shop\"}","item":7,"text":"New \"title\"\n\\done\t","entities":"[{\"t\":\"bold\",\"o\":0,\"l\":3}]","markdown":true}"""
+        val state = ChecklistEditState(
+            chatId = -1000000000005L,
+            threadId = 4,
+            messageId = 8,
+            date = 1700000000000L,
+            checklistJson = """{"title":"Shop"}""",
+            itemId = 7,
+            draft = "New \"title\"\n\\done\t",
+            entitiesJson = """[{"t":"bold","o":0,"l":3}]""",
+            markdown = true,
+        )
+        assertEquals(state, ChecklistEditState.decode(legacy))
+        assertEquals(legacy, state.encode())
+        assertEquals(state, ChecklistEditState.decode(state.encode()))
+
+        val optional = state.copy(itemId = null, entitiesJson = null, markdown = false)
+        val encoded = optional.encode()
+        assertTrue(encoded.contains("\"item\":null"))
+        assertTrue(encoded.contains("\"entities\":null"))
+        assertTrue(encoded.contains("\"markdown\":false"))
+        assertEquals(optional, ChecklistEditState.decode(encoded))
+        assertEquals(
+            optional,
+            ChecklistEditState.decode(
+                encoded.replace("\"item\":null,", "")
+                    .replace("\"entities\":null,", "")
+                    .replace(",\"markdown\":false", ""),
+            ),
+        )
+        assertEquals(
+            optional,
+            ChecklistEditState.decode(
+                encoded.replace("\"item\":null", "\"item\":\"invalid\"")
+                    .replace("\"entities\":null", "\"entities\":false")
+                    .replace("\"markdown\":false", "\"markdown\":\"true\",\"future\":{}"),
+            ),
+        )
+        assertNull(ChecklistEditState.decode(legacy.replace("\"v\":1", "\"v\":2")))
+    }
 
     @Test
     fun checklistTitleEditWaitsForAuthorityAndPreservesEditorAfterFailure() =
@@ -5247,6 +5325,109 @@ class DialogForumStoreTest {
         }
 
     @Test
+    fun newerPagingPaintsMappedRowsAndResumesFromBoundedRawProgress() =
+        runTest {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val offsets = mutableListOf<Int>()
+            val client =
+                object : FakeClient() {
+                    var acceptShortPage = false
+
+                    override suspend fun getNewerHistoryPage(
+                        chatId: PeerId,
+                        limit: Int,
+                        offsetId: Int,
+                    ): Outcome<HistoryPage> {
+                        offsets += offsetId
+                        return Outcome.Ok(
+                            when (offsetId) {
+                                100 -> HistoryPage(
+                                    listOf(topicMessage(140), topicMessage(100).copy(text = "duplicate")),
+                                    limit,
+                                    180,
+                                )
+                                180, 260, 340 -> HistoryPage(emptyList(), limit, offsetId + limit)
+                                420 -> if (acceptShortPage) {
+                                    HistoryPage(listOf(topicMessage(421)), 1, 421)
+                                } else {
+                                    HistoryPage(listOf(topicMessage(420)), limit, 420)
+                                }
+                                else -> error("unexpected newer offset $offsetId")
+                            },
+                        )
+                    }
+                }.apply {
+                    history = listOf(topicMessage(500))
+                    jumpPage = listOf(topicMessage(100))
+                }
+            val warmup =
+                FakeWarmup().apply {
+                    newerSliceGate = CompletableDeferred(Unit)
+                    newerSliceRows = listOf(client.topicMessage(400))
+                    newerSliceCovered = false
+                }
+            val store =
+                DialogStoreFactory(
+                    DefaultStoreFactory(),
+                    client,
+                    warmup = warmup,
+                    sessionStore = null,
+                    chatId = PeerId(5),
+                    seedIsForum = false,
+                    mainContext = dispatcher,
+                    markupContext = dispatcher,
+                ).create()
+            try {
+                advanceUntilIdle()
+                store.accept(DialogStore.Intent.JumpToDate(42))
+                advanceUntilIdle()
+
+                store.accept(DialogStore.Intent.NewerViewport(nearEdge = true))
+                advanceUntilIdle()
+                assertEquals(listOf(100), offsets)
+                assertEquals(listOf(400, 140, 100), store.state.messages.map { it.id.id })
+                assertEquals("msg100", store.state.messages.last().text)
+                assertTrue(warmup.upserted.any { it.id.id == 140 })
+                assertFalse(warmup.upserted.any { it.text == "duplicate" })
+                assertTrue(store.state.hasNewer)
+
+                store.accept(DialogStore.Intent.NewerViewport(nearEdge = true))
+                advanceUntilIdle()
+                assertEquals(listOf(100, 180, 260, 340), offsets)
+                assertTrue(store.state.hasNewer)
+                assertFalse(store.state.loadingNewer)
+                store.accept(DialogStore.Intent.NewerViewport(nearEdge = true))
+                advanceUntilIdle()
+                assertEquals(4, offsets.size)
+
+                store.accept(DialogStore.Intent.LoadNewer)
+                advanceUntilIdle()
+                assertEquals(listOf(100, 180, 260, 340, 420), offsets)
+                assertEquals(listOf(400, 140, 100), store.state.messages.map { it.id.id })
+                assertTrue(store.state.hasNewer)
+                assertFalse(store.state.loadingNewer)
+                store.accept(DialogStore.Intent.NewerViewport(nearEdge = true))
+                advanceUntilIdle()
+                assertEquals(5, offsets.size)
+
+                client.acceptShortPage = true
+                store.accept(DialogStore.Intent.LoadNewer)
+                advanceUntilIdle()
+                assertEquals(listOf(100, 180, 260, 340, 420, 420), offsets)
+                assertEquals(listOf(421, 400, 140, 100), store.state.messages.map { it.id.id })
+                assertFalse(store.state.hasNewer)
+
+                store.accept(DialogStore.Intent.JumpToDate(43))
+                advanceUntilIdle()
+                store.accept(DialogStore.Intent.LoadNewer)
+                advanceUntilIdle()
+                assertEquals(100, offsets.last())
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
     fun cachedOlderPageDoesNotMakeMatchingNetworkPageLookExhausted() =
         runTest {
             val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -5563,8 +5744,10 @@ class DialogForumStoreTest {
             val client =
                 FakeClient().apply {
                     history = (161..240).reversed().map { topicMessage(it).copy(date = 2_000_000) }
-                    jumpPage = (121..160).reversed()
-                        .map { topicMessage(it).copy(date = yesterday.toLong()) }
+                    jumpPage =
+                        (121..160)
+                            .reversed()
+                            .map { topicMessage(it).copy(date = yesterday.toLong()) }
                     jumpPageGate = jumpGate
                 }
             val warmup =
@@ -5608,8 +5791,10 @@ class DialogForumStoreTest {
             val client =
                 FakeClient().apply {
                     history = (161..240).reversed().map { topicMessage(it).copy(date = 2_000_000) }
-                    jumpPage = (121..160).reversed()
-                        .map { topicMessage(it).copy(date = yesterday.toLong()) }
+                    jumpPage =
+                        (121..160)
+                            .reversed()
+                            .map { topicMessage(it).copy(date = yesterday.toLong()) }
                     jumpPageGate = jumpGate
                 }
             val warmup =
@@ -5670,7 +5855,7 @@ class DialogForumStoreTest {
                 FakeWarmup().apply {
                     storedMessages[5L] =
                         (161..240).map { client.topicMessage(it) } +
-                                (1..40).map { client.topicMessage(it) }
+                        (1..40).map { client.topicMessage(it) }
                 }
             val store =
                 DialogStoreFactory(
@@ -5702,8 +5887,10 @@ class DialogForumStoreTest {
             val client =
                 FakeClient().apply {
                     history = (161..240).reversed().map { topicMessage(it).copy(date = 2_000_000) }
-                    jumpPage = (121..160).reversed()
-                        .map { topicMessage(it).copy(date = yesterday.toLong()) }
+                    jumpPage =
+                        (121..160)
+                            .reversed()
+                            .map { topicMessage(it).copy(date = yesterday.toLong()) }
                 }
             val warmup = FakeWarmup()
             val store =
@@ -5733,8 +5920,10 @@ class DialogForumStoreTest {
             val secondClient =
                 FakeClient().apply {
                     history = (161..240).reversed().map { topicMessage(it).copy(date = 2_000_000) }
-                    jumpPage = (121..160).reversed()
-                        .map { topicMessage(it).copy(date = yesterday.toLong()) }
+                    jumpPage =
+                        (121..160)
+                            .reversed()
+                            .map { topicMessage(it).copy(date = yesterday.toLong()) }
                     jumpPageGate = jumpGate
                 }
             val second =
@@ -6206,7 +6395,8 @@ class DialogForumStoreTest {
                 assertEquals(2, client.lastAlbum?.size)
                 assertEquals(
                     2,
-                    store.state.messages.count { it.outgoing && it.mediaKind == "photo" && it.groupedId == 5L })
+                    store.state.messages.count { it.outgoing && it.mediaKind == "photo" && it.groupedId == 5L },
+                )
                 assertTrue(store.state.messages.none { it.pending })
             } finally {
                 store.dispose()
@@ -6540,7 +6730,7 @@ class DialogForumStoreTest {
                                 id = PeerId(5),
                                 title = "Group",
                                 unreadMentionsCount = 150,
-                                unreadReactionsCount = 2
+                                unreadReactionsCount = 2,
                             ),
                         ),
                     ),
@@ -6700,7 +6890,7 @@ class DialogForumStoreTest {
                                 id = PeerId(5),
                                 title = "Group",
                                 unreadMentionsCount = 20,
-                                unreadReactionsCount = 30
+                                unreadReactionsCount = 30,
                             ),
                         ),
                     ),
@@ -6818,7 +7008,8 @@ class DialogForumStoreTest {
     fun openingUnreadDialogAnchorsAtFirstUnreadWithKnownReadBoundary() =
         runTest {
             val dispatcher = UnconfinedTestDispatcher(testScheduler)
-            listOf(1, 20, 80).forEach { unread ->
+            listOf(1, 20, 100).forEach { unread ->
+                val lastId = if (unread == 100) 120 else 100
                 val chatId = PeerId(5)
                 val warmup =
                     FakeWarmup().apply {
@@ -6826,12 +7017,19 @@ class DialogForumStoreTest {
                             Chat(
                                 id = chatId,
                                 title = "Dialog",
-                                lastMessageId = 100,
+                                lastMessageId = lastId,
                                 unreadCount = unread,
-                                readInboxMaxId = 100 - unread,
+                                readInboxMaxId = lastId - unread,
                             )
                     }
-                val client = FakeClient().apply { configureUnreadHistory() }
+                val client =
+                    FakeClient().apply {
+                        configureUnreadHistory()
+                        if (unread == 100) {
+                            history = (41..120).reversed().map(::topicMessage)
+                            historyPagesByOffset = historyPagesByOffset + (20 to (1..40).reversed().map(::topicMessage))
+                        }
+                    }
                 val store =
                     DialogStoreFactory(
                         DefaultStoreFactory(),
@@ -6845,9 +7043,13 @@ class DialogForumStoreTest {
                     ).create()
                 try {
                     advanceUntilIdle()
-                    assertEquals(101 - unread, store.state.anchorMessageId)
+                    assertEquals(lastId + 1 - unread, store.state.anchorMessageId)
                     assertTrue(store.state.anchorAtTop)
-                    assertEquals(if (unread < 80) 1 else 2, client.historyCalls)
+                    assertEquals(1, client.historyCalls)
+                    if (unread == 100) {
+                        assertEquals(20, client.lastHistoryOffsetId)
+                        assertTrue(store.state.hasNewer)
+                    }
                     assertEquals(0, client.backgroundHistoryCalls)
                 } finally {
                     store.dispose()
@@ -7014,6 +7216,135 @@ class DialogForumStoreTest {
                 advanceUntilIdle()
                 assertEquals(100, store.state.readInboxMaxId)
                 assertEquals(0, store.state.unreadCount)
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun commentThreadSeedsFromRoomCacheWhileRefreshingReplies() =
+        runTest {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val chatId = PeerId(5)
+            val gate = CompletableDeferred<Unit>()
+            val client =
+                object : FakeClient() {
+                    override suspend fun getReplies(
+                        chatId: PeerId,
+                        msgId: Int,
+                        limit: Int,
+                        offsetId: Int,
+                        addOffset: Int,
+                    ): Outcome<List<Message>> {
+                        repliesCalls++
+                        lastRepliesTop = msgId
+                        gate.await()
+                        return Outcome.Ok(
+                            listOf(
+                                topicMessage(12).copy(replyToMsgId = 42, replyToTopId = 42),
+                                topicMessage(9).copy(replyToMsgId = 42, replyToTopId = 42),
+                            ),
+                        )
+                    }
+                }
+            val warmup =
+                FakeWarmup().apply {
+                    storedMessages[chatId.value] =
+                        listOf(
+                            client.topicMessage(10).copy(replyToMsgId = 42, replyToTopId = 42),
+                            client.topicMessage(99).copy(replyToMsgId = 77, replyToTopId = 77),
+                        )
+                }
+            val store =
+                DialogStoreFactory(
+                    DefaultStoreFactory(),
+                    client,
+                    warmup,
+                    sessionStore = null,
+                    chatId = chatId,
+                    threadTopMsgId = 42,
+                    seedIsForum = false,
+                    mainContext = dispatcher,
+                    markupContext = dispatcher,
+                ).create()
+            try {
+                runCurrent()
+                assertEquals(listOf(10), store.state.messages.map { it.id.id })
+                assertTrue(store.state.fromCache)
+                assertFalse(store.state.loading)
+                gate.complete(Unit)
+                advanceUntilIdle()
+                assertEquals(listOf(12, 9), store.state.messages.map { it.id.id })
+                assertFalse(store.state.fromCache)
+                assertEquals(1, client.repliesCalls)
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun avatarLessSenderProfilesResolveConcurrentlyWithSemaphoreBound() =
+        runTest {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val chatId = PeerId(5)
+            val inFlight = java.util.concurrent.atomic.AtomicInteger(0)
+            val maxInFlight = java.util.concurrent.atomic.AtomicInteger(0)
+            val gate = CompletableDeferred<Unit>()
+            val client =
+                object : FakeClient() {
+                    override suspend fun getProfileInBackground(peerId: PeerId): Outcome<Profile> {
+                        if (peerId != chatId) {
+                            val active = inFlight.incrementAndGet()
+                            maxInFlight.updateAndGet { prev -> maxOf(prev, active) }
+                            gate.await()
+                            inFlight.decrementAndGet()
+                        }
+                        return Outcome.Ok(
+                            Profile(
+                                id = peerId,
+                                kind = if (peerId == chatId) "group" else "user",
+                                title = "User ${peerId.value}",
+                                avatarCacheKey = "avatar:${peerId.value}",
+                            ),
+                        )
+                    }
+                }.apply {
+                    history =
+                        (1..6).reversed().map { idx ->
+                            topicMessage(idx).copy(
+                                outgoing = false,
+                                senderId = PeerId(100L + idx),
+                                senderName = "Sender $idx",
+                                senderPhotoCacheKey = null,
+                            )
+                        }
+                }
+            val warmup =
+                FakeWarmup().apply {
+                    storedChats[chatId.value] = Chat(chatId, "Group", isGroup = true)
+                }
+            val store =
+                DialogStoreFactory(
+                    DefaultStoreFactory(),
+                    client,
+                    warmup,
+                    sessionStore = null,
+                    chatId = chatId,
+                    seedIsForum = false,
+                    mainContext = dispatcher,
+                    markupContext = dispatcher,
+                ).create()
+            try {
+                runCurrent()
+                assertEquals(4, maxInFlight.get())
+                gate.complete(Unit)
+                advanceUntilIdle()
+                (1..6).forEach { idx ->
+                    assertEquals(
+                        "avatar:${100L + idx}",
+                        store.state.senders[PeerId(100L + idx)]?.avatarCacheKey,
+                    )
+                }
             } finally {
                 store.dispose()
             }
@@ -7339,6 +7670,7 @@ class DialogForumStoreTest {
 
         var newerSliceGate: CompletableDeferred<Unit>? = null
         var newerSliceRows: List<Message> = emptyList()
+        var newerSliceCovered = true
         var olderSlice: org.monogram.core.database.HistorySlice? = null
         var latestSlice: org.monogram.core.database.HistorySlice? = null
 
@@ -7360,11 +7692,11 @@ class DialogForumStoreTest {
             }
             newerSliceGate?.await()
             return org.monogram.core.database.HistorySlice(
-                newerSliceRows,
-                true,
+                newerSliceRows.filter { it.id.id > afterId },
+                newerSliceCovered,
                 emptyList(),
                 false,
-                true,
+                newerSliceCovered,
                 true,
             )
         }
@@ -7794,7 +8126,7 @@ class DialogForumStoreTest {
                 assertEquals("caption", client.lastUpload!!.caption)
                 assertEquals(
                     listOf(TextEntity("italic", 0, 7)),
-                    client.lastUpload!!.captionEntities
+                    client.lastUpload!!.captionEntities,
                 )
                 store.accept(
                     DialogStore.Intent.AttachMedia(
@@ -7943,10 +8275,10 @@ class DialogForumStoreTest {
                             TextEntity(
                                 "underline",
                                 2,
-                                7
-                            )
-                        )
-                    )
+                                7,
+                            ),
+                        ),
+                    ),
                 )
                 store.accept(DialogStore.Intent.Send())
                 advanceUntilIdle()
@@ -7961,7 +8293,49 @@ class DialogForumStoreTest {
             }
         }
 
-    private class FakeClient(
+    @Test
+    fun notifyDefaultsAreFetchedConcurrentlyOnDialogOpen() =
+        runTest {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val requestedKinds = mutableListOf<String>()
+            val releaseSettings = CompletableDeferred<Unit>()
+            val client =
+                object : FakeClient() {
+                    override suspend fun getNotifySettings(
+                        peerKind: String,
+                        chatId: PeerId,
+                    ): Outcome<NotifySettings> {
+                        requestedKinds += peerKind
+                        releaseSettings.await()
+                        return Outcome.Ok(
+                            if (peerKind == "chats") NotifySettings(muteUntil = Int.MAX_VALUE) else NotifySettings(),
+                        )
+                    }
+                }
+            val store =
+                DialogStoreFactory(
+                    DefaultStoreFactory(),
+                    client,
+                    warmup = null,
+                    sessionStore = null,
+                    chatId = PeerId(5),
+                    mainContext = dispatcher,
+                    markupContext = dispatcher,
+                ).create()
+            try {
+                runCurrent()
+                assertEquals(listOf("users", "chats", "broadcasts"), requestedKinds)
+                assertFalse(store.state.muted)
+
+                releaseSettings.complete(Unit)
+                advanceUntilIdle()
+                assertTrue(store.state.muted)
+            } finally {
+                store.dispose()
+            }
+        }
+
+    private open class FakeClient(
         private val topicCount: Int = 1,
     ) : MtprotoClient {
         var viewerPageResult: Outcome<org.monogram.core.models.MessageViewerPage> =
@@ -8231,21 +8605,32 @@ class DialogForumStoreTest {
             offsetId: Int,
         ): Outcome<HistoryPage> {
             rawPages[offsetId]?.let { return Outcome.Ok(it) }
-            val rows = if (offsetId == 0) getHistory(chatId, limit) else getHistoryPage(
-                chatId,
-                limit,
-                offsetId,
-                0,
-                0
-            )
+            val rows =
+                if (offsetId == 0) {
+                    getHistory(chatId, limit)
+                } else {
+                    getHistoryPage(
+                        chatId,
+                        limit,
+                        offsetId,
+                        0,
+                        0,
+                    )
+                }
             return when (rows) {
-                is Outcome.Err -> rows
-                is Outcome.Ok -> Outcome.Ok(
-                    HistoryPage(
-                        rows.value,
-                        rows.value.size,
-                        rows.value.minOfOrNull { it.id.id })
-                )
+                is Outcome.Err -> {
+                    rows
+                }
+
+                is Outcome.Ok -> {
+                    Outcome.Ok(
+                        HistoryPage(
+                            rows.value,
+                            rows.value.size,
+                            rows.value.minOfOrNull { it.id.id },
+                        ),
+                    )
+                }
             }
         }
 
@@ -8327,7 +8712,7 @@ class DialogForumStoreTest {
             val people =
                 contactsPeople.filter { peer ->
                     peer.title.contains(query, ignoreCase = true) ||
-                            peer.username.orEmpty().contains(query, ignoreCase = true)
+                        peer.username.orEmpty().contains(query, ignoreCase = true)
                 }
             return Outcome.Ok(ContactsSearch(people = people))
         }
@@ -8532,12 +8917,12 @@ class DialogForumStoreTest {
                                         list.copy(
                                             items =
                                                 list.items +
-                                                        titles.mapIndexed { index, title ->
-                                                            org.monogram.core.models.ChecklistItem(
-                                                                firstId + index,
-                                                                title,
-                                                            )
-                                                        },
+                                                    titles.mapIndexed { index, title ->
+                                                        org.monogram.core.models.ChecklistItem(
+                                                            firstId + index,
+                                                            title,
+                                                        )
+                                                    },
                                         )
                                     },
                             )
@@ -8864,7 +9249,7 @@ class DialogForumStoreTest {
                             title = "General",
                             unreadCount = 3,
                             date = 10,
-                            topMessageId = 8
+                            topMessageId = 8,
                         ),
                     )
                 } else {
@@ -8914,8 +9299,7 @@ class DialogForumStoreTest {
             )
         }
 
-        override suspend fun getUpdatesState(): Outcome<UpdatesCursor> =
-            Outcome.Ok(UpdatesCursor(0, 0, 0, 0))
+        override suspend fun getUpdatesState(): Outcome<UpdatesCursor> = Outcome.Ok(UpdatesCursor(0, 0, 0, 0))
 
         override fun updates(): Flow<MtprotoUpdate> = events
 

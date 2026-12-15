@@ -21,9 +21,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.monogram.core.common.Outcome
 import org.monogram.core.common.TelegramCredentials
+import org.monogram.core.models.Chat
 import org.monogram.core.models.PeerId
 import org.monogram.mtproto.MtprotoNative
 import org.monogram.network.bridge.message.toModel
+import org.monogram.network.bridge.session.MonotonicClock
 import org.monogram.network.bridge.session.nativeFailureLogLine
 import uniffi.monogram_mtproto.AuthSignedIn
 import uniffi.monogram_mtproto.ChatDto
@@ -128,8 +130,7 @@ class BridgedMtprotoClientLifecycleTest {
         runTest {
             val native =
                 object : RecordingNative() {
-                    override fun isAuthorized(handle: Long): Boolean =
-                        throw CancellationException("cancelled")
+                    override fun isAuthorized(handle: Long): Boolean = throw CancellationException("cancelled")
                 }
             val client = client(native, StandardTestDispatcher(testScheduler))
             try {
@@ -289,8 +290,7 @@ class BridgedMtprotoClientLifecycleTest {
 
                     override fun getChats(handle: Long): List<ChatDto> = emptyList()
 
-                    override fun getFolders(handle: Long): List<uniffi.monogram_mtproto.FolderDto> =
-                        emptyList()
+                    override fun getFolders(handle: Long): List<uniffi.monogram_mtproto.FolderDto> = emptyList()
                 }
             val client = client(native, StandardTestDispatcher(testScheduler))
             try {
@@ -317,8 +317,7 @@ class BridgedMtprotoClientLifecycleTest {
 
                     override fun getChats(handle: Long): List<ChatDto> = emptyList()
 
-                    override fun getFolders(handle: Long): List<uniffi.monogram_mtproto.FolderDto> =
-                        emptyList()
+                    override fun getFolders(handle: Long): List<uniffi.monogram_mtproto.FolderDto> = emptyList()
                 }
             val client = client(native, StandardTestDispatcher(testScheduler))
             try {
@@ -659,6 +658,75 @@ class BridgedMtprotoClientLifecycleTest {
         }
 
     @Test
+    fun cancelledConnectRetainsLockUntilNativeReturns() =
+        runBlocking {
+            val firstEntered = CountDownLatch(1)
+            val releaseFirst = CountDownLatch(1)
+            val secondEntered = CountDownLatch(1)
+            val connects = java.util.concurrent.atomic.AtomicInteger()
+            val native = object : RecordingNative() {
+                override fun connect(handle: Long) {
+                    if (connects.incrementAndGet() == 1) {
+                        firstEntered.countDown()
+                        check(releaseFirst.await(5, TimeUnit.SECONDS))
+                        throw CancellationException("first connect cancelled")
+                    }
+                    secondEntered.countDown()
+                }
+            }
+            val client = client(native, Dispatchers.IO)
+            try {
+                val first = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { client.connect() }
+                assertTrue(firstEntered.await(5, TimeUnit.SECONDS))
+                first.cancel()
+                val second = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { client.connect() }
+                try {
+                    kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        assertFalse(secondEntered.await(250, TimeUnit.MILLISECONDS))
+                    }
+                } finally {
+                    releaseFirst.countDown()
+                }
+                first.join()
+                assertTrue(withTimeout(5_000) { second.await() } is Outcome.Ok)
+                assertEquals(2, connects.get())
+            } finally {
+                releaseFirst.countDown()
+                client.close()
+            }
+        }
+
+    @Test
+    fun cancelledSidecarRefreshDoesNotStartNativeConnect() =
+        runBlocking {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val connects = java.util.concurrent.atomic.AtomicInteger()
+            val native = object : RecordingNative() {
+                override fun connect(handle: Long) {
+                    connects.incrementAndGet()
+                }
+            }
+            val client = client(native, Dispatchers.IO, refreshDcSidecar = {
+                entered.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+            })
+            try {
+                val request = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { client.connect() }
+                assertTrue(entered.await(5, TimeUnit.SECONDS))
+                request.cancel()
+                release.countDown()
+                withTimeout(5_000) { request.join() }
+                assertEquals(0, connects.get())
+                assertTrue(client.connect() is Outcome.Ok)
+                assertEquals(1, connects.get())
+            } finally {
+                release.countDown()
+                client.close()
+            }
+        }
+
+    @Test
     fun parallelGetChatsReachesNativeOnlyOnce() =
         runBlocking {
             val entered = CountDownLatch(1)
@@ -992,7 +1060,7 @@ class BridgedMtprotoClientLifecycleTest {
                 testScheduler.runCurrent()
                 assertEquals(1, connects)
                 assertEquals(1, drains)
-                testScheduler.advanceTimeBy(1)
+                client.wakeUpdates()
                 testScheduler.runCurrent()
                 assertEquals(2, connects)
                 assertEquals(2, drains)
@@ -1054,14 +1122,15 @@ class BridgedMtprotoClientLifecycleTest {
                         connects++
                     }
 
-                    override fun drainUpdates(handle: Long): List<UpdateEventDto> =
-                        throw MtprotoException.Message("connection closed")
+                    override fun drainUpdates(handle: Long): List<UpdateEventDto> = throw MtprotoException.Message("connection closed")
                 }
             val client = client(native, StandardTestDispatcher(testScheduler))
             try {
                 assertTrue(client.connect() is Outcome.Ok)
                 testScheduler.runCurrent()
                 client.hibernate()
+                client.wakeUpdates()
+                testScheduler.runCurrent()
                 testScheduler.advanceTimeBy(60_000)
                 testScheduler.runCurrent()
                 assertEquals(1, connects)
@@ -1091,7 +1160,7 @@ class BridgedMtprotoClientLifecycleTest {
                         if (drains == 1) {
                             throw MtprotoException.Message("RPC 500: transport closed")
                         }
-                        return listOf(newMessageEvent(9))
+                        return if (drains == 2) listOf(newMessageEvent(9)) else emptyList()
                     }
                 }
             val client = client(native, StandardTestDispatcher(testScheduler))
@@ -1155,6 +1224,8 @@ class BridgedMtprotoClientLifecycleTest {
         var startFailure: Exception? = null
         var configFailure: Exception? = null
         var ackFailure: Exception? = null
+        var settledAge: Long? = null
+        var differenceBusy = false
         var starts = 0
 
         override fun startUpdates(handle: Long) {
@@ -1176,6 +1247,13 @@ class BridgedMtprotoClientLifecycleTest {
         val calls = mutableListOf<String>()
 
         override fun isAuthorized(handle: Long) = true
+
+        override fun suspendSettledBackgroundUpdates(handle: Long): Long? = settledAge
+
+        override fun requestBackgroundUpdateDifference(handle: Long): Boolean {
+            calls += "difference"
+            return !differenceBusy
+        }
 
         override fun getChats(handle: Long) = emptyList<ChatDto>()
 
@@ -1229,6 +1307,159 @@ class BridgedMtprotoClientLifecycleTest {
     private suspend fun kotlinx.coroutines.test.TestScope.settle(ms: Long = 300) {
         testScheduler.advanceTimeBy(ms)
         testScheduler.runCurrent()
+    }
+
+    @Test
+    fun confirmedPushPausesSettledBackgroundDrainsAndRetriesCatchUpOnWake() = runTest {
+        val native = DurableNative().apply { settledAge = 1_000 }
+        val client = backgroundUpdatesClient(native)
+        try {
+            client.setUpdatesPushRegistration(3_600_000)
+            client.setUpdatesForeground(false)
+            assertTrue(client.connect() is Outcome.Ok)
+            settle()
+            val beforePause = native.calls.count { it == "drain" }
+            assertTrue(beforePause > 0)
+
+            settle(120_000)
+            assertEquals(beforePause, native.calls.count { it == "drain" })
+
+            native.differenceBusy = true
+            client.requestUpdatesCatchUp()
+            settle(1)
+            assertEquals(listOf("difference", "drain"), native.calls.takeLast(2))
+            native.differenceBusy = false
+            settle()
+            assertEquals(2, native.calls.count { it == "difference" })
+
+            client.setUpdatesForeground(true)
+            settle(1)
+            assertEquals(3, native.calls.count { it == "difference" })
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun settledBackgroundDrainsResumeWhenPushRegistrationExpires() = runTest {
+        val native = DurableNative().apply { settledAge = 1_000 }
+        val client = backgroundUpdatesClient(native)
+        try {
+            client.setUpdatesPushRegistration(150_000)
+            client.setUpdatesForeground(false)
+            assertTrue(client.connect() is Outcome.Ok)
+            settle()
+            val beforePause = native.calls.count { it == "drain" }
+            assertTrue(beforePause > 0)
+
+            settle(149_699)
+            assertEquals(beforePause, native.calls.count { it == "drain" })
+            settle(1)
+            assertEquals(beforePause + 1, native.calls.count { it == "drain" })
+            settle(60_000)
+            assertEquals(beforePause + 2, native.calls.count { it == "drain" })
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun confirmedPushRetainsTheBackgroundSafetyDrain() = runTest {
+        val native = DurableNative().apply { settledAge = 1_000 }
+        val client = backgroundUpdatesClient(native)
+        try {
+            client.setUpdatesPushRegistration(3_600_000)
+            client.setUpdatesForeground(false)
+            assertTrue(client.connect() is Outcome.Ok)
+            settle()
+            val beforePause = native.calls.count { it == "drain" }
+            assertTrue(beforePause > 0)
+
+            settle(898_000)
+            assertEquals(beforePause, native.calls.count { it == "drain" })
+            settle(1_000)
+            assertEquals(beforePause + 1, native.calls.count { it == "drain" })
+        } finally {
+            client.close()
+        }
+    }
+
+    private fun kotlinx.coroutines.test.TestScope.backgroundUpdatesClient(native: DurableNative): BridgedMtprotoClient {
+        native.drainResults += UpdateDrainDto(emptyList(), listOf(UpdateEventDto.SyncState(false)), false)
+        return BridgedMtprotoClient(
+            credentials = TelegramCredentials(1, "test"),
+            sessionPath = "build/lifecycle-test.session",
+            native = native,
+            nativeDispatcher = StandardTestDispatcher(testScheduler),
+            refreshDcSidecar = {},
+            clock = MonotonicClock { testScheduler.currentTime },
+        ).apply { installDurableUpdateSink { true } }
+    }
+
+    @Test
+    fun committedChatRowsKeepOriginalMessageDeliveryAndAreNotRepeatedOnAckRetry() = runTest {
+        val native = DurableNative().apply {
+            drainResults += UpdateDrainDto(listOf(durableBatch(1)), emptyList(), false)
+            ackFailure = MtprotoException.Message("RPC 500: ack failed")
+        }
+        val client = client(native, StandardTestDispatcher(testScheduler))
+        val events = mutableListOf<MtprotoUpdate>()
+        val chat = Chat(PeerId(42L), "Test", lastMessageId = 1, unreadCount = 1)
+        val commits = mutableListOf<Long>()
+        backgroundScope.launch(StandardTestDispatcher(testScheduler)) {
+            client.updates().collect { events += it }
+        }
+        client.installDurableUpdateSink(object : DurableUpdateSink {
+            override suspend fun commit(batch: DurableUpdateBatch): Boolean = error("Projection requested for a message-only batch")
+
+            override suspend fun commitWithChatRows(batch: DurableUpdateBatch): DurableUpdateCommit {
+                commits += batch.batchId
+                return DurableUpdateCommit(true, if (commits.size == 1) listOf(chat) else emptyList())
+            }
+        })
+        try {
+            testScheduler.runCurrent()
+            assertTrue(client.connect() is Outcome.Ok)
+            settle(3_000)
+            val delivered = events.filter { it is MtprotoUpdate.NewMessage || it is MtprotoUpdate.CommittedChatRows }
+            assertEquals(2, delivered.size)
+            assertEquals(MtprotoUpdate.CommittedChatRows(7L, 1L, listOf(chat)), delivered.first())
+            val original = delivered.last() as MtprotoUpdate.NewMessage
+            assertEquals(1, original.message.id.id)
+            assertEquals(1L, original.acceptedOrder)
+            assertTrue(original.projectedInChatList)
+            assertEquals(listOf(1L, 1L), commits)
+            assertEquals(2, native.calls.count { it == "ack:7:1" })
+            assertTrue(native.unacked.isEmpty())
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun messageAndMentionDeltaDeliverProjectionAndOriginalEvents() = runTest {
+        val batch = durableBatch(1).copy(events = listOf(newMessageEvent(1), UpdateEventDto.Ignored("unread_mentions_delta:42:1")))
+        val native = DurableNative().apply { drainResults += UpdateDrainDto(listOf(batch), emptyList(), false) }
+        val client = client(native, StandardTestDispatcher(testScheduler))
+        val events = mutableListOf<MtprotoUpdate>()
+        backgroundScope.launch(StandardTestDispatcher(testScheduler)) { client.updates().collect { events += it } }
+        client.installDurableUpdateSink(object : DurableUpdateSink {
+            override suspend fun commit(batch: DurableUpdateBatch): Boolean = error("expected projection")
+            override suspend fun commitWithChatRows(batch: DurableUpdateBatch) =
+                DurableUpdateCommit(true, listOf(Chat(PeerId(42), "Test", unreadMentionsCount = 1)))
+        })
+        try {
+            testScheduler.runCurrent()
+            assertTrue(client.connect() is Outcome.Ok)
+            settle(3_000)
+            val delivered = events.filter { it is MtprotoUpdate.CommittedChatRows || it is MtprotoUpdate.NewMessage || it is MtprotoUpdate.UnreadMentionsDelta }
+            assertEquals(3, delivered.size)
+            assertTrue(delivered[0] is MtprotoUpdate.CommittedChatRows)
+            assertTrue((delivered[1] as MtprotoUpdate.NewMessage).projectedInChatList)
+            assertTrue((delivered[2] as MtprotoUpdate.UnreadMentionsDelta).projectedInChatList)
+            assertEquals(1, (delivered[2] as MtprotoUpdate.UnreadMentionsDelta).delta)
+            assertTrue(native.unacked.isEmpty())
+        } finally { client.close() }
     }
 
     @Test
@@ -1759,9 +1990,9 @@ class BridgedMtprotoClientLifecycleTest {
                     ),
                     native.calls.filter {
                         it.startsWith("commit") || it.startsWith("deliver") ||
-                                it.startsWith(
-                                    "ack",
-                                )
+                            it.startsWith(
+                                "ack",
+                            )
                     },
                 )
                 val mapped = committed.single().updates
@@ -2173,12 +2404,12 @@ class BridgedMtprotoClientLifecycleTest {
                 assertEquals("opaque+/=cursor", first.nextOffset)
                 val second =
                     (
-                            client.getReactionUsersPage(
-                                PeerId(7),
-                                37,
-                                first.nextOffset,
-                            ) as Outcome.Ok
-                            ).value
+                        client.getReactionUsersPage(
+                            PeerId(7),
+                            37,
+                            first.nextOffset,
+                        ) as Outcome.Ok
+                    ).value
                 assertEquals(null, second.nextOffset)
                 val poll =
                     (client.getPollVotersPage(PeerId(7), 37, "poll-offset") as Outcome.Ok).value
@@ -2268,8 +2499,7 @@ class BridgedMtprotoClientLifecycleTest {
         initConnection = initConnection,
     )
 
-    private fun newMessageEvent(id: Int): UpdateEventDto =
-        UpdateEventDto.NewMessage(sampleMessage(42L, id))
+    private fun newMessageEvent(id: Int): UpdateEventDto = UpdateEventDto.NewMessage(sampleMessage(42L, id))
 
     @Test
     fun mediaPreviewRestrictionSurvivesTheUniffiRecordAndDomainMapping() {
@@ -2333,13 +2563,18 @@ class BridgedMtprotoClientLifecycleTest {
 
     private open class RecordingNative : MtprotoNative by MtprotoNative.Stub {
         override fun getHistoryPage(
-            handle: Long, chatId: Long, limit: Int, offsetId: Int, offsetDate: Int, addOffset: Int,
+            handle: Long,
+            chatId: Long,
+            limit: Int,
+            offsetId: Int,
+            offsetDate: Int,
+            addOffset: Int,
         ): uniffi.monogram_mtproto.HistoryPageDto {
             val messages = getHistory(handle, chatId, limit)
             return uniffi.monogram_mtproto.HistoryPageDto(
                 messages,
                 messages.size.toULong(),
-                messages.lastOrNull()?.id
+                messages.lastOrNull()?.id,
             )
         }
 
@@ -2351,8 +2586,7 @@ class BridgedMtprotoClientLifecycleTest {
             exceptions: List<Long>,
         ) = Unit
 
-        override fun drainUpdateBatches(handle: Long) =
-            UpdateDrainDto(emptyList(), drainUpdates(handle), false)
+        override fun drainUpdateBatches(handle: Long) = UpdateDrainDto(emptyList(), drainUpdates(handle), false)
 
         var created = 0
         val destroyed = mutableListOf<Long>()

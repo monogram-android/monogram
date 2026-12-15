@@ -80,6 +80,80 @@ class ProfileExtrasTest {
     }
 
     @Test
+    fun serializePreservesSparseNamesAndOrder() {
+        assertEquals(
+            """{"phone":"+1","members":12,"online":3,"common":4,"bot":true,"verified":true,"scam":true,"premium":true,"emoji":9223372036854775807,"participants":false,"blocked":true}""",
+            ProfileExtras.serialize(
+                ProfileExtra(
+                    phone = "+1",
+                    membersCount = 12,
+                    onlineCount = 3,
+                    commonChatsCount = 4,
+                    isBot = true,
+                    isVerified = true,
+                    isScam = true,
+                    isPremium = true,
+                    emojiStatusDocumentId = Long.MAX_VALUE,
+                    canViewParticipants = false,
+                    blockedByMe = true,
+                ),
+            ),
+        )
+        assertEquals(
+            """{"emoji":0,"participants":true}""",
+            ProfileExtras.serialize(ProfileExtra(emojiStatusDocumentId = 0, canViewParticipants = true)),
+        )
+    }
+
+    @Test
+    fun serializeReturnsNullForEmptyValuesAndNeverEmitsAccess() {
+        val access = ChatAccess(false, true, true, false, true, true, false, true)
+        for (extra in listOf(
+            ProfileExtra(),
+            ProfileExtra(phone = " \t", membersCount = 0, onlineCount = -1, commonChatsCount = 0),
+            ProfileExtra(chatAccess = access),
+        )) {
+            assertEquals(null, ProfileExtras.serialize(extra))
+        }
+        assertEquals("""{"bot":true}""", ProfileExtras.serialize(ProfileExtra(isBot = true, chatAccess = access)))
+    }
+
+    @Test
+    fun phoneEscapesJsonControlsAndRoundtrips() {
+        val extra = ProfileExtra(phone = "quote\" slash\\ /\n\r\t\b\u000C\u0001 },{ 😀")
+        val encoded = ProfileExtras.serialize(extra)
+        assertEquals("""{"phone":"quote\" slash\\ /\n\r\t\b\f\u0001 },{ 😀"}""", encoded)
+        assertEquals(extra, ProfileExtras.parse(encoded))
+    }
+
+    @Test
+    fun parseToleratesUnknownAndWrongTypedFieldsIndependently() {
+        assertEquals(
+            ProfileExtra(onlineCount = 3, isPremium = true, canViewParticipants = false),
+            ProfileExtras.parse(
+                """{"phone":123,"members":"12","online":3,"common":2147483648,"bot":"true","verified":[],"scam":{},"premium":true,"emoji":"99","participants":false,"blocked":1,"access":{"left":false},"future":{"bot":true}}""",
+            ),
+        )
+        assertEquals(
+            ProfileExtra(membersCount = 12, onlineCount = 2, emojiStatusDocumentId = Long.MIN_VALUE),
+            ProfileExtras.parse("""{"members":12.5,"online":2.9,"common":-1,"emoji":-9223372036854775808}"""),
+        )
+        assertEquals(
+            null,
+            ProfileExtras.parse(
+                """{"access":{"left":false,"view":true,"plain":true,"photos":false,"polls":true,"forward":true,"delete_others":false,"manage_topics":"true"}}""",
+            ).chatAccess,
+        )
+    }
+
+    @Test
+    fun parseInvalidOrNonObjectJsonReturnsDefaults() {
+        for (raw in listOf(null, "", " \n", "null", "[]", "true", "{", "{\"phone\":", "{} trailing")) {
+            assertEquals(ProfileExtra(), ProfileExtras.parse(raw))
+        }
+    }
+
+    @Test
     fun mergeFullKeepsPriorPhoneAndAppliesIncomingPremium() {
         val merged = ProfileExtras.mergeFull(
             ProfileExtra(phone = "+1", isPremium = true, membersCount = 9),

@@ -6,9 +6,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
@@ -18,6 +21,15 @@ import org.monogram.core.ui.components.OutgoingStatusMark
 import org.monogram.feature.dialog.DialogTime
 import org.monogram.feature.dialog.R
 import java.time.ZoneId
+import java.util.Locale
+
+internal data class MessageTimeConfig(
+    val zone: ZoneId,
+    val locale: Locale,
+    val use24Hour: Boolean,
+)
+
+internal val LocalMessageTimeConfig = staticCompositionLocalOf<MessageTimeConfig?> { null }
 
 @Composable
 internal fun MessageMetadata(
@@ -56,25 +68,37 @@ internal fun MessageMetadata(
 }
 
 @Composable
-internal fun senderTagLabel(raw: String?): String? = when {
-    raw == null -> null
-    raw == "role:admin" -> stringResource(R.string.dialog_admin)
-    raw == "role:owner" -> stringResource(R.string.dialog_owner)
-    raw == "role:bot" -> stringResource(R.string.dialog_bot)
-    raw.startsWith("rank:") -> raw.removePrefix("rank:").takeIf { it.isNotBlank() }
-    else -> raw.takeIf { it.isNotBlank() }
-}
+internal fun senderTagLabel(raw: String?): String? =
+    when {
+        raw == null -> null
+        raw == "role:admin" -> stringResource(R.string.dialog_admin)
+        raw == "role:owner" -> stringResource(R.string.dialog_owner)
+        raw == "role:bot" -> stringResource(R.string.dialog_bot)
+        raw.startsWith("rank:") -> raw.removePrefix("rank:").takeIf { it.isNotBlank() }
+        else -> raw.takeIf { it.isNotBlank() }
+    }
 
 @Composable
 internal fun messageTime(epochSeconds: Long): String {
-    val context = LocalContext.current
-    val use24Hour = android.text.format.DateFormat.is24HourFormat(context)
-    return DialogTime.formatTime(
-        epochSeconds = epochSeconds,
-        zone = ZoneId.systemDefault(),
-        locale = LocalLocale.current.platformLocale,
-        use24Hour = use24Hour,
-    )
+    val provided = LocalMessageTimeConfig.current
+    val config =
+        if (provided != null) {
+            provided
+        } else {
+            val context = LocalContext.current
+            val locale = LocalLocale.current.platformLocale
+            val configuration = LocalConfiguration.current
+            remember(context, locale, configuration) {
+                MessageTimeConfig(
+                    zone = ZoneId.systemDefault(),
+                    locale = locale,
+                    use24Hour = android.text.format.DateFormat.is24HourFormat(context),
+                )
+            }
+        }
+    return remember(epochSeconds, config) {
+        DialogTime.formatTime(epochSeconds, config.zone, config.locale, config.use24Hour)
+    }
 }
 
 internal fun messageShape(
@@ -116,7 +140,10 @@ private data class StatusMark(
     val failed: Boolean = false,
 )
 
-private fun messageStatusMark(message: Message, showReadStatus: Boolean): StatusMark? {
+private fun messageStatusMark(
+    message: Message,
+    showReadStatus: Boolean,
+): StatusMark? {
     if (!message.outgoing || !showReadStatus) return null
     return when {
         message.failed -> StatusMark(failed = true)

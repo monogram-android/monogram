@@ -68,6 +68,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -135,16 +138,25 @@ internal fun ColumnScope.DialogHistoryPane(
     clipboard: androidx.compose.ui.platform.Clipboard,
     attachScope: kotlinx.coroutines.CoroutineScope,
 ) {
-    val state = if (state.searchQuery.isBlank()) {
-        state.copy(
-            messages = outgoingHistoryMessages(
+    val isSearching = state.searchQuery.isNotBlank()
+    val displayMessages = remember(
+        isSearching,
+        state.messages,
+        state.outgoingTextSends,
+        state.outgoingMediaSends,
+    ) {
+        if (!isSearching) {
+            outgoingHistoryMessages(
                 state.messages,
                 state.outgoingTextSends,
                 state.outgoingMediaSends,
-            ),
-        )
-    } else {
-        state
+            )
+        } else {
+            state.messages
+        }
+    }
+    val state = remember(state, displayMessages) {
+        if (displayMessages === state.messages) state else state.copy(messages = displayMessages)
     }
     val listState = rememberLazyListState(
         cacheWindow = LazyLayoutCacheWindow(ahead = 1000.dp, behind = 1000.dp),
@@ -161,6 +173,9 @@ internal fun ColumnScope.DialogHistoryPane(
     }
     val rowMessageIndicesByKey: Map<Any, Int> =
         remember(messageHeads) { messageHeads.associate { (index, message) -> historyRowKey(message) to index } }
+    val messageById = remember(state.messages) {
+        state.messages.associateBy { it.id.id }
+    }
     var followBottom by rememberSaveable(state.chatId.value) { mutableStateOf(false) }
     var previousFromCache by rememberSaveable(state.chatId.value) { mutableStateOf(false) }
     var previousCount by rememberSaveable(state.chatId.value) { mutableIntStateOf(0) }
@@ -185,9 +200,12 @@ internal fun ColumnScope.DialogHistoryPane(
             menuMessageId = null
         }
     }
-    val menuMessage = menuMessageId?.let { id -> state.messages.firstOrNull { it.id.id == id } }
-    val selectingMessage =
-        selectingMessageId?.let { id -> state.messages.firstOrNull { it.id.id == id } }
+    val menuMessage = remember(menuMessageId, messageById) {
+        menuMessageId?.let(messageById::get)
+    }
+    val selectingMessage = remember(selectingMessageId, messageById) {
+        selectingMessageId?.let(messageById::get)
+    }
     val multiSelecting = selectedIds.isNotEmpty()
     androidx.activity.compose.BackHandler(enabled = menuExpanded && selectingMessageId == null) {
         val effect = backOutMessageSelection(selectedIds, selectingMessageId, menuOpen = true)
@@ -254,8 +272,19 @@ internal fun ColumnScope.DialogHistoryPane(
                 )
             }
         } else {
+            val timeContext = LocalContext.current
+            val timeLocale = LocalLocale.current.platformLocale
+            val timeConfiguration = LocalConfiguration.current
+            val timeConfig = remember(timeContext, timeLocale, timeConfiguration) {
+                MessageTimeConfig(
+                    zone = ZoneId.systemDefault(),
+                    locale = timeLocale,
+                    use24Hour = android.text.format.DateFormat.is24HourFormat(timeContext),
+                )
+            }
             CompositionLocalProvider(
                 LocalDialogMedia provides component.mediaRepository,
+                LocalMessageTimeConfig provides timeConfig,
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     val listScope = rememberCoroutineScope()
@@ -300,10 +329,7 @@ internal fun ColumnScope.DialogHistoryPane(
                         }
                         previousFromCache = state.fromCache
                     }
-                    val zone = remember { ZoneId.systemDefault() }
-                    val messageById = remember(state.messages) {
-                        state.messages.associateBy { it.id.id }
-                    }
+                    val zone = timeConfig.zone
                     val unreadAt = remember(
                         state.messages,
                         state.unreadCount,
@@ -317,8 +343,9 @@ internal fun ColumnScope.DialogHistoryPane(
                             state.hasNewer,
                         )
                     }
-                    val unreadRow =
+                    val unreadRow = remember(unreadAt, state.messages) {
                         unreadAt?.let { messageRowIndex(state.messages, state.messages[it].id.id) }
+                    }
                     LaunchedEffect(
                         state.anchorRequestId,
                         state.anchorMessageId,

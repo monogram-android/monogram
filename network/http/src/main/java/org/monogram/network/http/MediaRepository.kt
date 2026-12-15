@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.merge
@@ -29,7 +30,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.monogram.core.common.AppLog
 import org.monogram.core.common.MediaCacheLimit
@@ -71,9 +74,10 @@ internal fun streamPartKey(
     offset: Long,
 ): String = "$cacheKey:stream:v2:$offset"
 
-internal fun streamMediaKey(message: Message): String? = message.mediaCacheKey?.let {
-    "$it:chat:${message.id.chatId.value}:message:${message.id.id}:size:${message.fileSize ?: 0}"
-}
+internal fun streamMediaKey(message: Message): String? =
+    message.mediaCacheKey?.let {
+        "$it:chat:${message.id.chatId.value}:message:${message.id.id}:size:${message.fileSize ?: 0}"
+    }
 
 /** A prefix part the player can read without fetching again. */
 internal fun reusableStreamPrefix(
@@ -85,8 +89,7 @@ internal fun reusableStreamPrefix(
     return file?.takeIf { expected > 0 && it.isFile && it.length() == expected }
 }
 
-fun mediaThumbCacheKey(mediaCacheKey: String): String =
-    if (mediaCacheKey.endsWith(":thumb")) mediaCacheKey else "$mediaCacheKey:thumb"
+fun mediaThumbCacheKey(mediaCacheKey: String): String = if (mediaCacheKey.endsWith(":thumb")) mediaCacheKey else "$mediaCacheKey:thumb"
 
 data class UserDownload(
     val key: String,
@@ -150,6 +153,7 @@ class MediaRepository(
     private val inlineThumbPeek: TelegramInlineThumbPeek? = null,
     private val peerInlineThumbPeek: TelegramPeerInlineThumbPeek? = null,
     cacheLimitBytes: Long? = MediaCacheLimit.DEFAULT.bytes,
+    accountPremium: Flow<Boolean>? = null,
 ) {
     private val streamRoot = cacheRoot
 
@@ -157,19 +161,39 @@ class MediaRepository(
     val mapTiles = MapTileStore(cacheRoot, httpClientFactory)
 
     @OptIn(UnstableApi::class)
-    fun createMessageDataSourceFactory(message: Message): DataSource.Factory =
-        TelegramVideoDataSource.Factory(message, streamRoot, telegramChunkFetcher, cache)
+    fun createMessageDataSourceFactory(message: Message): DataSource.Factory {
+        return TelegramVideoDataSource.Factory(
+            message,
+            streamRoot,
+            telegramChunkFetcher,
+            cache,
+            awaitPart = { offset -> prefetchPlaybackPart(message, offset, MediaPriority.DISPLAY) },
+            prefetchPart = { offset -> prefetchPlaybackPart(message, offset) },
+        )
+    }
+
+    internal suspend fun prefetchPlaybackPart(
+        message: Message,
+        offset: Long,
+        priority: Int = MediaPriority.VISIBLE - 1,
+    ): Outcome<File> {
+        val size = message.fileSize ?: 0L
+        if (offset < 0 || offset >= size || offset % STREAM_PART != 0L) return Outcome.Err("invalid stream offset")
+        val key = streamMediaKey(message) ?: return Outcome.Err("message has no media key")
+        val fetcher = telegramChunkFetcher ?: return Outcome.Err("stream prefetch unavailable")
+        return fetchStreamingPart(message, key, offset, priority, fetcher, playbackLookahead = priority < MediaPriority.VISIBLE)
+    }
 
     @OptIn(UnstableApi::class)
-    fun createCachedDataSourceFactory(key: String): DataSource.Factory =
-        DataSource.Factory { LeasedFileDataSource(cache, key) }
+    fun createCachedDataSourceFactory(key: String): DataSource.Factory = DataSource.Factory { LeasedFileDataSource(cache, key) }
 
-    private val cache = FileCache(
-        cacheRoot,
-        maxBytes = cacheLimitBytes ?: 1L,
-        maintainOnInit = false,
-        enforceSize = cacheLimitBytes != null,
-    )
+    private val cache =
+        FileCache(
+            cacheRoot,
+            maxBytes = cacheLimitBytes ?: 1L,
+            maintainOnInit = false,
+            enforceSize = cacheLimitBytes != null,
+        )
     private val progress = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val generation = MutableStateFlow(0L)
     private val cacheClearedGeneration = MutableStateFlow(0L)
@@ -194,13 +218,31 @@ class MediaRepository(
     private val telegramPending = PriorityQueue<QueuedTelegram>()
     private val telegramJobs = HashMap<String, TelegramJob>()
     private val pendingConsumerPriority = HashMap<Long, Int>()
-    private val nextConsumerId = java.util.concurrent.atomic.AtomicLong()
-    private val telegramWorkers = mutableListOf<Job>()
+    private val nextConsumerId =
+        java.util.concurrent.atomic
+            .AtomicLong()
+    private var telegramWorkerCount = 0
     private var telegramSequence = 0L
+    @Volatile
+    private var largePipelines = MAX_LARGE_PIPELINES
+
+    init {
+        if (accountPremium != null) {
+            scope.launch {
+                accountPremium.distinctUntilChanged().collect { premium ->
+                    telegramMutex.withLock {
+                        largePipelines = if (premium) PREMIUM_LARGE_PIPELINES else MAX_LARGE_PIPELINES
+                    }
+                    telegramWake.trySend(Unit)
+                }
+            }
+        }
+    }
 
     @Volatile
     private var telegramStopped = false
     private val progressPaths = ConcurrentHashMap<String, String>()
+    private val lastProgressAtNs = ConcurrentHashMap<String, Long>()
 
     val downloadProgress: StateFlow<Map<String, Long>> = progress.asStateFlow()
     private val userDownloadsState = MutableStateFlow<Map<String, UserDownload>>(emptyMap())
@@ -215,6 +257,8 @@ class MediaRepository(
     ) {
         cache.setProtectedKeys(owner, keys)
     }
+
+    private val missingRenditions = LinkedHashMap<String, Pair<Long, Outcome.Err>>()
 
     private val inlineThumbs =
         java.util.LinkedHashMap<String, ByteArray>(INLINE_THUMB_CAP, 0.75f, true)
@@ -246,9 +290,10 @@ class MediaRepository(
         return bytes.takeIf { it.isNotEmpty() }
     }
 
-    private fun cachedInlineThumb(key: String): ByteArray? = synchronized(inlineThumbs) {
-        inlineThumbs[key]
-    }
+    private fun cachedInlineThumb(key: String): ByteArray? =
+        synchronized(inlineThumbs) {
+            inlineThumbs[key]
+        }
 
     private fun rememberInlineThumb(
         key: String,
@@ -274,31 +319,42 @@ class MediaRepository(
      * Key entries live only while a UI collector needs them, so scrolling through
      * media cannot retain one state flow per cache file for the app lifetime.
      */
-    fun cacheGeneration(keys: Iterable<String>): Flow<Long> = flow {
-        val names = keys.asSequence().filter(String::isNotBlank).distinct().toList()
-        val observed = names.map { key ->
-                key to keyedGenerations.compute(key) { _, current ->
-                    (current ?: KeyedGeneration()).also { it.collectors.incrementAndGet() }
-                }!!
-            }.toList()
-        try {
-            val sources = observed.map { it.second.generation } + cacheClearedGeneration
-            val baselines = sources.map { it.value }
-            var version = generation.value
-            emit(version)
-            merge(
-                *sources.zip(baselines).map { (source, baseline) ->
-                        source.dropWhile { it == baseline }
-                    }.toTypedArray(),
-            ).collect { emit(++version) }
-        } finally {
-            observed.forEach { (key, entry) ->
-                keyedGenerations.computeIfPresent(key) { _, current ->
-                    if (current === entry && entry.collectors.decrementAndGet() == 0) null else current
+    fun cacheGeneration(keys: Iterable<String>): Flow<Long> =
+        flow {
+            val names =
+                keys
+                    .asSequence()
+                    .filter(String::isNotBlank)
+                    .distinct()
+                    .toList()
+            val observed =
+                names
+                    .map { key ->
+                        key to
+                            keyedGenerations.compute(key) { _, current ->
+                                (current ?: KeyedGeneration()).also { it.collectors.incrementAndGet() }
+                            }!!
+                    }.toList()
+            try {
+                val sources = observed.map { it.second.generation } + cacheClearedGeneration
+                val baselines = sources.map { it.value }
+                var version = generation.value
+                emit(version)
+                merge(
+                    *sources
+                        .zip(baselines)
+                        .map { (source, baseline) ->
+                            source.dropWhile { it == baseline }
+                        }.toTypedArray(),
+                ).collect { emit(++version) }
+            } finally {
+                observed.forEach { (key, entry) ->
+                    keyedGenerations.computeIfPresent(key) { _, current ->
+                        if (current === entry && entry.collectors.decrementAndGet() == 0) null else current
+                    }
                 }
             }
         }
-    }
 
     fun cacheGeneration(key: String): Flow<Long> = cacheGeneration(listOf(key))
 
@@ -309,20 +365,23 @@ class MediaRepository(
 
     fun progressBytes(key: String): Long = progress.value[key] ?: 0L
 
-    private val queueDelegate = lazy {
-        DownloadQueue(
-            client = httpClientFactory(),
-            scope = scope,
-            maxConcurrent = 2,
-        ).also { it.start() }
-    }
+    private val queueDelegate =
+        lazy {
+            DownloadQueue(
+                client = httpClientFactory(),
+                scope = scope,
+                maxConcurrent = 2,
+            ).also { it.start() }
+        }
     private val queue by queueDelegate
 
-    fun cachedFile(key: String): File? = cache.get(key)
+    fun cachedFile(key: String): File? = cache.get(key, touchDisk = false)
 
     fun acquireCachedFile(key: String): FileCache.Lease? = cache.acquire(key)
 
-    private val usedBytes = java.util.concurrent.atomic.AtomicLong()
+    private val usedBytes =
+        java.util.concurrent.atomic
+            .AtomicLong()
 
     /** Bytes of cache files a consumer actually opened. Prefetch can compare this with transferred bytes. */
     fun usedByteCount(): Long = usedBytes.get()
@@ -334,27 +393,29 @@ class MediaRepository(
         return lease
     }
 
-    suspend fun removeCachedFile(key: String): Boolean = withContext(Dispatchers.IO) {
-        cache.remove(key).also { removed -> if (removed) markCached(key) }
-    }
+    suspend fun removeCachedFile(key: String): Boolean =
+        withContext(Dispatchers.IO) {
+            cache.remove(key).also { removed -> if (removed) markCached(key) }
+        }
 
     suspend fun cacheThumbnail(
         key: String,
         bytes: ByteArray,
         chatId: Long,
         mediaKind: String?,
-    ): File? = withContext(Dispatchers.IO) {
-        runCatching {
-            cache.put(
-                key,
-                bytes,
-                chatId,
-                FileCache.inferKind(key, mediaKind),
-            )
-        }.onSuccess { markCached(key) }.getOrNull()
-    }
+    ): File? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                cache.put(
+                    key,
+                    bytes,
+                    chatId,
+                    FileCache.inferKind(key, mediaKind),
+                )
+            }.onSuccess { markCached(key) }.getOrNull()
+        }
 
-    fun cachedAvatar(peerId: PeerId): File? = cache.get(avatarPeerKey(peerId))
+    fun cachedAvatar(peerId: PeerId): File? = cache.get(avatarPeerKey(peerId), touchDisk = false)
 
     private fun avatarPeerKey(peerId: PeerId): String = "avatar:${peerId.value}"
 
@@ -408,13 +469,15 @@ class MediaRepository(
 
     fun cacheByChat(): Map<Long, Long> = cache.usageByChat()
 
-    fun clearChatCache(chatId: Long): Long = cache.clearChat(chatId).also {
-        if (it > 0L) markAllCachedFilesChanged()
-    }
+    fun clearChatCache(chatId: Long): Long =
+        cache.clearChat(chatId).also {
+            if (it > 0L) markAllCachedFilesChanged()
+        }
 
-    fun clearKindCache(kind: String): Long = cache.clearKind(kind).also {
-        if (it > 0L) markAllCachedFilesChanged()
-    }
+    fun clearKindCache(kind: String): Long =
+        cache.clearKind(kind).also {
+            if (it > 0L) markAllCachedFilesChanged()
+        }
 
     suspend fun ensureLocalMessageMedia(
         message: Message,
@@ -425,12 +488,13 @@ class MediaRepository(
     suspend fun ensureLocalScheduledMessageMedia(
         scheduled: ScheduledMessage,
         priority: Int = MediaPriority.VISIBLE,
-    ): Outcome<File> = ensureMessageMedia(
-        scheduled.message.copy(id = scheduled.mediaMessageId),
-        priority,
-        retain = false,
-        scheduled = true,
-    )
+    ): Outcome<File> =
+        ensureMessageMedia(
+            scheduled.message.copy(id = scheduled.mediaMessageId),
+            priority,
+            retain = false,
+            scheduled = true,
+        )
 
     private suspend fun ensureMessageMedia(
         message: Message,
@@ -477,25 +541,53 @@ class MediaRepository(
         PerfLog.event("stream_prefix", "priority=$priority")
         val key = streamMediaKey(message) ?: return Outcome.Err("message has no media key")
         val fetcher = telegramChunkFetcher ?: return Outcome.Err("stream prefetch unavailable")
-        val limit = message.fileSize?.takeIf { it > 0 }?.coerceAtMost(STREAM_PREFIX_BYTES)
-            ?: STREAM_PREFIX_BYTES
+        val limit =
+            message.fileSize?.takeIf { it > 0 }?.coerceAtMost(STREAM_PREFIX_BYTES)
+                ?: STREAM_PREFIX_BYTES
         val queuePriority = minOf(priority, MediaPriority.VISIBLE - 1)
-        var last: File? = null
-        var offset = 0L
-        while (offset < limit) {
-            when (val result = fetchStreamingPart(message, key, offset, queuePriority, fetcher)) {
-                is Outcome.Err -> {
-                    return last?.let { Outcome.Ok(it) } ?: result
-                }
+        val offsets = (0L until limit step STREAM_PART).toList()
+        if (offsets.isEmpty()) return Outcome.Err("empty stream prefix")
+        val pipelineLimit =
+            if (isLargeDownload(message.fileSize)) largePipelines else maxConcurrentTelegram
+        val concurrency = minOf(maxConcurrentTelegram, pipelineLimit).coerceAtLeast(1)
+        var shortChunk = false
+        val prefixResult =
+            coroutineScope {
+                val gate = Semaphore(concurrency)
+                val jobs =
+                    offsets.map { offset ->
+                        async {
+                            gate.withPermit {
+                                fetchStreamingPart(message, key, offset, queuePriority, fetcher)
+                            }
+                        }
+                    }
+                var last: File? = null
+                for ((index, job) in jobs.withIndex()) {
+                    when (val result = job.await()) {
+                        is Outcome.Err -> {
+                            for (remaining in index + 1 until jobs.size) {
+                                jobs[remaining].cancel()
+                            }
+                            return@coroutineScope last?.let { Outcome.Ok(it) } ?: result
+                        }
 
-                is Outcome.Ok -> {
-                    last = result.value
-                    if (last.length() < STREAM_PART) return result
+                        is Outcome.Ok -> {
+                            last = result.value
+                            if (last.length() < STREAM_PART) {
+                                shortChunk = true
+                                for (remaining in index + 1 until jobs.size) {
+                                    jobs[remaining].cancel()
+                                }
+                                return@coroutineScope result
+                            }
+                        }
+                    }
                 }
+                last?.let { Outcome.Ok(it) } ?: Outcome.Err("empty stream prefix")
             }
-            offset += STREAM_PART
-        }
-        if (last != null && message.mediaKind == "video") {
+        if (prefixResult !is Outcome.Ok || shortChunk) return prefixResult
+        if (message.mediaKind == "video") {
             try {
                 prefetchMp4Metadata(message, key, queuePriority, fetcher)
             } catch (error: CancellationException) {
@@ -504,7 +596,7 @@ class MediaRepository(
                 PerfLog.event("stream_metadata", "result=fallback")
             }
         }
-        return last?.let { Outcome.Ok(it) } ?: Outcome.Err("empty stream prefix")
+        return prefixResult
     }
 
     private suspend fun fetchStreamingPart(
@@ -513,54 +605,67 @@ class MediaRepository(
         offset: Long,
         priority: Int,
         fetcher: TelegramChunkFetcher,
+        playbackLookahead: Boolean = false,
     ): Outcome<File> {
         val partKey = streamPartKey(key, offset)
         val size = message.fileSize?.takeIf { it > 0 }
 
         fun reusable(file: File): Boolean = reusableStreamPrefix(file, offset, size) != null
 
-        val result = enqueueTelegram(
-            partKey,
-            priority,
-            chatId = message.id.chatId.value,
-            large = isLargeDownload(size),
-            acceptCached = ::reusable,
-        ) {
-            cache.get(partKey)?.takeIf(::reusable)?.let { return@enqueueTelegram Outcome.Ok(it) }
-            streamRoot.mkdirs()
-            val temporary = File.createTempFile("stream-$offset-", ".part", streamRoot)
-            try {
-                when (val fetched = fetcher.fetchExpected(
-                    message.id.chatId,
-                    message.id.id,
-                    temporary.absolutePath,
-                    offset,
-                    checkNotNull(message.mediaCacheKey),
-                )) {
-                    is Outcome.Err -> {
-                        fetched
-                    }
-
-                    is Outcome.Ok -> {
-                        if (File(fetched.value).canonicalFile != temporary.canonicalFile || (size != null && !reusable(
-                                temporary
-                            )) || temporary.length() !in 1L..STREAM_PART
-                        ) {
-                            return@enqueueTelegram Outcome.Err("invalid stream prefix")
-                        }
-                        currentCoroutineContext().ensureActive()
-                        java.io.RandomAccessFile(temporary, "rw").use { it.fd.sync() }
-                        Outcome.Ok(
-                            cache.putFile(
-                                partKey, temporary, message.id.chatId.value, FileCache.KIND_VIDEOS
+        val result =
+            enqueueTelegram(
+                partKey,
+                priority,
+                chatId = message.id.chatId.value,
+                large = isLargeDownload(size),
+                playbackLookahead = playbackLookahead,
+                acceptCached = ::reusable,
+            ) {
+                cache.get(partKey)?.takeIf(::reusable)?.let { return@enqueueTelegram Outcome.Ok(it) }
+                streamRoot.mkdirs()
+                val temporary = File.createTempFile("stream-$offset-", ".part", streamRoot)
+                try {
+                    when (
+                        val fetched =
+                            fetcher.fetchExpected(
+                                message.id.chatId,
+                                message.id.id,
+                                temporary.absolutePath,
+                                offset,
+                                checkNotNull(message.mediaCacheKey),
                             )
-                        )
+                    ) {
+                        is Outcome.Err -> {
+                            fetched
+                        }
+
+                        is Outcome.Ok -> {
+                            if (File(fetched.value).canonicalFile != temporary.canonicalFile || (
+                                    size != null &&
+                                        !reusable(
+                                            temporary,
+                                        )
+                                ) || temporary.length() !in 1L..STREAM_PART
+                            ) {
+                                return@enqueueTelegram Outcome.Err("invalid stream prefix")
+                            }
+                            currentCoroutineContext().ensureActive()
+                            java.io.RandomAccessFile(temporary, "rw").use { it.fd.sync() }
+                            currentCoroutineContext().ensureActive()
+                            Outcome.Ok(
+                                cache.putFile(
+                                    partKey,
+                                    temporary,
+                                    message.id.chatId.value,
+                                    FileCache.KIND_VIDEOS,
+                                ),
+                            )
+                        }
                     }
+                } finally {
+                    temporary.delete()
                 }
-            } finally {
-                temporary.delete()
             }
-        }
         if (result is Outcome.Err) (result.cause as? CancellationException)?.let { throw it }
         return result
     }
@@ -585,8 +690,10 @@ class MediaRepository(
             val charge = minOf(STREAM_PART, size - aligned)
             if (charge <= 0 || charge > remaining) return null
             remaining -= charge
-            return when (val result =
-                fetchStreamingPart(message, key, aligned, priority, fetcher)) {
+            return when (
+                val result =
+                    fetchStreamingPart(message, key, aligned, priority, fetcher)
+            ) {
                 is Outcome.Ok -> result.value
                 is Outcome.Err -> null
             }
@@ -598,10 +705,11 @@ class MediaRepository(
                 while (copied < count) {
                     val position = offset + copied
                     val file = part(position) ?: break
-                    val take = minOf(
-                        (count - copied).toLong(),
-                        file.length() - (position % STREAM_PART),
-                    ).toInt()
+                    val take =
+                        minOf(
+                            (count - copied).toLong(),
+                            file.length() - (position % STREAM_PART),
+                        ).toInt()
                     if (take <= 0) break
                     java.io.RandomAccessFile(file, "r").use { input ->
                         input.seek(position % STREAM_PART)
@@ -636,11 +744,12 @@ class MediaRepository(
     suspend fun ensureLocalScheduledMessageThumb(
         scheduled: ScheduledMessage,
         priority: Int = MediaPriority.THUMB,
-    ): Outcome<File> = ensureMessageThumb(
-        scheduled.message.copy(id = scheduled.mediaMessageId),
-        priority,
-        scheduled = true,
-    )
+    ): Outcome<File> =
+        ensureMessageThumb(
+            scheduled.message.copy(id = scheduled.mediaMessageId),
+            priority,
+            scheduled = true,
+        )
 
     private suspend fun ensureMessageThumb(
         message: Message,
@@ -711,38 +820,54 @@ class MediaRepository(
         cacheKey: String,
         priority: Int,
         allowStaleFallback: Boolean,
-    ): Outcome<File> = when (val fetched = ensureLocalTelegramMedia(
-        key = cacheKey,
-        chatId = peerId,
-        messageId = 0,
-        kind = MediaFetchKind.Full,
-        priority = priority,
-    )) {
-        is Outcome.Ok -> {
-            rememberPeerAvatar(peerId, fetched.value)
-            fetched
-        }
-
-        is Outcome.Err -> {
-            if (isVideoAvatarKey(cacheKey) || !allowStaleFallback) {
+    ): Outcome<File> =
+        when (
+            val fetched =
+                ensureLocalTelegramMedia(
+                    key = cacheKey,
+                    chatId = peerId,
+                    messageId = 0,
+                    kind = MediaFetchKind.Full,
+                    priority = priority,
+                )
+        ) {
+            is Outcome.Ok -> {
+                rememberPeerAvatar(peerId, fetched.value)
                 fetched
-            } else {
-                cachedAvatar(peerId)?.let { Outcome.Ok(it) } ?: fetched
+            }
+
+            is Outcome.Err -> {
+                if (isVideoAvatarKey(cacheKey) || !allowStaleFallback) {
+                    fetched
+                } else {
+                    cachedAvatar(peerId)?.let { Outcome.Ok(it) } ?: fetched
+                }
             }
         }
+
+    suspend fun ensureSmallAvatar(
+        peerId: PeerId,
+        cacheKey: String,
+    ): Outcome<File> {
+        cachedSmallAvatar(cacheKey)?.let { return Outcome.Ok(it) }
+        return fetchSmallAvatar(peerId, cacheKey, MediaPriority.THUMB)
     }
+
+    fun cachedSmallAvatar(cacheKey: String): File? =
+        cache.get(cacheKey, touchDisk = false) ?: cache.get(peerPhotoSmallCacheKey(cacheKey), touchDisk = false)
 
     private suspend fun fetchSmallAvatar(
         peerId: PeerId,
         cacheKey: String,
         priority: Int,
-    ): Outcome<File> = ensureLocalTelegramMedia(
-        key = peerPhotoSmallCacheKey(cacheKey),
-        chatId = peerId,
-        messageId = 0,
-        kind = MediaFetchKind.Display,
-        priority = priority,
-    )
+    ): Outcome<File> =
+        ensureLocalTelegramMedia(
+            key = peerPhotoSmallCacheKey(cacheKey),
+            chatId = peerId,
+            messageId = 0,
+            kind = MediaFetchKind.Display,
+            priority = priority,
+        )
 
     private fun scheduleFullAvatar(
         peerId: PeerId,
@@ -753,20 +878,23 @@ class MediaRepository(
         if (isVideoAvatarKey(cacheKey) || cache.get(cacheKey) != null) return
         scope.launch {
             if (cache.get(cacheKey) != null) return@launch
-            val fullPriority = if (displayPriority != null && fetchSmallAvatar(
-                    peerId, cacheKey, displayPriority
-                ) is Outcome.Err
-            ) {
-                displayPriority
-            } else {
-                priority
-            }
+            val fullPriority =
+                if (displayPriority != null &&
+                    fetchSmallAvatar(
+                        peerId,
+                        cacheKey,
+                        displayPriority,
+                    ) is Outcome.Err
+                ) {
+                    displayPriority
+                } else {
+                    priority
+                }
             fetchFullAvatar(peerId, cacheKey, fullPriority, allowStaleFallback = false)
         }
     }
 
-    fun openDownloadConsumer(key: String): MediaConsumer =
-        MediaConsumer(nextConsumerId.incrementAndGet(), key)
+    fun openDownloadConsumer(key: String): MediaConsumer = MediaConsumer(nextConsumerId.incrementAndGet(), key)
 
     /** Changes this consumer's priority on the existing transfer. Does not join another job. */
     fun updateDownloadConsumer(
@@ -793,15 +921,16 @@ class MediaRepository(
         priority: Int = MediaPriority.DEFAULT,
         mediaKind: String? = null,
         consumer: MediaConsumer? = null,
-    ): Outcome<File> = ensureLocalTelegramMedia(
-        key = cacheKey,
-        chatId = peerId,
-        messageId = messageId,
-        kind = if (thumb) MediaFetchKind.Thumb else MediaFetchKind.Full,
-        mediaKind = mediaKind,
-        priority = priority,
-        consumer = consumer,
-    )
+    ): Outcome<File> =
+        ensureLocalTelegramMedia(
+            key = cacheKey,
+            chatId = peerId,
+            messageId = messageId,
+            kind = if (thumb) MediaFetchKind.Thumb else MediaFetchKind.Full,
+            mediaKind = mediaKind,
+            priority = priority,
+            consumer = consumer,
+        )
 
     suspend fun ensureCustomEmoji(
         documentId: Long,
@@ -810,11 +939,13 @@ class MediaRepository(
     ): Outcome<File> {
         val key = "emoji:$documentId"
         cache.get(key)?.let { return Outcome.Ok(it) }
+        cachedMissingRendition(key, priority)?.let { return it }
         val result =
             enqueueTelegram(key, priority, chatId = null, consumer = consumer) { activePriority ->
                 cache.get(key)?.let { return@enqueueTelegram Outcome.Ok(it) }
-                val fetcher = customEmojiFetcher
-                    ?: return@enqueueTelegram Outcome.Err("custom emoji fetcher not configured")
+                val fetcher =
+                    customEmojiFetcher
+                        ?: return@enqueueTelegram Outcome.Err("custom emoji fetcher not configured")
                 val dest = File.createTempFile("emoji-", ".part", cacheRoot)
                 try {
                     when (val fetched = fetcher(documentId, dest.absolutePath, activePriority)) {
@@ -835,7 +966,7 @@ class MediaRepository(
                                         markCached(key)
                                         Outcome.Ok(it)
                                     },
-                                    onFailure = { Outcome.Err(it.message ?: "cache write failed") },
+                                    onFailure = { Outcome.Err(it.message ?: "cache write failed", cause = it) },
                                 )
                             }
                         }
@@ -848,10 +979,73 @@ class MediaRepository(
                     dest.delete()
                 }
             }
+        recordMissingRendition(key, result, ::isPermanentCustomEmojiFailure)
         if (result is Outcome.Err) {
             AppLog.api("media", "err kind=Emoji key=emoji:$documentId ${result.message}")
         }
         return result
+    }
+
+    private fun cachedMissingRendition(
+        key: String,
+        priority: Int,
+    ): Outcome.Err? {
+        if (priority >= MediaPriority.USER) return null
+        return synchronized(missingRenditions) {
+            val (expires, error) = missingRenditions[key] ?: return@synchronized null
+            if (PerfLog.nowMs() < expires) return@synchronized error
+            missingRenditions.remove(key)
+            null
+        }
+    }
+
+    private fun recordMissingRendition(
+        key: String,
+        outcome: Outcome<File>,
+        shouldCache: (Outcome.Err) -> Boolean,
+    ) {
+        synchronized(missingRenditions) {
+            when (outcome) {
+                is Outcome.Ok -> {
+                    missingRenditions.remove(key)
+                }
+
+                is Outcome.Err -> {
+                    if (shouldCache(outcome)) {
+                        missingRenditions[key] = (PerfLog.nowMs() + MISSING_RENDITION_TTL_MS) to outcome
+                        if (missingRenditions.size > MAX_MISSING_RENDITIONS) {
+                            missingRenditions.remove(missingRenditions.keys.first())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isPermanentCustomEmojiFailure(error: Outcome.Err): Boolean {
+        if (error.cause is CancellationException || error.cause is java.io.IOException) return false
+        if (error.message in LOCAL_NON_PERMANENT_EMOJI_ERRORS) return false
+        val parsed = error.telegramError
+        if (parsed.type == "MEDIA_DEFERRED") return false
+        return when (parsed.kind) {
+            TelegramError.Kind.Network,
+            TelegramError.Kind.Flood,
+            TelegramError.Kind.Internal,
+            TelegramError.Kind.SeeOther,
+            TelegramError.Kind.Session,
+            TelegramError.Kind.Auth,
+            TelegramError.Kind.FreshAuthorization,
+            TelegramError.Kind.FileReference,
+            -> false
+
+            TelegramError.Kind.Media,
+            TelegramError.Kind.NotFound,
+            TelegramError.Kind.NotAcceptable,
+            TelegramError.Kind.Privacy,
+            TelegramError.Kind.Peer,
+            TelegramError.Kind.Generic,
+            -> true
+        }
     }
 
     private suspend fun ensureLocalTelegramMedia(
@@ -883,106 +1077,119 @@ class MediaRepository(
             AppLog.api("media", "skip local kind=${kind.name} key=$key id=$messageId")
             return Outcome.Err("local media")
         }
+        val rendition = kind == MediaFetchKind.Thumb || (messageId == 0 && kind == MediaFetchKind.Display)
+        if (rendition) {
+            cachedMissingRendition(key, priority)?.let { return it }
+        }
         PerfLog.event("cache_miss", kind.name.lowercase())
         val queuedAt = PerfLog.nowMs()
-        val fetched = enqueueTelegram(
-            key,
-            priority,
-            chatId = chatId.value,
-            name = name,
-            totalBytes = totalBytes,
-            large = kind != MediaFetchKind.Thumb && isLargeDownload(totalBytes),
-            thumbnail = kind == MediaFetchKind.Thumb,
-            consumer = consumer,
-        ) { activePriority ->
-            val waited = PerfLog.nowMs() - queuedAt
-            PerfLog.mark("queue_wait:${kind.name.lowercase()}", waited)
-            cache.get(key)?.let { return@enqueueTelegram Outcome.Ok(it) }
-            val dest = cache.fileFor(key)
-            val part = File(dest.parentFile, "${dest.name}.part")
-            if (isCancelled(key)) {
-                return@enqueueTelegram Outcome.Err("cancelled")
-            }
-            setProgress(key, maxOf(progressBytes(key), part.length()))
-            // The native side pipelines parts on one session; this is a cache wrapper.
-            val fetcher = telegramFetcher
-                ?: return@enqueueTelegram Outcome.Err("telegram media fetcher not configured")
-            val destPath = part.absolutePath
-            val reservation = try {
-                totalBytes?.takeIf { it > 0L }?.let {
-                    cache.reserve(key, it, optional = false)
+        val fetched =
+            enqueueTelegram(
+                key,
+                priority,
+                chatId = chatId.value,
+                name = name,
+                totalBytes = totalBytes,
+                large = kind != MediaFetchKind.Thumb && isLargeDownload(totalBytes),
+                thumbnail = kind == MediaFetchKind.Thumb,
+                consumer = consumer,
+            ) { activePriority ->
+                val waited = PerfLog.nowMs() - queuedAt
+                PerfLog.mark("queue_wait:${kind.name.lowercase()}", waited)
+                cache.get(key)?.let { return@enqueueTelegram Outcome.Ok(it) }
+                val dest = cache.fileFor(key)
+                val part = File(dest.parentFile, "${dest.name}.part")
+                if (isCancelled(key)) {
+                    return@enqueueTelegram Outcome.Err("cancelled")
                 }
-            } catch (error: FileCache.AdmissionException) {
-                return@enqueueTelegram Outcome.Err(
-                    error.message ?: "cache reservation refused",
-                )
-            }
-            progressPaths[destPath] = key
-            val fetched = try {
-                fetcher.fetchExpectedMedia(
-                    chatId = chatId,
-                    messageId = messageId,
-                    destPath = destPath,
-                    kind = kind,
-                    priority = activePriority,
-                    // The on-disk rendition version is not part of the native media identity.
-                    expectedCacheKey = legacyDisplayKey ?: key,
-                )
-            } finally {
-                progressPaths.remove(destPath)
-                cancelMarker(key).delete()
-                cache.notePartial(key, part.length())
-                reservation?.close()
-            }
-            currentCoroutineContext().ensureActive()
-            when (fetched) {
-                is Outcome.Ok -> {
-                    val file = File(fetched.value)
-                    if (isCancelled(key)) {
-                        part.delete()
-                        file.takeIf { it != part && it.exists() }?.delete()
-                        clearProgress(key)
-                        Outcome.Err("cancelled")
-                    } else if (!file.exists()) {
-                        part.delete()
-                        clearProgress(key)
-                        Outcome.Err("media download produced no file")
-                    } else {
-                        clearProgress(key)
-                        legacyDisplayKey?.let(cache::acquire)?.use { legacy ->
-                            val keepLegacy = hasBetterDisplayBounds(legacy.file, file)
-                            currentCoroutineContext().ensureActive()
-                            if (keepLegacy) {
-                                file.delete()
-                                part.delete()
-                                cache.notePartial(key, 0)
-                                return@enqueueTelegram Outcome.Err("no display size")
-                            }
+                setProgress(key, maxOf(progressBytes(key), part.length()))
+                // The native side pipelines parts on one session; this is a cache wrapper.
+                val fetcher =
+                    telegramFetcher
+                        ?: return@enqueueTelegram Outcome.Err("telegram media fetcher not configured")
+                val destPath = part.absolutePath
+                val reservation =
+                    try {
+                        totalBytes?.takeIf { it > 0L }?.let {
+                            cache.reserve(key, it, optional = false)
                         }
-                        publishDownloadedFile(
-                            key = key,
-                            dest = dest,
-                            source = file,
-                            chatId = storedChatId,
-                            mediaKind = mediaKind,
+                    } catch (error: FileCache.AdmissionException) {
+                        return@enqueueTelegram Outcome.Err(
+                            error.message ?: "cache reservation refused",
                         )
                     }
-                }
-
-                is Outcome.Err -> {
-                    AppLog.api(
-                        "media",
-                        "err kind=${kind.name} key=$key ${fetched.message} chat=${chatId.value} id=$messageId",
-                    )
-                    val err = fetched.telegramError
-                    val keepPartial =
-                        err.kind == TelegramError.Kind.Flood || err.kind == TelegramError.Kind.Network
-                    if (!keepPartial) {
-                        part.delete()
-                        clearProgress(key)
+                progressPaths[destPath] = key
+                val fetched =
+                    try {
+                        fetcher.fetchExpectedMedia(
+                            chatId = chatId,
+                            messageId = messageId,
+                            destPath = destPath,
+                            kind = kind,
+                            priority = activePriority,
+                            // The on-disk rendition version is not part of the native media identity.
+                            expectedCacheKey = legacyDisplayKey ?: key,
+                        )
+                    } finally {
+                        progressPaths.remove(destPath)
+                        cancelMarker(key).delete()
+                        cache.notePartial(key, part.length())
+                        reservation?.close()
                     }
-                    fetched
+                currentCoroutineContext().ensureActive()
+                when (fetched) {
+                    is Outcome.Ok -> {
+                        val file = File(fetched.value)
+                        if (isCancelled(key)) {
+                            part.delete()
+                            file.takeIf { it != part && it.exists() }?.delete()
+                            clearProgress(key)
+                            Outcome.Err("cancelled")
+                        } else if (!file.exists()) {
+                            part.delete()
+                            clearProgress(key)
+                            Outcome.Err("media download produced no file")
+                        } else {
+                            clearProgress(key)
+                            legacyDisplayKey?.let(cache::acquire)?.use { legacy ->
+                                val keepLegacy = hasBetterDisplayBounds(legacy.file, file)
+                                currentCoroutineContext().ensureActive()
+                                if (keepLegacy) {
+                                    file.delete()
+                                    part.delete()
+                                    cache.notePartial(key, 0)
+                                    return@enqueueTelegram Outcome.Err("no display size")
+                                }
+                            }
+                            publishDownloadedFile(
+                                key = key,
+                                dest = dest,
+                                source = file,
+                                chatId = storedChatId,
+                                mediaKind = mediaKind,
+                            )
+                        }
+                    }
+
+                    is Outcome.Err -> {
+                        AppLog.api(
+                            "media",
+                            "err kind=${kind.name} key=$key ${fetched.message} chat=${chatId.value} id=$messageId",
+                        )
+                        val err = fetched.telegramError
+                        val keepPartial =
+                            err.kind == TelegramError.Kind.Flood || err.kind == TelegramError.Kind.Network
+                        if (!keepPartial) {
+                            part.delete()
+                            clearProgress(key)
+                        }
+                        fetched
+                    }
                 }
+            }
+        if (rendition) {
+            recordMissingRendition(key, fetched) { err ->
+                err.telegramError.type == "NO_THUMB" || err.telegramError.type == "NO_AVATAR"
             }
         }
         if (!retain || fetched !is Outcome.Ok) return fetched
@@ -994,13 +1201,14 @@ class MediaRepository(
     }
 
     /** Best-effort viewport cleanup; active callers release their own holds on cancellation. */
-    fun cancelRunning(key: String): Job = scope.launch {
-        telegramMutex.withLock {
-            val job = telegramJobs[key] ?: return@withLock
-            if (job.consumers > 0 || job.priority >= MediaPriority.USER) return@withLock
-            cancelJobLocked(job)
+    fun cancelRunning(key: String): Job =
+        scope.launch {
+            telegramMutex.withLock {
+                val job = telegramJobs[key] ?: return@withLock
+                if (job.consumers > 0 || job.priority >= MediaPriority.USER) return@withLock
+                cancelJobLocked(job)
+            }
         }
-    }
 
     fun cancelChat(
         chatId: PeerId,
@@ -1015,33 +1223,34 @@ class MediaRepository(
         belowPriority: Int = MediaPriority.USER,
         keepKeys: Set<String> = emptySet(),
     ) {
-        val keys = telegramMutex.withLock {
-            val matched = telegramJobs.values.filter { job ->
-                job.chatId == chatId.value && job.priority < belowPriority && job.key !in keepKeys && !job.deferred.isCompleted
+        val keys =
+            telegramMutex.withLock {
+                val matched =
+                    telegramJobs.values.filter { job ->
+                        job.chatId == chatId.value && job.priority < belowPriority && job.key !in keepKeys && !job.deferred.isCompleted
+                    }
+                matched.forEach { cancelJobLocked(it) }
+                matched.map { it.key }
             }
-            matched.forEach { cancelJobLocked(it) }
-            matched.map { it.key }
-        }
         if (keys.isNotEmpty()) PerfLog.event("cancel_chat", keys.size.toString())
     }
 
     fun shutdown() {
         telegramStopped = true
         cache.flushIndex()
-        telegramWorkers.forEach { it.cancel() }
-        telegramWorkers.clear()
+        scope.cancel()
         telegramWake.close()
         thumbWake.close()
         if (queueDelegate.isInitialized()) queue.shutdown()
-        scope.cancel()
     }
 
     private suspend fun cancelKey(key: String) {
         telegramMutex.withLock {
-            val job = telegramJobs[key] ?: run {
-                markCancelled(key)
-                return@withLock
-            }
+            val job =
+                telegramJobs[key] ?: run {
+                    markCancelled(key)
+                    return@withLock
+                }
             cancelJobLocked(job)
         }
     }
@@ -1152,11 +1361,12 @@ class MediaRepository(
     /** Retargets the existing job. A queue refresh is the same [TelegramJob], not a second transfer. */
     private fun publishConsumerPriorityLocked(job: TelegramJob) {
         if (job.cancelled || job.deferred.isCompleted) return
-        val next = maxOf(
-            job.anonymousPriorities.maxOrNull() ?: Int.MIN_VALUE,
-            job.slots.values.maxOfOrNull { it.priority } ?: Int.MIN_VALUE,
-            if (isUserDownload(job.key)) MediaPriority.USER else Int.MIN_VALUE,
-        )
+        val next =
+            maxOf(
+                job.anonymousPriorities.maxOrNull() ?: Int.MIN_VALUE,
+                job.slots.values.maxOfOrNull { it.priority } ?: Int.MIN_VALUE,
+                if (isUserDownload(job.key)) MediaPriority.USER else Int.MIN_VALUE,
+            )
         if (next == Int.MIN_VALUE || next == job.priority) return
         val increased = next > job.priority
         job.priority = next
@@ -1184,46 +1394,51 @@ class MediaRepository(
         thumbnail: Boolean = false,
         consumer: MediaConsumer? = null,
         acceptCached: (File) -> Boolean = { true },
+        playbackLookahead: Boolean = false,
         work: suspend (Int) -> Outcome<File>,
     ): Outcome<File> {
         cache.get(key)?.takeIf(acceptCached)?.let { return Outcome.Ok(it) }
         val bound = consumer?.takeIf { it.key == key }
-        val job = telegramMutex.withLock {
-            check(!telegramStopped) { "download queue is shut down" }
-            val existing = telegramJobs[key]
-            val attached = if (existing != null) {
-                if (existing.chatId == null && chatId != null) existing.chatId = chatId
-                if (large) existing.large = true
-                if (bound == null) {
-                    attachAnonymousLocked(existing, priority, name, totalBytes)
-                } else {
-                    attachSlotLocked(existing, bound, priority, name, totalBytes)
-                }
-                existing
-            } else {
-                cancelMarker(key).delete()
-                val created = TelegramJob(
-                    key = key,
-                    chatId = chatId,
-                    priority = priority,
-                    sequence = telegramSequence++,
-                    large = large,
-                    thumbnail = thumbnail,
-                    work = work,
-                    deferred = CompletableDeferred(scope.coroutineContext[Job]),
-                )
-                telegramJobs[key] = created
-                telegramPending += QueuedTelegram(created)
-                if (bound == null) {
-                    attachAnonymousLocked(created, priority, name, totalBytes)
-                } else {
-                    attachSlotLocked(created, bound, priority, name, totalBytes)
-                }
-                created
+        val job =
+            telegramMutex.withLock {
+                if (telegramStopped) throw CancellationException("download queue is shut down")
+                val existing = telegramJobs[key]
+                val attached =
+                    if (existing != null) {
+                        if (existing.chatId == null && chatId != null) existing.chatId = chatId
+                        if (large) existing.large = true
+                        if (bound == null) {
+                            attachAnonymousLocked(existing, priority, name, totalBytes)
+                        } else {
+                            attachSlotLocked(existing, bound, priority, name, totalBytes)
+                        }
+                        existing
+                    } else {
+                        cancelMarker(key).delete()
+                        val created =
+                            TelegramJob(
+                                key = key,
+                                chatId = chatId,
+                                priority = priority,
+                                sequence = telegramSequence++,
+                                large = large,
+                                thumbnail = thumbnail,
+                                playbackLookahead = playbackLookahead,
+                                work = work,
+                                deferred = CompletableDeferred(scope.coroutineContext[Job]),
+                            )
+                        telegramJobs[key] = created
+                        telegramPending += QueuedTelegram(created)
+                        if (bound == null) {
+                            attachAnonymousLocked(created, priority, name, totalBytes)
+                        } else {
+                            attachSlotLocked(created, bound, priority, name, totalBytes)
+                        }
+                        created
+                    }
+                ensureTelegramWorkerLocked()
+                attached
             }
-            ensureTelegramWorkerLocked()
-            attached
-        }
         telegramWake.trySend(Unit)
         thumbWake.trySend(Unit)
         try {
@@ -1239,11 +1454,13 @@ class MediaRepository(
                     thumbnail = thumbnail,
                     consumer = bound,
                     acceptCached = acceptCached,
+                    playbackLookahead = playbackLookahead,
                     work = work,
                 )
             }
             return job.deferred.await()
         } finally {
+            var cancelledRunningJob: TelegramJob? = null
             withContext(NonCancellable) {
                 telegramMutex.withLock {
                     if (bound == null) {
@@ -1258,8 +1475,13 @@ class MediaRepository(
                         WorkOwnership.finish("media:${job.key}")
                     }
                     if (job.consumers == 0 && job.priority < MediaPriority.USER && !job.deferred.isCompleted) {
+                        if (job.running) cancelledRunningJob = job
                         cancelJobLocked(job)
                     }
+                }
+                cancelledRunningJob?.let { running ->
+                    // Let fast cancellation unwinds finish temporary `.part` cleanup before returning.
+                    kotlinx.coroutines.withTimeoutOrNull(500L) { running.deferred.join() }
                 }
             }
         }
@@ -1269,27 +1491,37 @@ class MediaRepository(
         if (telegramStopped) return
         val fullWorkers = maxConcurrentTelegram.coerceAtLeast(1)
         val want = fullWorkers + THUMB_WORKERS
-        while (telegramWorkers.size < want) {
-            val thumbnail = telegramWorkers.size >= fullWorkers
-            telegramWorkers += scope.launch(Dispatchers.IO) {
+        while (telegramWorkerCount < want) {
+            val thumbnail = telegramWorkerCount >= fullWorkers
+            scope.launch(Dispatchers.IO) {
                 while (isActive && !telegramStopped) {
                     takeNextTelegram(thumbnail)?.let { runTelegram(it) }
                 }
             }
+            telegramWorkerCount++
         }
     }
 
     private suspend fun takeNextTelegram(thumbnail: Boolean): TelegramJob? {
         while (!telegramStopped) {
             val next = telegramMutex.withLock { pollTelegramLocked(thumbnail) }
-            if (next != null) return next
-            (if (thumbnail) thumbWake else telegramWake).receiveCatching()
+            val wake = if (thumbnail) thumbWake else telegramWake
+            if (next != null) {
+                wake.trySend(Unit)
+                return next
+            }
+            wake.receiveCatching()
         }
         return null
     }
 
     private fun pollTelegramLocked(thumbnail: Boolean): TelegramJob? {
-        val largeSlotsFull = runningLargeLocked() >= MAX_LARGE_PIPELINES
+        val largeSlotsFull = runningLargeLocked() >= largePipelines
+        val runningLookahead = if (thumbnail) emptyList() else telegramJobs.values.filter {
+            it.running && it.playbackLookahead && it.priority < MediaPriority.VISIBLE
+        }
+        val lookaheadSlotsFull = runningLookahead.size >= (maxConcurrentTelegram - 1).coerceIn(1, 2)
+        val largeLookaheadRunning = runningLookahead.any { it.large }
         val skipped = ArrayList<QueuedTelegram>()
         try {
             while (true) {
@@ -1297,7 +1529,10 @@ class MediaRepository(
                 val job = queued.job
                 if (queued.generation != job.generation) continue
                 if (job.cancelled || job.running || job.deferred.isCompleted) continue
-                if (job.thumbnail != thumbnail || (job.large && largeSlotsFull)) {
+                if (job.thumbnail != thumbnail || (job.large && largeSlotsFull) ||
+                    (job.playbackLookahead && job.priority < MediaPriority.VISIBLE &&
+                        (lookaheadSlotsFull || (job.large && largeLookaheadRunning)))
+                ) {
                     skipped += queued
                     continue
                 }
@@ -1310,41 +1545,44 @@ class MediaRepository(
     }
 
     private suspend fun runTelegram(job: TelegramJob) {
-        val result = perfOp("telegram_job") {
-            try {
-                coroutineScope {
-                    val runner = async(
-                        PerfLog.OpTrace(job.opId.takeIf { it != 0L } ?: PerfLog.newOpId()),
-                        start = CoroutineStart.LAZY,
-                    ) { job.work(job.priority) }
-                    telegramMutex.withLock {
-                        job.runner = runner
-                        if (job.cancelled || isCancelled(job.key)) runner.cancel()
+        val result =
+            perfOp("telegram_job") {
+                try {
+                    coroutineScope {
+                        val runner =
+                            async(
+                                PerfLog.OpTrace(job.opId.takeIf { it != 0L } ?: PerfLog.newOpId()),
+                                start = CoroutineStart.LAZY,
+                            ) { job.work(job.priority) }
+                        telegramMutex.withLock {
+                            job.runner = runner
+                            if (job.cancelled || isCancelled(job.key)) runner.cancel()
+                        }
+                        try {
+                            runner.await()
+                        } finally {
+                            job.runner = null
+                        }
                     }
-                    try {
-                        runner.await()
-                    } finally {
-                        job.runner = null
-                    }
+                } catch (e: CancellationException) {
+                    if (!currentCoroutineContext().isActive) throw e
+                    Outcome.Err("cancelled", e)
+                } catch (e: Exception) {
+                    Outcome.Err(e.message ?: "media download failed", e)
                 }
-            } catch (e: CancellationException) {
-                if (!currentCoroutineContext().isActive) throw e
-                Outcome.Err("cancelled", e)
-            } catch (e: Exception) {
-                Outcome.Err(e.message ?: "media download failed", e)
             }
-        }
-        val requeued = telegramMutex.withLock {
-            if (job.preempted && !job.cancelled && result !is Outcome.Ok) {
-                requeuePreemptedLocked(job)
-                true
-            } else {
-                telegramJobs.remove(job.key)
-                untrackUserDownloadLocked(job.key)
-                job.deferred.complete(if (job.cancelled) Outcome.Err("cancelled") else result)
-                false
+        val requeued =
+            telegramMutex.withLock {
+                if (job.preempted && !job.cancelled && result !is Outcome.Ok) {
+                    requeuePreemptedLocked(job)
+                    true
+                } else {
+                    telegramJobs.remove(job.key)
+                    untrackUserDownloadLocked(job.key)
+                    job.deferred.complete(if (job.cancelled) Outcome.Err("cancelled") else result)
+                    false
+                }
             }
-        }
         if (requeued) AppLog.api("media", "requeue key=${job.key} pri=${job.priority}")
         telegramWake.trySend(Unit)
         thumbWake.trySend(Unit)
@@ -1418,18 +1656,20 @@ class MediaRepository(
         legacy: File,
         candidate: File,
     ): Boolean {
-        fun bounds(file: File) = BitmapFactory.Options().apply {
-            inJustDecodeBounds = true
-            BitmapFactory.decodeFile(file.absolutePath, this)
-        }
+        fun bounds(file: File) =
+            BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+                BitmapFactory.decodeFile(file.absolutePath, this)
+            }
 
         val old = bounds(legacy)
         if (old.outWidth <= 0 || old.outHeight <= 0) return false
         val new = bounds(candidate)
-        return minOf(new.outWidth, new.outHeight) < minOf(
-            old.outWidth,
-            old.outHeight
-        ) || maxOf(new.outWidth, new.outHeight) < maxOf(old.outWidth, old.outHeight)
+        return minOf(new.outWidth, new.outHeight) <
+            minOf(
+                old.outWidth,
+                old.outHeight,
+            ) || maxOf(new.outWidth, new.outHeight) < maxOf(old.outWidth, old.outHeight)
     }
 
     private fun publishDownloadedFile(
@@ -1438,33 +1678,42 @@ class MediaRepository(
         source: File,
         chatId: Long?,
         mediaKind: String?,
-    ): Outcome<File> = runCatching {
-        cache.putFile(
-            key,
-            source,
-            chatId = chatId,
-            kind = FileCache.inferKind(key, mediaKind),
+    ): Outcome<File> =
+        runCatching {
+            cache.putFile(
+                key,
+                source,
+                chatId = chatId,
+                kind = FileCache.inferKind(key, mediaKind),
+            )
+        }.fold(
+            onSuccess = {
+                if (source.canonicalFile != dest.canonicalFile) source.delete()
+                markCached(key)
+                Outcome.Ok(it)
+            },
+            onFailure = { Outcome.Err(it.message ?: "cache write failed") },
         )
-    }.fold(
-        onSuccess = {
-            if (source.canonicalFile != dest.canonicalFile) source.delete()
-            markCached(key)
-            Outcome.Ok(it)
-        },
-        onFailure = { Outcome.Err(it.message ?: "cache write failed") },
-    )
 
     fun onNativeProgress(
         destPath: String,
         downloaded: Long,
     ) {
         if (downloaded <= 0L) return
-        val key = progressPaths[destPath] ?: progressPaths.entries.firstOrNull {
-                destPath.contains(
-                    File(it.key).name,
-                )
-            }?.value ?: return
-        setProgress(key, maxOf(progressBytes(key), downloaded))
+        val key =
+            progressPaths[destPath] ?: progressPaths.entries
+                .firstOrNull {
+                    destPath.contains(
+                        File(it.key).name,
+                    )
+                }?.value ?: return
+        val bytes = maxOf(progressBytes(key), downloaded)
+        if (bytes == progressBytes(key)) return
+        val nowNs = System.nanoTime()
+        val lastNs = lastProgressAtNs[key]
+        if (lastNs != null && nowNs - lastNs < PROGRESS_THROTTLE_NS) return
+        lastProgressAtNs[key] = nowNs
+        setProgress(key, bytes)
     }
 
     private fun setProgress(
@@ -1477,6 +1726,7 @@ class MediaRepository(
     }
 
     private fun clearProgress(key: String) {
+        lastProgressAtNs.remove(key)
         progress.update { current ->
             if (key in current) current - key else current
         }
@@ -1496,6 +1746,7 @@ class MediaRepository(
         val opId: Long = PerfLog.currentOpId(),
         var large: Boolean = false,
         val thumbnail: Boolean = false,
+        val playbackLookahead: Boolean = false,
         val deferred: CompletableDeferred<Outcome<File>>,
         var generation: Int = 0,
         var running: Boolean = false,
@@ -1526,8 +1777,14 @@ class MediaRepository(
         const val THUMB_WORKERS = 2
         const val TELEGRAM_WORKERS = 5
         const val MAX_LARGE_PIPELINES = 2
+        const val PREMIUM_LARGE_PIPELINES = 4
         const val STREAM_PART = 512L * 1024
         const val STREAM_PREFIX_BYTES = 2L * 1024 * 1024
+        private const val MISSING_RENDITION_TTL_MS = 30_000L
+        private const val MAX_MISSING_RENDITIONS = 256
+        private val LOCAL_NON_PERMANENT_EMOJI_ERRORS =
+            setOf("cancelled", "custom emoji fetcher not configured", "cache write failed")
+        private const val PROGRESS_THROTTLE_NS = 80_000_000L
 
         @Volatile
         var progressSink: ((String, Long) -> Unit)? = null

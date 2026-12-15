@@ -102,34 +102,37 @@ open class SessionMetadataStore(
             database.withTransaction {
                 val existing = database.peerDao().getByIds(chats.map { it.id.value }.distinct())
                     .associateBy { it.id }
-                val peers = chats.map { chat ->
-                    val kind = when {
-                        chat.isChannel -> "channel"
-                        chat.isGroup -> "group"
-                        else -> "user"
+                val changed =
+                    chats.mapNotNull { chat ->
+                        val kind = when {
+                            chat.isChannel -> "channel"
+                            chat.isGroup -> "group"
+                            else -> "user"
+                        }
+                        val prior = existing[chat.id.value]
+                        val next =
+                            PeerEntity(
+                                id = chat.id.value,
+                                kind = kind,
+                                title = preferredPeerTitle(chat.title, prior?.title, chat.id.value),
+                                username = prior?.username,
+                                about = prior?.about,
+                                avatarCacheKey = if (chat.photoKnown) {
+                                    chat.photoCacheKey
+                                } else {
+                                    chat.photoCacheKey ?: prior?.avatarCacheKey
+                                },
+                                avatarKnown = chat.photoKnown || chat.photoCacheKey != null || prior?.avatarKnown == true,
+                                status = chat.peerStatus ?: prior?.status,
+                                statusAt = chat.peerStatusAt ?: prior?.statusAt,
+                                emojiStatusDocumentId = chat.emojiStatusDocumentId
+                                    ?: prior?.emojiStatusDocumentId,
+                                extraJson = prior?.extraJson,
+                                isSelf = prior?.isSelf ?: false,
+                            )
+                        next.takeIf { it != prior }
                     }
-                    val prior = existing[chat.id.value]
-                    PeerEntity(
-                        id = chat.id.value,
-                        kind = kind,
-                        title = preferredPeerTitle(chat.title, prior?.title, chat.id.value),
-                        username = prior?.username,
-                        about = prior?.about,
-                        avatarCacheKey = if (chat.photoKnown) {
-                            chat.photoCacheKey
-                        } else {
-                            chat.photoCacheKey ?: prior?.avatarCacheKey
-                        },
-                        avatarKnown = chat.photoKnown || chat.photoCacheKey != null || prior?.avatarKnown == true,
-                        status = chat.peerStatus ?: prior?.status,
-                        statusAt = chat.peerStatusAt ?: prior?.statusAt,
-                        emojiStatusDocumentId = chat.emojiStatusDocumentId
-                            ?: prior?.emojiStatusDocumentId,
-                        extraJson = prior?.extraJson,
-                        isSelf = prior?.isSelf ?: false,
-                    )
-                }
-                database.peerDao().upsertAll(peers)
+                if (changed.isNotEmpty()) database.peerDao().upsertAll(changed)
             }
         }
     }
@@ -137,7 +140,8 @@ open class SessionMetadataStore(
     open suspend fun upsertProfile(profile: Profile) {
         val database = db ?: return
         val prior = database.peerDao().get(profile.id.value)
-        database.peerDao().upsertAll(listOf(profile.toPeerEntity(prior)))
+        val next = profile.toPeerEntity(prior)
+        if (next != prior) database.peerDao().upsertAll(listOf(next))
     }
 
     /** History/user-min rows. Never wipe a cached full profile with empty fields. */

@@ -55,8 +55,7 @@ data class NativeJoinResult(
 interface MtprotoNative {
     fun passkeysEnabled(handle: Long): Boolean = false
 
-    fun initPasskeyLogin(handle: Long): uniffi.monogram_mtproto.PasskeyLoginOptionsDto =
-        throw UnsupportedOperationException("passkeys")
+    fun initPasskeyLogin(handle: Long): uniffi.monogram_mtproto.PasskeyLoginOptionsDto = throw UnsupportedOperationException("passkeys")
 
     fun finishPasskeyLogin(
         handle: Long,
@@ -65,16 +64,14 @@ interface MtprotoNative {
         authKeyId: Long,
     ): AuthSignedIn = throw UnsupportedOperationException("passkeys")
 
-    fun initPasskeyRegistration(handle: Long): String =
-        throw UnsupportedOperationException("passkeys")
+    fun initPasskeyRegistration(handle: Long): String = throw UnsupportedOperationException("passkeys")
 
     fun registerPasskey(
         handle: Long,
         credential: uniffi.monogram_mtproto.PasskeyCredentialDto,
     ): uniffi.monogram_mtproto.PasskeyDto = throw UnsupportedOperationException("passkeys")
 
-    fun getPasskeys(handle: Long): List<uniffi.monogram_mtproto.PasskeyDto> =
-        throw UnsupportedOperationException("passkeys")
+    fun getPasskeys(handle: Long): List<uniffi.monogram_mtproto.PasskeyDto> = throw UnsupportedOperationException("passkeys")
 
     fun deletePasskey(
         handle: Long,
@@ -85,8 +82,7 @@ interface MtprotoNative {
 
     fun pollLoginToken(handle: Long): Boolean = throw UnsupportedOperationException("QR login")
 
-    fun getDeviceSessions(handle: Long): List<DeviceSessionDto> =
-        throw UnsupportedOperationException("device sessions")
+    fun getDeviceSessions(handle: Long): List<DeviceSessionDto> = throw UnsupportedOperationException("device sessions")
 
     fun acceptLoginToken(
         handle: Long,
@@ -237,8 +233,7 @@ interface MtprotoNative {
     fun getChats(handle: Long): List<ChatDto>
 
     @Throws(MtprotoException::class)
-    fun getChatsPage(handle: Long): DialogsPageDto =
-        throw UnsupportedOperationException("dialog paging")
+    fun getChatsPage(handle: Long): DialogsPageDto = throw UnsupportedOperationException("dialog paging")
 
     fun getWallpapers(
         handle: Long,
@@ -267,6 +262,12 @@ interface MtprotoNative {
 
     @Throws(MtprotoException::class)
     fun getFolders(handle: Long): List<FolderDto>
+
+    @Throws(MtprotoException::class)
+    fun getFolderDialogs(
+        handle: Long,
+        ids: List<Long>,
+    ): List<ChatDto> = emptyList()
 
     @Throws(MtprotoException::class)
     fun updateFolder(
@@ -319,6 +320,23 @@ interface MtprotoNative {
         offsetId: Int,
         addOffset: Int,
     ): List<MessageDto> = throw MtprotoException.Message("replies require native rebuild")
+
+    @Throws(MtprotoException::class)
+    fun getNewerHistoryPage(
+        handle: Long,
+        chatId: Long,
+        limit: Int,
+        offsetId: Int,
+    ): uniffi.monogram_mtproto.HistoryPageDto = throw MtprotoException.Message("newer history paging requires native rebuild")
+
+    @Throws(MtprotoException::class)
+    fun getNewerRepliesPage(
+        handle: Long,
+        chatId: Long,
+        msgId: Int,
+        limit: Int,
+        offsetId: Int,
+    ): uniffi.monogram_mtproto.HistoryPageDto = throw MtprotoException.Message("newer replies paging requires native rebuild")
 
     @Throws(MtprotoException::class)
     fun getForumTopics(
@@ -409,8 +427,7 @@ interface MtprotoNative {
         offsetId: Int,
         limit: Int,
         folderId: Int = 0,
-    ): GlobalMessageSearchDto =
-        throw MtprotoException.Message("global search requires native rebuild")
+    ): GlobalMessageSearchDto = throw MtprotoException.Message("global search requires native rebuild")
 
     @Throws(MtprotoException::class)
     fun getPinnedMessages(
@@ -424,8 +441,7 @@ interface MtprotoNative {
         handle: Long,
         chatId: Long,
         msgId: Int,
-    ): ReadParticipantsDto =
-        throw MtprotoException.Message("read participants require native rebuild")
+    ): ReadParticipantsDto = throw MtprotoException.Message("read participants require native rebuild")
 
     @Throws(MtprotoException::class)
     fun getMessageReactionsPage(
@@ -488,8 +504,7 @@ interface MtprotoNative {
     fun importContacts(
         handle: Long,
         contacts: List<uniffi.monogram_mtproto.ContactImportSpec>,
-    ): uniffi.monogram_mtproto.ContactImportResult =
-        throw MtprotoException.Message("contact import unavailable")
+    ): uniffi.monogram_mtproto.ContactImportResult = throw MtprotoException.Message("contact import unavailable")
 
     fun sendLocationWithOptions(
         handle: Long,
@@ -499,8 +514,7 @@ interface MtprotoNative {
         topMsgId: Int,
         randomId: Long,
         options: uniffi.monogram_mtproto.SendOptions,
-    ): uniffi.monogram_mtproto.OutgoingMessageResult =
-        throw MtprotoException.Message("location send unavailable")
+    ): uniffi.monogram_mtproto.OutgoingMessageResult = throw MtprotoException.Message("location send unavailable")
 
     fun sendContactWithOptions(
         handle: Long,
@@ -510,8 +524,7 @@ interface MtprotoNative {
         topMsgId: Int,
         randomId: Long,
         options: uniffi.monogram_mtproto.SendOptions,
-    ): uniffi.monogram_mtproto.OutgoingMessageResult =
-        throw MtprotoException.Message("contact send unavailable")
+    ): uniffi.monogram_mtproto.OutgoingMessageResult = throw MtprotoException.Message("contact send unavailable")
 
     fun sendChecklistWithOptions(
         handle: Long,
@@ -521,8 +534,7 @@ interface MtprotoNative {
         topMsgId: Int,
         randomId: Long,
         options: uniffi.monogram_mtproto.SendOptions,
-    ): uniffi.monogram_mtproto.OutgoingMessageResult =
-        throw MtprotoException.Message("checklist send unavailable")
+    ): uniffi.monogram_mtproto.OutgoingMessageResult = throw MtprotoException.Message("checklist send unavailable")
 
     fun sendPollWithOptions(
         handle: Long,
@@ -532,8 +544,7 @@ interface MtprotoNative {
         topMsgId: Int,
         randomId: Long,
         options: uniffi.monogram_mtproto.SendOptions,
-    ): uniffi.monogram_mtproto.OutgoingMessageResult =
-        throw MtprotoException.Message("poll send unavailable")
+    ): uniffi.monogram_mtproto.OutgoingMessageResult = throw MtprotoException.Message("poll send unavailable")
 
     fun sendDiceWithOptions(
         handle: Long,
@@ -543,8 +554,7 @@ interface MtprotoNative {
         topMsgId: Int,
         randomId: Long,
         options: uniffi.monogram_mtproto.SendOptions,
-    ): uniffi.monogram_mtproto.OutgoingMessageResult =
-        throw MtprotoException.Message("dice send requires native rebuild")
+    ): uniffi.monogram_mtproto.OutgoingMessageResult = throw MtprotoException.Message("dice send requires native rebuild")
 
     fun sendTextMessageWithOptions(
         handle: Long,
@@ -556,21 +566,18 @@ interface MtprotoNative {
         webpageUrl: String?,
         randomId: Long,
         options: uniffi.monogram_mtproto.SendOptions,
-    ): uniffi.monogram_mtproto.OutgoingMessageResult =
-        throw MtprotoException.Message("send options require native rebuild")
+    ): uniffi.monogram_mtproto.OutgoingMessageResult = throw MtprotoException.Message("send options require native rebuild")
 
     fun getScheduledHistory(
         handle: Long,
         chatId: Long,
-    ): List<uniffi.monogram_mtproto.ScheduledMessageDto> =
-        throw MtprotoException.Message("scheduled messages require native rebuild")
+    ): List<uniffi.monogram_mtproto.ScheduledMessageDto> = throw MtprotoException.Message("scheduled messages require native rebuild")
 
     fun getScheduledMessages(
         handle: Long,
         chatId: Long,
         ids: List<Int>,
-    ): List<uniffi.monogram_mtproto.ScheduledMessageDto> =
-        throw MtprotoException.Message("scheduled messages require native rebuild")
+    ): List<uniffi.monogram_mtproto.ScheduledMessageDto> = throw MtprotoException.Message("scheduled messages require native rebuild")
 
     fun sendScheduledMessages(
         handle: Long,
@@ -660,8 +667,7 @@ interface MtprotoNative {
         topMsgId: Int,
         entitiesJson: String?,
         options: uniffi.monogram_mtproto.SendOptions,
-    ): uniffi.monogram_mtproto.OutgoingMessageResult =
-        throw MtprotoException.Message("upload options require native rebuild")
+    ): uniffi.monogram_mtproto.OutgoingMessageResult = throw MtprotoException.Message("upload options require native rebuild")
 
     fun sendUploadedAlbumWithOptions(
         handle: Long,
@@ -670,8 +676,7 @@ interface MtprotoNative {
         replyToMsgId: Int,
         topMsgId: Int,
         options: uniffi.monogram_mtproto.SendOptions,
-    ): List<uniffi.monogram_mtproto.OutgoingMessageResult> =
-        throw MtprotoException.Message("album options require native rebuild")
+    ): List<uniffi.monogram_mtproto.OutgoingMessageResult> = throw MtprotoException.Message("album options require native rebuild")
 
     @Throws(MtprotoException::class)
     fun editTextMessage(
@@ -897,6 +902,10 @@ interface MtprotoNative {
     @Throws(MtprotoException::class)
     fun startUpdates(handle: Long)
 
+    fun suspendSettledBackgroundUpdates(handle: Long): Long? = null
+
+    fun requestBackgroundUpdateDifference(handle: Long): Boolean = false
+
     /**
      * Offscreen channels use `messages.getPeerDialogs`. The open chat stays on
      * channel difference through the native history cursor.
@@ -909,6 +918,8 @@ interface MtprotoNative {
 
     @Throws(MtprotoException::class)
     fun clearActiveDialog(handle: Long) = Unit
+
+    fun setVisibleUpdateDialog(handle: Long, peerId: Long?) = Unit
 
     @Throws(MtprotoException::class)
     fun drainUpdates(handle: Long): List<UpdateEventDto>
@@ -1050,8 +1061,7 @@ interface MtprotoNative {
     ): MessageDto = throw MtprotoException.Message("inline send requires native rebuild")
 
     @Throws(MtprotoException::class)
-    fun getSavedGifs(handle: Long): List<SavedGifDto> =
-        throw MtprotoException.Message("saved gifs requires native rebuild")
+    fun getSavedGifs(handle: Long): List<SavedGifDto> = throw MtprotoException.Message("saved gifs requires native rebuild")
 
     @Throws(MtprotoException::class)
     fun getBotCallbackAnswer(
@@ -1161,8 +1171,7 @@ interface MtprotoNative {
     ): DiscussionDto = throw MtprotoException.Message("discussion requires native rebuild")
 
     @Throws(MtprotoException::class)
-    fun getRecentReactions(handle: Long): List<ReactionChoiceDto> =
-        throw MtprotoException.Message("reactions require native rebuild")
+    fun getRecentReactions(handle: Long): List<ReactionChoiceDto> = throw MtprotoException.Message("reactions require native rebuild")
 
     @Throws(MtprotoException::class)
     fun animatedEmojiMax(handle: Long): Int = 0
@@ -1181,13 +1190,11 @@ interface MtprotoNative {
     fun getTextToolsAvailability(
         handle: Long,
         chatId: Long,
-    ): TextToolsAvailabilityDto =
-        throw MtprotoException.Message("text tools requires native rebuild")
+    ): TextToolsAvailabilityDto = throw MtprotoException.Message("text tools requires native rebuild")
 
     /** `translations_manual_enabled` / `translations_auto_enabled`, normalized. */
     @Throws(MtprotoException::class)
-    fun getTextToolsConfig(handle: Long): TextToolsConfigDto =
-        throw MtprotoException.Message("text tools requires native rebuild")
+    fun getTextToolsConfig(handle: Long): TextToolsConfigDto = throw MtprotoException.Message("text tools requires native rebuild")
 
     @Throws(MtprotoException::class)
     fun translateMessageTexts(
@@ -1224,8 +1231,7 @@ interface MtprotoNative {
     ): AiTextResultDto = throw MtprotoException.Message("text tools requires native rebuild")
 
     @Throws(MtprotoException::class)
-    fun getAiTextTones(handle: Long): List<AiTextToneDto> =
-        throw MtprotoException.Message("text tools requires native rebuild")
+    fun getAiTextTones(handle: Long): List<AiTextToneDto> = throw MtprotoException.Message("text tools requires native rebuild")
 
     @Throws(MtprotoException::class)
     fun togglePeerTextTranslations(

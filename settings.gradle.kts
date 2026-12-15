@@ -52,3 +52,5 @@ include(":network:bridge")
 
 include(":native:mtproto")
 include(":native:markup")
+
+include(":benchmark")

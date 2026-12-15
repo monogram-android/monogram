@@ -369,7 +369,7 @@ private fun ProfileEmojiStatus(
     )
     val file = rememberEnsuredFile(
         generation = cacheGeneration,
-        identity = id,
+        identity = mediaRepository to id,
         resolve = { mediaRepository?.cachedFile(key) },
         ensure = {
             val repo = mediaRepository ?: return@rememberEnsuredFile null

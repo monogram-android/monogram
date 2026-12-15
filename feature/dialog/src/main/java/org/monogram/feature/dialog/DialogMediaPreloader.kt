@@ -23,6 +23,8 @@ class DialogMediaPreloader(
     private var ivJob: Job? = null
     private var lastSignature: String? = null
     private var previousVisibleId: Int? = null
+    private var lastMessages: List<Message>? = null
+    private var lastIndexById: Map<Int, Int> = emptyMap()
 
     fun onVisible(messages: List<Message>, visibleIds: Set<Int>) {
         if (visibleIds.isEmpty()) {
@@ -36,11 +38,18 @@ class DialogMediaPreloader(
             mediaRepository?.cancelChat(chatId, belowPriority = MediaPriority.VISIBLE)
             return
         }
+        val indexById =
+            if (messages === lastMessages) {
+                lastIndexById
+            } else {
+                messages.withIndex().associate { (index, message) -> message.id.id to index }.also {
+                    lastMessages = messages
+                    lastIndexById = it
+                }
+            }
         val settings = DownloadSettings.state.value
-        val visibleIndex = messages.indexOfFirst { it.id.id in visibleIds }.takeIf { it >= 0 }
-        val previousIndex = previousVisibleId?.let { id ->
-            messages.indexOfFirst { it.id.id == id }.takeIf { it >= 0 }
-        }
+        val visibleIndex = visibleIds.minOfOrNull { indexById[it] ?: Int.MAX_VALUE }?.takeIf { it != Int.MAX_VALUE }
+        val previousIndex = previousVisibleId?.let(indexById::get)
         val direction = if (visibleIndex != null && previousIndex != null) {
             visibleIndex.compareTo(previousIndex)
         } else 0
@@ -51,6 +60,7 @@ class DialogMediaPreloader(
             autoplayVideos = settings.autoplayVideos,
             autoplayGifs = settings.autoplayGifs,
             scrollDirection = direction,
+            indexById = indexById,
         )
         mediaRepository?.protectCacheKeys("dialog:${chatId.value}", plan.mediaKeys)
         val signature = plan.signature()

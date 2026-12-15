@@ -6,14 +6,32 @@ import org.monogram.core.database.OfflineWarmup
 import org.monogram.core.database.RetainedMediaSource
 import org.monogram.core.database.SessionMetadataStore
 import org.monogram.core.database.entity.UpdateCursorEntity
+import org.monogram.core.models.Chat
 import org.monogram.network.bridge.DurableUpdateBatch
+import org.monogram.network.bridge.DurableUpdateCommit
+import org.monogram.network.bridge.DurableUpdateSink
 import org.monogram.network.bridge.MtprotoUpdate
 import org.monogram.push.NotificationReadGuard
 
 internal class AccountDurableUpdateSink(
     private val cache: OfflineWarmup,
-) {
-    suspend fun commit(batch: DurableUpdateBatch): Boolean {
+    private val canCommit: () -> Boolean = { true },
+) : DurableUpdateSink {
+    override suspend fun commit(batch: DurableUpdateBatch): Boolean = commitBatch(batch, projectChats = false).committed
+
+    override suspend fun commitWithChatRows(batch: DurableUpdateBatch): DurableUpdateCommit = commitBatch(batch, projectChats = true)
+
+    private suspend fun commitBatch(batch: DurableUpdateBatch, projectChats: Boolean): DurableUpdateCommit {
+        if (!canCommit()) return DurableUpdateCommit(false)
+        val messageIds = batch.updates.filterIsInstance<MtprotoUpdate.NewMessage>().map { it.message.id.chatId }.toSet()
+        val projectedIds = if (projectChats && messageIds.isNotEmpty() && batch.updates.all {
+                it is MtprotoUpdate.NewMessage || it is MtprotoUpdate.UnreadMentionsDelta && it.chatId in messageIds
+            }) {
+            messageIds.toList()
+        } else {
+            emptyList()
+        }
+        var chatRows = emptyList<Chat>()
         val cursor = batch.cursor?.let {
             UpdateCursorEntity(
                 SessionMetadataStore.KEY_PRIMARY_CURSOR,
@@ -73,6 +91,10 @@ internal class AccountDurableUpdateSink(
                     )
                     releasedSources += send.items.map { it.source }
                 }
+                if (projectedIds.isNotEmpty()) {
+                    val rows = cache.chatsByIds(projectedIds)
+                    if (rows.size == projectedIds.size) chatRows = rows
+                }
             }
         }
         if (committed && releasedSources.isNotEmpty()) {
@@ -84,7 +106,7 @@ internal class AccountDurableUpdateSink(
                 AppLog.warn("outgoing", "retained media cleanup deferred")
             }
         }
-        return committed
+        return DurableUpdateCommit(committed, if (committed) chatRows else emptyList())
     }
 
     private suspend fun apply(

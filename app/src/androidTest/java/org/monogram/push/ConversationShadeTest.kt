@@ -48,6 +48,7 @@ class ConversationShadeTest {
         NotificationPresenter.cancel(context, -5L)
         NotificationPresenter.cancel(context, -1_000_000_000_009L)
         NotificationPresenter.cancel(context, 7L, accountUserId = 11001L)
+        NotificationPresenter.cancel(context, -5L, accountUserId = 11001L)
         NotificationPresenter.cancel(context, 7L, accountUserId = 22002L)
     }
 
@@ -119,6 +120,24 @@ class ConversationShadeTest {
         assertTrue(first!!.id != second!!.id)
         assertEquals("account:$firstAccount:chat:7", first.notification.shortcutId)
         assertEquals("account:$secondAccount:chat:7", second.notification.shortcutId)
+        val followUp = payload.copy(messageId = 72, body = "newer")
+        NotificationPresenter.show(context, followUp, decision, accountUserId = firstAccount)
+        NotificationPresenter.show(context, followUp, decision, accountUserId = secondAccount)
+        val firstFile = File(context.noBackupFilesDir,
+            "notification-presentations/${NotificationPresenter.notificationId(7L, firstAccount)}.json")
+        val secondFile = File(context.noBackupFilesDir,
+            "notification-presentations/${NotificationPresenter.notificationId(7L, secondAccount)}.json")
+        assertTrue(firstFile.isFile)
+        assertTrue(secondFile.isFile)
+        NotificationPresenter.cancel(context, 7L, accountUserId = firstAccount)
+        assertFalse(firstFile.exists())
+        assertTrue(secondFile.exists())
+        awaitState {
+            posted(NotificationPresenter.notificationId(7L, secondAccount))?.notification
+                ?.extras?.getCharSequence(NotificationCompat.EXTRA_TEXT)?.toString() == "newer"
+        }
+        assertEquals(setOf(71, 72), secondStore.notificationLedger(7L).pending.keys)
+        assertNull(posted(NotificationPresenter.notificationId(7L, firstAccount)))
     }
 
     @Test
@@ -173,23 +192,27 @@ class ConversationShadeTest {
             bitmap.recycle()
         }
         try {
+            val id = NotificationPresenter.notificationId(7L)
             NotificationPresenter.show(context, photo, decision)
-            android.os.SystemClock.sleep(300)
+            awaitState { posted(id) != null }
             show(
                 """{"loc_key":"MESSAGE_TEXT","loc_args":["Ada","newer"],"custom":{"from_id":7,"msg_id":2}}""",
                 true
             )
-            android.os.SystemClock.sleep(300)
             NotificationPresenter.show(context, photo, decision, quiet = true, pictureFile = file)
-            android.os.SystemClock.sleep(300)
-            var messages = styleFor(NotificationPresenter.notificationId(7L)).messages
+            NotificationPresenter.show(context, photo, decision, quiet = true, avatarFile = file)
+            awaitState {
+                styleFor(id).messages.first().dataUri != null &&
+                    posted(id)?.notification?.getLargeIcon() != null
+            }
+            var messages = styleFor(id).messages
             assertNotNull(messages.first().dataUri)
             assertEquals("image/jpeg", messages.first().dataMimeType)
             assertNull(messages.last().dataUri)
-            NotificationPresenter.show(context, photo, decision, quiet = true)
-            android.os.SystemClock.sleep(300)
-            messages = styleFor(NotificationPresenter.notificationId(7L)).messages
-            assertNotNull(messages.first().dataUri)
+            val picture = messages.first().dataUri
+            context.contentResolver.openInputStream(picture!!).use { assertNotNull(it) }
+            NotificationPresenter.show(context, photo, decision)
+            assertEquals(picture, styleFor(id).messages.first().dataUri)
             NotificationPresenter.editMessage(
                 context,
                 7L,
@@ -198,7 +221,7 @@ class ConversationShadeTest {
                 org.monogram.core.common.push.BadgeSettings(),
                 hideMedia = true
             )
-            awaitState { styleFor(NotificationPresenter.notificationId(7L)).messages.first().dataUri == null }
+            awaitState { styleFor(id).messages.first().dataUri == null }
             NotificationPresenter.dropMessages(
                 context,
                 7L,
@@ -207,10 +230,45 @@ class ConversationShadeTest {
                 org.monogram.core.common.push.BadgeSettings()
             )
             NotificationPresenter.show(context, photo, decision, quiet = true, pictureFile = file)
-            messages = styleFor(NotificationPresenter.notificationId(7L)).messages
-            assertEquals(1, messages.size)
+            awaitState { styleFor(id).messages.size == 1 }
+            messages = styleFor(id).messages
             assertEquals("newer", messages.single().text.toString())
             assertNull(messages.single().dataUri)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun incomingPushKeepsPendingThumbnailInCoalescedRepaint() {
+        NotificationChannels.ensure(context)
+        val photo = parsePushPayload(
+            """{"loc_key":"MESSAGE_PHOTO","loc_args":["Ada"],"custom":{"from_id":7,"msg_id":1}}"""
+        )
+        val newer = parsePushPayload(
+            """{"loc_key":"MESSAGE_TEXT","loc_args":["Ada","newer"],"custom":{"from_id":7,"msg_id":2}}"""
+        )
+        val decision = NotificationDecision(true, true, false, false, false, false, PushChannelKind.Private)
+        val id = NotificationPresenter.notificationId(7L)
+        val file = File(context.cacheDir, "notification-pending-test.jpg")
+        val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 80, it) }
+        bitmap.recycle()
+        try {
+            NotificationPresenter.show(context, photo, decision)
+            val before = posted(id)!!.notification.extras.getLong("org.monogram.push.revision")
+            NotificationPresenter.show(context, photo, decision, quiet = true, pictureFile = file)
+            assertEquals(before, posted(id)!!.notification.extras.getLong("org.monogram.push.revision"))
+            NotificationPresenter.show(context, newer, decision)
+            awaitState { styleFor(id).messages.size == 2 }
+            val messages = styleFor(id).messages
+            assertEquals(listOf(1, 2), messages.map { it.extras.getInt("org.monogram.push.batch_msg_id") })
+            assertNotNull(messages.first().dataUri)
+            assertNull(messages.last().dataUri)
+            val revision = posted(id)!!.notification.extras.getLong("org.monogram.push.revision")
+            android.os.SystemClock.sleep(1_200)
+            assertEquals(revision, posted(id)!!.notification.extras.getLong("org.monogram.push.revision"))
+            assertEquals(messages.first().dataUri, styleFor(id).messages.first().dataUri)
         } finally {
             file.delete()
         }
@@ -266,11 +324,12 @@ class ConversationShadeTest {
         val decision =
             NotificationDecision(true, true, false, false, false, false, PushChannelKind.Private)
         try {
+            val id = NotificationPresenter.notificationId(7L)
             NotificationPresenter.show(context, payload, decision)
-            android.os.SystemClock.sleep(300)
+            awaitState { posted(id) != null }
             NotificationPresenter.show(context, payload, decision, quiet = true, pictureFile = file)
-            android.os.SystemClock.sleep(500)
-            assertNotNull(styleFor(NotificationPresenter.notificationId(7L)).messages.single().dataUri)
+            awaitState { styleFor(id).messages.single().dataUri != null }
+            assertEquals("image/jpeg", styleFor(id).messages.single().dataMimeType)
             val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
             automation.executeShellCommand("cmd statusbar expand-notifications").close()
             android.os.SystemClock.sleep(700)
@@ -291,20 +350,26 @@ class ConversationShadeTest {
         NotificationChannels.ensure(context)
         val decision =
             NotificationDecision(true, true, false, false, false, false, PushChannelKind.Private)
+        val id = NotificationPresenter.notificationId(7L)
+        val store = org.monogram.core.common.push.NotificationLocalStore(context)
+        val posts = java.util.concurrent.atomic.AtomicInteger()
         for (messageId in 1..20) {
             NotificationPresenter.show(
                 context,
                 parsePushPayload("""{"loc_key":"MESSAGE_TEXT","loc_args":["Burst test","message-$messageId"],"custom":{"from_id":7,"msg_id":$messageId}}"""),
-                decision
+                decision,
+                onPosted = { posts.incrementAndGet() },
             )
+            if (messageId == 1) assertEquals("first content must post immediately", 1, posts.get())
+            assertEquals(messageId, store.notificationLedger(7L).pending.size)
         }
-        val id = NotificationPresenter.notificationId(7L)
         awaitState { posted(id)?.notification?.extras?.getInt("org.monogram.push.unread_count") == 20 }
+        assertTrue("rapid incoming content must coalesce", posts.get() < 20)
         assertEquals(8, styleFor(id).messages.size)
+        assertEquals((13..20).toList(), styleFor(id).messages.map { it.extras.getInt("org.monogram.push.batch_msg_id") })
         assertEquals(
             20,
-            org.monogram.core.common.push.NotificationLocalStore(context)
-                .notificationLedger(7L).pending.size
+            store.notificationLedger(7L).pending.size
         )
         NotificationPresenter.show(
             context,
@@ -325,6 +390,62 @@ class ConversationShadeTest {
             org.monogram.core.common.push.NotificationLocalStore(context)
                 .notificationLedger(7L).pending.size
         )
+    }
+
+    @Test
+    fun hiddenBurstJournalExcludesContentAndIsClearedOnCancel() {
+        NotificationChannels.ensure(context)
+        val decision = NotificationDecision(true, false, false, false, false, false, PushChannelKind.Group)
+        for (messageId in 1..2) {
+            NotificationPresenter.show(context, parsePushPayload(
+                """{"loc_key":"CHAT_MESSAGE_TEXT","loc_args":["secret-sender","secret-group","secret-body"],"custom":{"chat_id":5,"msg_id":$messageId}}"""
+            ), decision)
+        }
+        val file = File(context.noBackupFilesDir,
+            "notification-presentations/${NotificationPresenter.notificationId(-5L)}.json")
+        assertTrue("follow-up presentation must be durable", file.isFile)
+        assertFalse(file.readText().contains("secret-"))
+        NotificationPresenter.cancel(context, -5L)
+        assertFalse(file.exists())
+        android.os.SystemClock.sleep(1_200)
+        assertNull(posted(NotificationPresenter.notificationId(-5L)))
+    }
+
+    @Test
+    fun alertingBurstKeepsFirstPostAndCancelsDeferredUpdate() {
+        NotificationChannels.ensure(context)
+        val decision = NotificationDecision(true, true, true, false, false, false, PushChannelKind.Private)
+        fun payload(id: Int) = parsePushPayload(
+            """{"loc_key":"MESSAGE_TEXT","loc_args":["Burst test","message-$id"],"custom":{"from_id":7,"msg_id":$id}}"""
+        )
+        val id = NotificationPresenter.notificationId(7L)
+        NotificationPresenter.show(context, payload(1), decision)
+        awaitState { posted(id) != null }
+        NotificationPresenter.show(context, payload(2), decision)
+        assertEquals(2, org.monogram.core.common.push.NotificationLocalStore(context).notificationLedger(7L).pending.size)
+        NotificationPresenter.cancel(context, 7L)
+        android.os.SystemClock.sleep(1_200)
+        assertNull(posted(id))
+        assertTrue(org.monogram.core.common.push.NotificationLocalStore(context).notificationLedger(7L).pending.isEmpty())
+    }
+
+    @Test
+    fun readDuringBurstRetainsOnlyUnreadMessagesWithBadgesDisabled() {
+        NotificationChannels.ensure(context)
+        val decision = NotificationDecision(true, true, true, false, false, false, PushChannelKind.Private)
+        for (messageId in 1..4) {
+            NotificationPresenter.show(
+                context,
+                parsePushPayload("""{"loc_key":"MESSAGE_TEXT","loc_args":["Burst test","message-$messageId"],"custom":{"from_id":7,"msg_id":$messageId}}"""),
+                decision,
+            )
+        }
+        NotificationPresenter.dropMessages(context, 7L, emptySet(), 2, org.monogram.core.common.push.BadgeSettings(enabled = false))
+        val id = NotificationPresenter.notificationId(7L)
+        awaitState { posted(id)?.notification?.extras?.getInt("org.monogram.push.unread_count") == 2 }
+        assertEquals(listOf("message-3", "message-4"), styleFor(id).messages.map { it.text.toString() })
+        assertEquals(0, posted(id)!!.notification.number)
+        assertEquals(setOf(3, 4), org.monogram.core.common.push.NotificationLocalStore(context).notificationLedger(7L).pending.keys)
     }
 
     @Test
@@ -498,6 +619,34 @@ class ConversationShadeTest {
             putString("proof_emoji", (entry?.text?.contains("👨‍👩‍👧‍👦 👍🏽 ❤️ 🇺🇦") == true).toString())
         }
         InstrumentationRegistry.getInstrumentation().sendStatus(0, result)
+    }
+
+    @Test
+    fun scopedAccountCancelClearsStaleAccountSummary() {
+        NotificationChannels.ensure(context)
+        val account = 11001L
+        val store = org.monogram.core.common.push.NotificationLocalStore(context, account)
+        store.saveNotificationLedger(7L, org.monogram.core.common.push.NotificationLedger())
+        store.saveNotificationLedger(-5L, org.monogram.core.common.push.NotificationLedger())
+        val decision = NotificationDecision(true, true, false, false, false, false, PushChannelKind.Private)
+        val groupDecision = NotificationDecision(true, true, false, false, false, false, PushChannelKind.Group)
+        NotificationPresenter.show(
+            context,
+            parsePushPayload("""{"loc_key":"MESSAGE_TEXT","loc_args":["Ada","one"],"custom":{"from_id":7,"msg_id":1}}"""),
+            decision,
+            accountUserId = account,
+        )
+        NotificationPresenter.show(
+            context,
+            parsePushPayload("""{"loc_key":"CHAT_MESSAGE_TEXT","loc_args":["Bob","Group","two"],"custom":{"chat_id":5,"msg_id":2}}"""),
+            groupDecision,
+            accountUserId = account,
+        )
+        val summaryId = NotificationPresenter.notificationId(Int.MIN_VALUE.toLong(), account)
+        awaitState { posted(summaryId) != null }
+        NotificationPresenter.cancel(context, -5L, accountUserId = account)
+        awaitState { posted(summaryId) == null }
+        assertNotNull(posted(NotificationPresenter.notificationId(7L, account)))
     }
 
     @Test

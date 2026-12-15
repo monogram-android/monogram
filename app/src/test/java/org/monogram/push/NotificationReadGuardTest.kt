@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -18,6 +19,17 @@ class NotificationReadGuardTest {
             Chat(chatId, "Chat", readInboxMaxId = inbox)
 
         override suspend fun discussionReadMax(chatId: PeerId, topId: Int): Int = topic
+    }
+
+    @Test
+    fun simulatedPushMatchesTheExternalPayloadShape() {
+        val expected = parsePushPayload(
+            """{"loc_key":"CHAT_MESSAGE_TEXT","loc_args":["Debug","Test notification"],"custom":{"from_id":1,"msg_id":1}}""",
+        )
+        assertEquals(expected, simulatedPushPayload("CHAT_MESSAGE_TEXT"))
+        val key = "MESSAGE_\"custom\\value"
+        assertEquals(key, simulatedPushPayload(key).locKey)
+        assertEquals("WAKE", simulatedPushPayload("").locKey)
     }
 
     @Test

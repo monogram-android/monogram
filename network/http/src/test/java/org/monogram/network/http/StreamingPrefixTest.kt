@@ -4,6 +4,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -33,6 +35,72 @@ class StreamingPrefixTest {
             supportsStreaming = true,
             fileSize = 20L * 1024 * 1024,
         )
+
+    @Test
+    fun lookaheadRefillsUpToFourPartsWithinTheRequestedRange() {
+        val part = MediaRepository.STREAM_PART
+        assertEquals(listOf(part, 2 * part, 3 * part, 4 * part), streamLookaheadOffsets(0, 9 * part))
+        assertEquals(listOf(2 * part, 3 * part, 4 * part, 5 * part), streamLookaheadOffsets(part, 9 * part))
+        assertEquals(emptyList<Long>(), streamLookaheadOffsets(part, 2 * part))
+        assertEquals(listOf(2 * part), streamLookaheadOffsets(part, 2 * part + 1))
+        val finalAligned = Long.MAX_VALUE / part * part
+        assertEquals(listOf(finalAligned), streamLookaheadOffsets(finalAligned - part, Long.MAX_VALUE))
+    }
+
+    @Test
+    fun largeLookaheadLeavesAdmissionForForegroundAndCancelsQueuedParts() =
+        runBlocking {
+            val root = tmp.newFolder()
+            val part = MediaRepository.STREAM_PART
+            val firstStarted = CompletableDeferred<Unit>()
+            val foregroundStarted = CompletableDeferred<Unit>()
+            val releaseForeground = CompletableDeferred<Unit>()
+            val offsets = java.util.concurrent.ConcurrentLinkedQueue<Long>()
+            val repository = MediaRepository(
+                root,
+                maxConcurrentTelegram = 2,
+                telegramFetcher = TelegramMediaFetcher { _, _, dest, _, _ ->
+                    foregroundStarted.complete(Unit)
+                    releaseForeground.await()
+                    File(dest).writeBytes(byteArrayOf(1))
+                    Outcome.Ok(dest)
+                },
+                telegramChunkFetcher = TelegramChunkFetcher { _, _, dest, offset ->
+                    offsets.add(offset)
+                    java.io.RandomAccessFile(dest, "rw").use { it.setLength(part) }
+                    if (offset == part) {
+                        firstStarted.complete(Unit)
+                        awaitCancellation()
+                    }
+                    Outcome.Ok(dest)
+                },
+            )
+            val message = video()
+            try {
+                withTimeout(5_000) {
+                    val first = async(start = CoroutineStart.UNDISPATCHED) { repository.prefetchPlaybackPart(message, part) }
+                    firstStarted.await()
+                    val queued = (2L..4L).map { index ->
+                        async(start = CoroutineStart.UNDISPATCHED) { repository.prefetchPlaybackPart(message, index * part) }
+                    }
+                    val foreground = async {
+                        repository.ensureLocalMessageMedia(message.copy(mediaCacheKey = "visible"), MediaPriority.VISIBLE)
+                    }
+                    foregroundStarted.await()
+                    assertEquals(listOf(part), offsets.toList())
+                    queued.forEach { it.cancelAndJoin() }
+                    first.cancelAndJoin()
+                    assertTrue(repository.prefetchPlaybackPart(message, 5 * part) is Outcome.Ok)
+                    assertEquals(listOf(part, 5 * part), offsets.toList())
+                    assertTrue(!streamPrefixPart(root, checkNotNull(streamMediaKey(message)), part).exists())
+                    assertTrue(root.listFiles().orEmpty().none { it.name.startsWith("stream-") && it.extension == "part" })
+                    releaseForeground.complete(Unit)
+                    assertTrue(foreground.await() is Outcome.Ok)
+                }
+            } finally {
+                repository.shutdown()
+            }
+        }
 
     @Test
     fun speculativePrefixWaitsForAdmissionAndYieldsToVisibleFullMedia() =
@@ -123,7 +191,7 @@ class StreamingPrefixTest {
                                 .putInt(0x6d6f6f76)
                                 .array(),
                 )
-            val offsets = mutableListOf<Long>()
+            val offsets = java.util.concurrent.ConcurrentLinkedQueue<Long>()
             val root = tmp.newFolder()
             val repository =
                 MediaRepository(
@@ -144,7 +212,10 @@ class StreamingPrefixTest {
             try {
                 val message = video()
                 assertTrue(repository.ensureStreamingPrefix(message) is Outcome.Ok)
-                assertEquals(listOf(0L, part, part * 2, part * 3, part * 8), offsets)
+                val recorded = offsets.toList()
+                assertEquals(5, recorded.size)
+                assertEquals(setOf(0L, part, part * 2, part * 3), recorded.take(4).toSet())
+                assertEquals(part * 8, recorded.last())
                 val additional = offsets.count { it >= MediaRepository.STREAM_PREFIX_BYTES } * part
                 assertTrue(additional <= 2L * 1024 * 1024)
                 val metadata =
@@ -162,7 +233,7 @@ class StreamingPrefixTest {
     fun metadataSearchCannotFetchBeyondTwoMiBExtra() =
         runBlocking {
             val part = MediaRepository.STREAM_PART
-            val offsets = mutableListOf<Long>()
+            val offsets = java.util.concurrent.ConcurrentLinkedQueue<Long>()
             val repository =
                 MediaRepository(
                     tmp.newFolder(),
@@ -180,7 +251,10 @@ class StreamingPrefixTest {
                 )
             try {
                 assertTrue(repository.ensureStreamingPrefix(video()) is Outcome.Ok)
-                assertEquals((0L..7L).map { it * part }, offsets)
+                val recorded = offsets.toList()
+                assertEquals(8, recorded.size)
+                assertEquals(setOf(0L, part, part * 2, part * 3), recorded.take(4).toSet())
+                assertEquals((4L..7L).map { it * part }, recorded.drop(4))
                 assertEquals(
                     2L * 1024 * 1024,
                     offsets.count { it >= MediaRepository.STREAM_PREFIX_BYTES } * part,
@@ -261,9 +335,49 @@ class StreamingPrefixTest {
     }
 
     @Test
+    fun prefixChunksFetchInParallelWithinPipelineBound() =
+        runBlocking {
+            val part = MediaRepository.STREAM_PART
+            val active = java.util.concurrent.atomic.AtomicInteger(0)
+            val maxActive = java.util.concurrent.atomic.AtomicInteger(0)
+            val twoConcurrent = CompletableDeferred<Unit>()
+            val releaseFirstBatch = CompletableDeferred<Unit>()
+            val repository =
+                MediaRepository(
+                    tmp.newFolder(),
+                    maxConcurrentTelegram = 4,
+                    telegramChunkFetcher =
+                        TelegramChunkFetcher { _, _, dest, _ ->
+                            val nowActive = active.incrementAndGet()
+                            maxActive.accumulateAndGet(nowActive) { a, b -> maxOf(a, b) }
+                            if (nowActive >= 2) twoConcurrent.complete(Unit)
+                            try {
+                                releaseFirstBatch.await()
+                                File(dest).writeBytes(ByteArray(part.toInt()))
+                                Outcome.Ok(dest)
+                            } finally {
+                                active.decrementAndGet()
+                            }
+                        },
+                )
+            try {
+                withTimeout(5_000) {
+                    val result = async { repository.ensureStreamingPrefix(video()) }
+                    twoConcurrent.await()
+                    assertEquals(MediaRepository.MAX_LARGE_PIPELINES, maxActive.get())
+                    releaseFirstBatch.complete(Unit)
+                    assertTrue(result.await() is Outcome.Ok)
+                }
+            } finally {
+                releaseFirstBatch.complete(Unit)
+                repository.shutdown()
+            }
+        }
+
+    @Test
     fun prefixFetchesPartsInsteadOfTheWholeFile() =
         runBlocking {
-            val offsets = mutableListOf<Long>()
+            val offsets = java.util.concurrent.ConcurrentLinkedQueue<Long>()
             val cacheRoot = tmp.newFolder()
             var fullCalls = 0
             val repository =
@@ -300,14 +414,16 @@ class StreamingPrefixTest {
             try {
                 val result = repository.ensureStreamingPrefix(message, MediaPriority.VISIBLE)
                 assertTrue(result is Outcome.Ok)
+                val recorded = offsets.toList()
+                assertEquals(4, recorded.size)
                 assertEquals(
-                    listOf(
+                    setOf(
                         0L,
                         MediaRepository.STREAM_PART,
                         MediaRepository.STREAM_PART * 2,
                         MediaRepository.STREAM_PART * 3,
                     ),
-                    offsets,
+                    recorded.toSet(),
                 )
                 assertTrue(offsets.all { it < MediaRepository.STREAM_PREFIX_BYTES })
                 assertEquals(0, fullCalls)

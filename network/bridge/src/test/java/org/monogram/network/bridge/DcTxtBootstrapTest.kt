@@ -1,18 +1,204 @@
 package org.monogram.network.bridge
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.monogram.network.bridge.session.DcTxtBootstrap
+import java.io.ByteArrayInputStream
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class DcTxtBootstrapTest {
+    @get:Rule
+    val temp = TemporaryFolder()
+
+    @Test
+    fun failedRefreshSkipsBothResolversUntilRetryDeadline() {
+        val sessionPath = temp.root.resolve("session").path
+        var now = 0L
+        val attempts = AtomicInteger(0)
+
+        fun refresh() =
+            DcTxtBootstrap.refreshSidecar(sessionPath, clock = { now }) {
+                attempts.incrementAndGet()
+                throw java.io.IOException("offline")
+            }
+        refresh()
+        assertEquals(2, attempts.get())
+        now = DcTxtBootstrap.DOH_FAILURE_TTL_MS - 1
+        refresh()
+        assertEquals(2, attempts.get())
+        now++
+        refresh()
+        assertEquals(4, attempts.get())
+    }
+
+    @Test
+    fun failedRefreshBacksOffEachAccountIndependently() {
+        val sessions = (1..3).map { temp.newFolder("account-$it").resolve("session").path }
+        val attempts = ConcurrentHashMap<String, AtomicInteger>()
+        var now = 0L
+
+        fun refresh(sessionPath: String) {
+            DcTxtBootstrap.refreshSidecar(sessionPath, clock = { now }) {
+                attempts.computeIfAbsent(sessionPath) { AtomicInteger(0) }.incrementAndGet()
+                throw java.io.IOException("offline")
+            }
+        }
+
+        refresh(sessions[0])
+        now += 1_000L
+        sessions.drop(1).forEach(::refresh)
+        sessions.forEach(::refresh)
+        assertEquals(listOf(2, 2, 2), sessions.map { attempts[it]?.get() })
+
+        now = DcTxtBootstrap.DOH_FAILURE_TTL_MS
+        sessions.forEach(::refresh)
+        assertEquals(listOf(4, 2, 2), sessions.map { attempts[it]?.get() })
+    }
+
+    @Test
+    fun parallelResolutionDoesNotBlockOnHangingProvider() {
+        val sessionDir = temp.newFolder("parallel-fast")
+        val sessionPath = sessionDir.resolve("session").path
+        val slowReleased = CountDownLatch(1)
+        val slowDisconnected = AtomicBoolean(false)
+        val payload =
+            """{"Status":0,"Answer":[{"data":"partA"},{"data":"partB"}]}"""
+
+        val startedAt = System.nanoTime()
+        DcTxtBootstrap.refreshSidecar(sessionPath, deadlineMs = 5_000L) { url ->
+            if (url.contains("dns.google")) {
+                object : FakeHttpConnection(url) {
+                    override fun getResponseCode(): Int {
+                        slowReleased.await(5, TimeUnit.SECONDS)
+                        throw java.io.IOException("aborted")
+                    }
+
+                    override fun disconnect() {
+                        slowDisconnected.set(true)
+                        slowReleased.countDown()
+                    }
+                }
+            } else {
+                object : FakeHttpConnection(url) {
+                    override fun getResponseCode(): Int = 200
+
+                    override fun getInputStream(): InputStream =
+                        ByteArrayInputStream(payload.toByteArray())
+                }
+            }
+        }
+        val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+        assertTrue("expected fast parallel fallback, took ${elapsedMs}ms", elapsedMs < 2_000L)
+        assertTrue(slowDisconnected.get())
+        assertEquals("partA\npartB", sessionDir.resolve("dc_txt.parts").readText())
+    }
+
+    @Test
+    fun deadlineBoundsHangingProvidersAndArmsFailureBackoff() {
+        val sessionDir = temp.newFolder("parallel-timeout")
+        val sessionPath = sessionDir.resolve("session").path
+        var now = 0L
+        val calls = AtomicInteger(0)
+        val disconnects = AtomicInteger(0)
+
+        DcTxtBootstrap.refreshSidecar(sessionPath, clock = { now }, deadlineMs = 80L) { url ->
+            calls.incrementAndGet()
+            val latch = CountDownLatch(1)
+            object : FakeHttpConnection(url) {
+                override fun getResponseCode(): Int {
+                    latch.await(5, TimeUnit.SECONDS)
+                    throw java.io.IOException("timeout")
+                }
+
+                override fun disconnect() {
+                    disconnects.incrementAndGet()
+                    latch.countDown()
+                }
+            }
+        }
+        assertEquals(2, calls.get())
+        assertTrue(disconnects.get() >= 2)
+
+        now = DcTxtBootstrap.DOH_FAILURE_TTL_MS - 1
+        DcTxtBootstrap.refreshSidecar(sessionPath, clock = { now }, deadlineMs = 80L) { url ->
+            calls.incrementAndGet()
+            FakeHttpConnection(url)
+        }
+        assertEquals(2, calls.get())
+    }
+
+    @Test
+    fun concurrentRefreshForSameSessionSingleflights() {
+        val sessionDir = temp.newFolder("singleflight")
+        val sessionPath = sessionDir.resolve("session").path
+        val calls = AtomicInteger(0)
+        val firstStarted = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val payload =
+            """{"Status":0,"Answer":[{"data":"singleA"},{"data":"singleB"}]}"""
+
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val f1 =
+                pool.submit {
+                    DcTxtBootstrap.refreshSidecar(sessionPath, deadlineMs = 5_000L) { url ->
+                        calls.incrementAndGet()
+                        object : FakeHttpConnection(url) {
+                            override fun getResponseCode(): Int {
+                                if (url.contains("dns.google")) {
+                                    firstStarted.countDown()
+                                    releaseFirst.await(5, TimeUnit.SECONDS)
+                                    return 200
+                                }
+                                releaseFirst.await(5, TimeUnit.SECONDS)
+                                throw java.io.IOException("slower")
+                            }
+
+                            override fun getInputStream(): InputStream =
+                                ByteArrayInputStream(payload.toByteArray())
+                        }
+                    }
+                }
+            assertTrue(firstStarted.await(5, TimeUnit.SECONDS))
+            val f2 =
+                pool.submit {
+                    DcTxtBootstrap.refreshSidecar(sessionPath, deadlineMs = 5_000L) { url ->
+                        calls.incrementAndGet()
+                        FakeHttpConnection(url)
+                    }
+                }
+            Thread.sleep(50)
+            releaseFirst.countDown()
+            f1.get(5, TimeUnit.SECONDS)
+            f2.get(5, TimeUnit.SECONDS)
+        } finally {
+            pool.shutdownNow()
+        }
+
+        assertTrue("expected singleflight <= 2 provider attempts, got ${calls.get()}", calls.get() <= 2)
+        assertEquals("singleA\nsingleB", sessionDir.resolve("dc_txt.parts").readText())
+    }
+
     @Test
     fun parseAnswerExtractsTwoTxtParts() {
-        val json = """
+        val json =
+            """
             {"Status":0,"Answer":[
               {"name":"apv3.stel.com.","type":16,"data":"short"},
               {"name":"apv3.stel.com.","type":16,"data":"longerpart"}
             ]}
-        """.trimIndent()
+            """.trimIndent()
         val parts = DcTxtBootstrap.parseAnswerParts(json)
         assertEquals(listOf("short", "longerpart"), parts)
     }
@@ -23,5 +209,17 @@ class DcTxtBootstrapTest {
         assertEquals(true, DcTxtBootstrap.sidecarFresh(now - 1_000L, now, DcTxtBootstrap.DOH_TTL_MS))
         assertEquals(false, DcTxtBootstrap.sidecarFresh(now - DcTxtBootstrap.DOH_TTL_MS, now, DcTxtBootstrap.DOH_TTL_MS))
         assertEquals(false, DcTxtBootstrap.sidecarFresh(0L, now, DcTxtBootstrap.DOH_TTL_MS))
+    }
+
+    private open class FakeHttpConnection(
+        url: String,
+    ) : HttpURLConnection(URL(url)) {
+        override fun connect() = Unit
+
+        override fun disconnect() = Unit
+
+        override fun usingProxy(): Boolean = false
+
+        override fun getResponseCode(): Int = 500
     }
 }

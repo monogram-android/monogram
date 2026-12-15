@@ -148,6 +148,23 @@ class ConnectionStatusTest {
         }
 
     @Test
+    fun defaultNetworkChangesWakeForHandoffAndReconnectButIgnoreDuplicateCallbacks() {
+        val state = DefaultNetworkState(initialNetwork = 1L)
+
+        assertEquals(DefaultNetworkState.Change(available = true), state.initial)
+        assertEquals(null, state.available(1L))
+        assertEquals(DefaultNetworkState.Change(available = true, reconnected = true), state.available(2L))
+        assertEquals(null, state.lost(1L))
+        assertEquals(null, state.available(2L))
+        assertEquals(DefaultNetworkState.Change(available = false), state.lost(2L))
+        assertEquals(DefaultNetworkState.Change(available = true, reconnected = true), state.available(2L))
+
+        val offline = DefaultNetworkState(initialNetwork = null)
+        assertEquals(DefaultNetworkState.Change(available = false), offline.initial)
+        assertEquals(DefaultNetworkState.Change(available = true, reconnected = true), offline.available(1L))
+    }
+
+    @Test
     fun networkLossMasksActiveStatesButNotIdleAndRestoresTheLatestState() =
         runTest {
             val status = MutableStateFlow(ConnectionStatus.ConnectingToProxy)

@@ -109,7 +109,7 @@ private fun MemberRow(
                 }
             },
         ),
-        identity = member.id.value to avatarKey,
+        identity = Triple(repository, member.id.value, avatarKey),
         resolve = { avatarKey?.let { repository?.cachedFile(it) } },
         ensure = {
             val repo = repository ?: return@rememberEnsuredFile null
@@ -215,7 +215,7 @@ private fun CommonGroupRow(
                 }
             },
         ),
-        identity = chat.id.value to avatarKey,
+        identity = Triple(repository, chat.id.value, avatarKey),
         resolve = { avatarKey?.let { repository?.cachedFile(it) } },
         ensure = {
             val repo = repository ?: return@rememberEnsuredFile null

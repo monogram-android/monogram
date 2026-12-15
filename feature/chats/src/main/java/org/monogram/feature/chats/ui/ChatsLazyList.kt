@@ -54,13 +54,20 @@ internal fun FolderUnderfillEffect(
 ) {
     val report by rememberUpdatedState(onUnderfilled)
     LaunchedEffect(listState, folderId, remainingPages, lastRowKey, expectedItems) {
-        snapshotFlow {
-            val layout = listState.layoutInfo
-            val lastRow = layout.visibleItemsInfo.firstOrNull { it.key == lastRowKey }
-            layout.totalItemsCount == expectedItems && !listState.isScrollInProgress && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 && lastRow != null && (lastRowKey == "empty-state" || lastRow.offset + lastRow.size < layout.viewportEndOffset - layout.afterContentPadding)
-        }.first { it }
+        snapshotFlow { listState.isUnderfilled(lastRowKey, expectedItems) }.first { it }
         report(folderId, remainingPages)
     }
+}
+
+private fun LazyListState.isUnderfilled(lastRowKey: Any, expectedItems: Int): Boolean {
+    val layout = layoutInfo
+    if (layout.totalItemsCount != expectedItems || isScrollInProgress ||
+        firstVisibleItemIndex != 0 || firstVisibleItemScrollOffset != 0
+    ) {
+        return false
+    }
+    val lastRow = layout.visibleItemsInfo.firstOrNull { it.key == lastRowKey } ?: return false
+    return lastRowKey == "empty-state" || lastRow.offset + lastRow.size < layout.viewportEndOffset - layout.afterContentPadding
 }
 
 @Composable
@@ -99,6 +106,7 @@ internal fun ChatsLazyList(
     onEditFolders: () -> Unit,
     onOpenArchive: () -> Unit,
     onOpenChat: (PeerId) -> Unit,
+    onChatPress: ((PeerId, Boolean) -> Unit)? = null,
     onOpenAvatar: (PeerId) -> Unit,
     onRowMenu: (Chat) -> Unit,
     onDismissRowMenu: () -> Unit,
@@ -132,30 +140,35 @@ internal fun ChatsLazyList(
     onRetrySearch: () -> Unit = {},
     folderDiscoveryPages: Int = 0,
     onFolderUnderfilled: (Int, Int) -> Unit = { _, _ -> },
+    enableIdlePaging: Boolean = true,
 ) {
     RecompositionProbe("ChatsLazyList")
     val context = LocalContext.current
     val miniPlayerPad = if (MediaPlaybackHolder.session(context).showsMiniPlayer()) 72.dp else 0.dp
-    val paneIds = recipientPaneIds(
-        paneIds = chats.ids,
-        chat = chats::chat,
-        selectingRecipient = selectingRecipient,
-        canSelectRecipient = canSelectRecipient,
-    )
-    val searching = query.isNotBlank()
-    val searchExtra = if (searching) {
-        globalSearchLeadingCount(
-            people = searchPeople,
-            foundChats = searchChats,
-            messages = searchMessages,
-            searchLoading = searchLoading,
-            searchLoadingMore = searchLoadingMore,
-            searchError = searchError,
-            localCount = paneIds.size,
+    val paneIds =
+        recipientPaneIds(
+            paneIds = chats.ids,
+            chat = chats::chat,
+            selectingRecipient = selectingRecipient,
+            canSelectRecipient = canSelectRecipient,
         )
-    } else {
-        0
-    }
+    val searching = query.isNotBlank()
+    val searchExtra =
+        if (searching) {
+            globalSearchLeadingCount(
+                people = searchPeople,
+                foundChats = searchChats,
+                messages = searchMessages,
+                searchLoading = searchLoading,
+                searchLoadingMore = searchLoadingMore,
+                searchError = searchError,
+                localCount = paneIds.size,
+            )
+        } else {
+            0
+        }
+    val showInlineChips = inlineFolderChips && !archive && !searchOpen && !foldersAtBottom
+    val leading = (if (showInlineChips) 1 else 0) + (if (showArchiveRow) 1 else 0)
     LaunchedEffect(
         listState,
         paneIds.size,
@@ -179,33 +192,41 @@ internal fun ChatsLazyList(
                 searching || listState.isScrollInProgress
             }
         }.collect { last ->
-            val showInlineChips = inlineFolderChips && !archive && !searchOpen && !foldersAtBottom
-            val leading = (if (showInlineChips) 1 else 0) + (if (showArchiveRow) 1 else 0)
             val pageHasMore = if (searching) searchHasMore else hasMore && error == null
             val pageLoading = if (searching) searchLoadingMore else loadingMore
-            if (last != null && shouldPageChats(
+            if (last != null &&
+                shouldPageChats(
                     lastVisibleIndex = last,
                     size = paneIds.size + searchExtra,
                     hasMore = pageHasMore,
                     loadingMore = pageLoading,
                     leadingItems = leading,
+                    lookahead = if (searching) 4 else 20,
                 )
             ) {
                 onLoadMore()
             }
         }
     }
-    if (homeFolderId != null && folderDiscoveryPages > 0 && !archive && !searchOpen && !searching && !selectingRecipient && hasMore && !loading && !loadingMore && error == null) {
-        val leading =
-            (if (inlineFolderChips && !foldersAtBottom) 1 else 0) + (if (showArchiveRow) 1 else 0)
-        FolderUnderfillEffect(
-            listState = listState,
-            folderId = homeFolderId,
-            remainingPages = folderDiscoveryPages,
-            lastRowKey = paneIds.lastOrNull() ?: "empty-state",
-            expectedItems = leading + paneIds.size.coerceAtLeast(1) + 1,
-            onUnderfilled = onFolderUnderfilled,
-        )
+    if (!searchOpen && !searching && !selectingRecipient && hasMore && !loading && !loadingMore && error == null) {
+        val lastRowKey = paneIds.lastOrNull() ?: "empty-state"
+        val expectedItems = leading + paneIds.size.coerceAtLeast(1) + 1
+        if (homeFolderId != null && !archive && folderDiscoveryPages > 0) {
+            FolderUnderfillEffect(
+                listState = listState,
+                folderId = homeFolderId,
+                remainingPages = folderDiscoveryPages,
+                lastRowKey = lastRowKey,
+                expectedItems = expectedItems,
+                onUnderfilled = onFolderUnderfilled,
+            )
+        } else if (enableIdlePaging && (archive || homeFolderId == null)) {
+            val loadMore by rememberUpdatedState(onLoadMore)
+            LaunchedEffect(listState, archive, lastRowKey, expectedItems) {
+                snapshotFlow { listState.isUnderfilled(lastRowKey, expectedItems) }.first { it }
+                loadMore()
+            }
+        }
     }
     val scrollGate = remember { Any() }
     DisposableEffect(scrollGate) {
@@ -222,10 +243,14 @@ internal fun ChatsLazyList(
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            bottom = 8.dp + miniPlayerPad + (if (foldersAtBottom && !archive && !searchOpen) 72.dp else 0.dp) + WindowInsets.navigationBars.asPaddingValues()
-                .calculateBottomPadding(),
-        ),
+        contentPadding =
+            PaddingValues(
+                bottom =
+                    8.dp + miniPlayerPad + (if (foldersAtBottom && !archive && !searchOpen) 72.dp else 0.dp) +
+                        WindowInsets.navigationBars
+                            .asPaddingValues()
+                            .calculateBottomPadding(),
+            ),
     ) {
         if (inlineFolderChips && !archive && !searchOpen && !foldersAtBottom) {
             item(key = "folder-chips", contentType = "chat-chrome") {
@@ -306,6 +331,7 @@ internal fun ChatsLazyList(
                 texts = texts,
                 rowMenuOpen = rowMenuId == id,
                 onOpenChat = onOpenChat,
+                onChatPress = onChatPress,
                 onOpenAvatar = onOpenAvatar,
                 onRowMenu = onRowMenu,
                 onDismissRowMenu = onDismissRowMenu,
@@ -319,7 +345,9 @@ internal fun ChatsLazyList(
         if (!searching && !loading && hasMore && error == null) {
             item(key = "load-more-chats", contentType = "chat-chrome") {
                 TextButton(
-                    onClick = onLoadMore, enabled = !loadingMore, modifier = Modifier.fillMaxWidth()
+                    onClick = onLoadMore,
+                    enabled = !loadingMore,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(stringResource(R.string.chats_load_more))
                 }
@@ -384,24 +412,29 @@ internal fun ChatListItem(
     markReadLabel: String,
     markUnreadLabel: String,
     modifier: Modifier = Modifier,
+    onChatPress: ((PeerId, Boolean) -> Unit)? = null,
 ) {
     RecompositionProbe("ChatListItem", chat.id.value)
     val latestChat = rememberUpdatedState(chat)
-    val onOpenThisChat = remember(onOpenChat, chat.id) {
-        { onOpenChat(latestChat.value.id) }
-    }
-    val onOpenThisAvatar = remember(onOpenAvatar, chat.id, openAvatarsInProfile) {
-        avatarTapHandler(
-            openProfileOnAvatarTap = openAvatarsInProfile,
-            onOpenProfile = { onOpenAvatar(latestChat.value.id) },
-        )
-    }
-    val onThisRowMenu = remember(onRowMenu, chat.id) {
-        { onRowMenu(latestChat.value) }
-    }
-    val onToggleThisRecipient = remember(onToggleRecipient, chat.id) {
-        { onToggleRecipient(latestChat.value.id.value) }
-    }
+    val onOpenThisChat =
+        remember(onOpenChat, chat.id) {
+            { onOpenChat(latestChat.value.id) }
+        }
+    val onOpenThisAvatar =
+        remember(onOpenAvatar, chat.id, openAvatarsInProfile) {
+            avatarTapHandler(
+                openProfileOnAvatarTap = openAvatarsInProfile,
+                onOpenProfile = { onOpenAvatar(latestChat.value.id) },
+            )
+        }
+    val onThisRowMenu =
+        remember(onRowMenu, chat.id) {
+            { onRowMenu(latestChat.value) }
+        }
+    val onToggleThisRecipient =
+        remember(onToggleRecipient, chat.id) {
+            { onToggleRecipient(latestChat.value.id.value) }
+        }
     val recipientSelectable = recipientSelectionEnabled && canSelectRecipient
     Box {
         ChatRow(
@@ -418,6 +451,9 @@ internal fun ChatListItem(
             onAvatarClick = if (selectingRecipient) null else onOpenThisAvatar,
             modifier = modifier,
             onLongClick = if (selectingRecipient) null else onThisRowMenu,
+            onPress = onChatPress?.takeUnless { selectingRecipient }?.let { press ->
+                { pressed -> press(chat.id, pressed) }
+            },
         )
         if (!selectingRecipient) {
             AppMenuPopup(

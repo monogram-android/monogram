@@ -112,6 +112,27 @@ class ChatIncomingMessageTest {
     }
 
     @Test
+    fun roomReadStatesClearUnreadCountersForCachedOnlyFolderMembers() {
+        val member = chat(1, unread = 3, readInbox = 10).copy(unreadMentionsCount = 2)
+        val before = ChatsStore.State(
+            folderActivation = ChatsStore.FolderActivation(
+                folderId = 7,
+                cachedMembers = listOf(member),
+                remainingPages = 0,
+                explicitIds = setOf(member.id),
+                hasRules = false,
+            ),
+        )
+        val after = with(ChatsReducer) {
+            before.reduce(Msg.ReadStates(mapOf(1L to ChatReadState(1, 20, 0, unreadMentionsCount = 0))))
+        }
+        val updated = checkNotNull(after.folderActivation).cachedMembers.single()
+        assertEquals(20, updated.readInboxMaxId)
+        assertEquals(0, updated.unreadCount)
+        assertEquals(0, updated.unreadMentionsCount)
+    }
+
+    @Test
     fun syntheticReadStateKeepsSpecialBadgeCounts() {
         val listed = chat(1, unread = 2, readInbox = 10).copy(
             unreadMentionsCount = 2,

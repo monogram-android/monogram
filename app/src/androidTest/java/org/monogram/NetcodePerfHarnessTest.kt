@@ -1,25 +1,60 @@
 package org.monogram
 
+import android.content.Intent
+import android.database.sqlite.SQLiteDatabase
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.test.platform.app.InstrumentationRegistry
+import com.arkivanov.decompose.DefaultComponentContext
+import com.arkivanov.essenty.lifecycle.LifecycleRegistry
+import com.arkivanov.essenty.lifecycle.destroy
+import com.arkivanov.essenty.lifecycle.resume
+import com.arkivanov.mvikotlin.main.store.DefaultStoreFactory
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.monogram.core.common.Outcome
 import org.monogram.core.common.PerfLog
+import org.monogram.core.common.telegram.TelegramError
+import org.monogram.core.models.ARCHIVE_FOLDER_ID
 import org.monogram.core.models.Chat
+import org.monogram.core.models.Folder
 import org.monogram.core.models.Message
+import org.monogram.core.models.NotifyDefaults
 import org.monogram.core.models.PeerId
+import org.monogram.core.models.isHiddenInternalChat
+import org.monogram.core.models.isMigratedServicePlaceholder
 import org.monogram.core.ui.DownloadSettings
+import org.monogram.feature.chats.ARCHIVE_FOLDER_WIRE_ID
+import org.monogram.feature.chats.ChatsComponent
+import org.monogram.feature.chats.FolderUnreadBadge
+import org.monogram.feature.chats.MAIN_FOLDER_WIRE_ID
+import org.monogram.feature.chats.folderChipItems
+import org.monogram.feature.chats.folderUnreadBadge
+import org.monogram.feature.chats.visibleChats
 import org.monogram.network.bridge.BridgedMtprotoClient
+import org.monogram.network.bridge.ConnectionStatus
+import org.monogram.network.bridge.DialogOffset
+import org.monogram.network.bridge.defaultNetworkAvailable
+import org.monogram.network.http.MediaFetchKind
+import org.monogram.network.http.MediaPriority
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -41,23 +76,34 @@ class NetcodePerfHarnessTest {
 
     @Test
     fun measureConnectBreakdown() =
-        runBlocking {
+        runBlocking<Unit> {
             val app =
                 InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as MonogramApp
-            assertTrue("startup services", app.awaitReadyBlocking())
             uniffi.monogram_mtproto.perfSetEnabled(true)
-            uniffi.monogram_mtproto.perfSnapshot(true)
             try {
+                assertTrue("startup services", app.awaitReadyBlocking())
+                uniffi.monogram_mtproto.perfSetEnabled(true)
+                val client = app.client
                 var outcome: Outcome<Unit>? = null
                 val elapsed =
-                    measure { outcome = withTimeoutOrNull(60_000) { app.client.connect() } }
+                    measure { outcome = withTimeoutOrNull(60_000) { client.connect() } }
+                Log.i(tag, "BREAKDOWN connect_ms=$elapsed ok=${outcome is Outcome.Ok}")
+                assertTrue("connect failed or timed out", outcome is Outcome.Ok)
+                val profileStart = SystemClock.elapsedRealtime()
+                val profile = withTimeout(30_000) { checked("get self", client.getProfile(PeerId(0L))) }
+                val profileMs = SystemClock.elapsedRealtime() - profileStart
+                assertTrue("test account changed during the measurement", profile.isSelf && app.client === client)
+                val accounts = app.accountRegistry.all().size
+                val sessionBytes = withContext(Dispatchers.IO) {
+                    app.accountRegistry.get(profile.id.value)?.sessionPath?.length()?.takeIf { it > 0L }
+                }
                 val snapshot = org.json.JSONObject(uniffi.monogram_mtproto.perfSnapshot(true))
-                val names = setOf("connect", "pfs.promote_main", "pfs.upload_lane", "pfs.read_lane")
+                val connectOps = setOf("connect", "pfs.promote_main", "pfs.upload_lane", "pfs.read_lane")
                 val ops = snapshot.getJSONArray("ops")
                 for (index in 0 until ops.length()) {
                     val op = ops.getJSONObject(index)
                     val name = op.getString("op")
-                    if (name in names) {
+                    if (name in connectOps || name.startsWith("session_save.")) {
                         Log.i(
                             tag,
                             "BREAKDOWN op=$name count=${op.getLong("count")} sum_us=${op.getLong("sum_us")} max_us=${
@@ -68,12 +114,320 @@ class NetcodePerfHarnessTest {
                         )
                     }
                 }
-                Log.i(tag, "BREAKDOWN connect_ms=$elapsed ok=${outcome is Outcome.Ok}")
-                assertTrue("connect failed or timed out", outcome is Outcome.Ok)
+                val gauges = snapshot.getJSONArray("gauges")
+                val namesToReport = listOf("config.tmp_sessions", "config.main_session_allowance", "config.cached_main_session_allowance", "session_save.bytes")
+                val values = buildMap {
+                    for (index in 0 until gauges.length()) {
+                        val gauge = gauges.getJSONArray(index)
+                        put(gauge.getString(0), gauge.getLong(1))
+                    }
+                }
+                val telemetry = namesToReport.joinToString(" ") { "$it=${values[it] ?: "missing"}" }
+                Log.i(
+                    tag,
+                    "HARNESS step0_connect registered_accounts=$accounts premium=${profile.isPremium} " +
+                        "self_profile_ms=$profileMs persisted_session_bytes=${sessionBytes ?: "missing"} $telemetry",
+                )
             } finally {
-                uniffi.monogram_mtproto.perfSetEnabled(false)
+                uniffi.monogram_mtproto.perfSetEnabled(PerfLog.isEnabled())
             }
         }
+
+    @Test
+    fun measureNetworkReconnect() = runBlocking<Unit> {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        assumeTrue("requires an explicit network outage", InstrumentationRegistry.getArguments().getString("liveNetworkReconnect") == "true")
+        assertTrue("set log.tag.monogram.perf to INFO for reconnect counters", !PerfLog.isEnabled() && Log.isLoggable(tag, Log.INFO))
+        val app = instrumentation.targetContext.applicationContext as MonogramApp
+        assertTrue("startup services", app.awaitPushReadyBlocking())
+        val client = app.client
+        val self = withTimeout(60_000L) { checked("get self", client.getProfile(PeerId(0L))) }
+        assertTrue("a signed-in account is required", self.isSelf)
+        val initiallyOnline = CompletableDeferred<Boolean>()
+        val networkReturn = async {
+            defaultNetworkAvailable(app)
+                .onEach { initiallyOnline.complete(it) }
+                .dropWhile { it }
+                .first { it }
+            SystemClock.elapsedRealtime()
+        }
+        assertTrue("fixture needs an online start", withTimeout(10_000L) { initiallyOnline.await() })
+
+        fun count(snapshot: org.json.JSONObject, name: String): Long {
+            val counters = snapshot.getJSONArray("counters")
+            return (0 until counters.length()).asSequence().map(counters::getJSONArray)
+                .firstOrNull { it.getString(0) == name }?.getLong(1) ?: 0L
+        }
+
+        uniffi.monogram_mtproto.perfSetEnabled(true)
+        try {
+            Log.i(tag, "HARNESS reconnect_ready")
+            withTimeout(60_000L) {
+                client.observeConnectionStatus(app).first { it == ConnectionStatus.WaitingForNetwork }
+            }
+            val lostAt = SystemClock.elapsedRealtime()
+            uniffi.monogram_mtproto.perfSnapshot(true)
+            Log.i(tag, "HARNESS reconnect_offline")
+            val returnedAt = checkNotNull(withTimeoutOrNull(30_000L) { networkReturn.await() }) {
+                "default network did not return"
+            }
+            Log.i(tag, "HARNESS reconnect_online offline_ms=${returnedAt - lostAt}")
+            val snapshotAtReturn = org.json.JSONObject(uniffi.monogram_mtproto.perfSnapshot(false))
+            val drainsAtReturn = count(snapshotAtReturn, "updates.drain_calls")
+            val newDrains = checkNotNull(withTimeoutOrNull(65_000L) {
+                var observed = drainsAtReturn
+                while (observed <= drainsAtReturn) {
+                    delay(250)
+                    observed = count(
+                        org.json.JSONObject(uniffi.monogram_mtproto.perfSnapshot(false)),
+                        "updates.drain_calls",
+                    )
+                }
+                observed - drainsAtReturn
+            }) {
+                "no native update drain started after the network returned"
+            }
+            val observedMs = SystemClock.elapsedRealtime() - returnedAt
+            val rpcStart = SystemClock.elapsedRealtime()
+            val post = withTimeout(30_000L) {
+                checked("get self after reconnect", client.getProfile(PeerId(0L)))
+            }
+            assertTrue("the original account must reconnect", app.client === client && post.isSelf && post.id == self.id)
+            Log.i(
+                tag,
+                "HARNESS reconnect_result drain_observed_ms=$observedMs new_drains=$newDrains " +
+                    "profile_rpc_ms=${SystemClock.elapsedRealtime() - rpcStart} same_account=true",
+            )
+        } finally {
+            networkReturn.cancel()
+            uniffi.monogram_mtproto.perfSetEnabled(PerfLog.isEnabled())
+        }
+    }
+
+    @Test
+    fun measureIdleUpdates() = runBlocking<Unit> {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue("requires an explicit signed-in idle measurement", arguments.getString("liveIdleUpdates") == "true")
+        assertTrue("set log.tag.monogram.perf to INFO for a single snapshot per window", !PerfLog.isEnabled() && Log.isLoggable(tag, Log.INFO))
+        val app = instrumentation.targetContext.applicationContext as MonogramApp
+        assertTrue("startup services", app.awaitReadyBlocking())
+        val client = app.client
+        val profile = withTimeout(60_000L) { checked("get self", client.getProfile(PeerId(0L))) }
+        assertTrue("the test account must be signed in", profile.isSelf)
+        val accounts = app.accountRegistry.all().size
+        assertTrue("a registered test account is required", accounts > 0)
+        val settleSeconds = arguments.getString("idleForegroundSettleSeconds")?.toLongOrNull() ?: 270L
+        require(settleSeconds in 30L..480L)
+        val activity = instrumentation.startActivitySync(
+            Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as MainActivity
+        try {
+            suspend fun awaitUiState(foreground: Boolean) = withTimeout(20_000L) {
+                while (withContext(Dispatchers.Main) {
+                        activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                    } != foreground
+                ) {
+                    delay(250)
+                }
+            }
+
+            awaitUiState(foreground = true)
+            Log.i(tag, "HARNESS idle_settling seconds=$settleSeconds accounts=$accounts premium=${profile.isPremium}")
+            delay(settleSeconds * 1_000L)
+            uniffi.monogram_mtproto.perfSetEnabled(true)
+            measureIdleWindow("foreground", accounts, activity.lifecycle, foreground = true)
+
+            // An exposed launcher can reopen the app during an unattended measurement.
+            val backgroundSurface = arguments.getString("idleBackgroundSurface") ?: "launcher"
+            require(backgroundSurface == "launcher" || backgroundSurface == "settings")
+            withContext(Dispatchers.Main) {
+                if (backgroundSurface == "settings") {
+                    app.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } else {
+                    assertTrue("failed to background the test activity", activity.moveTaskToBack(true))
+                }
+            }
+            awaitUiState(foreground = false)
+            delay(5_000L)
+            Log.i(tag, "HARNESS idle_background_surface surface=$backgroundSurface")
+            measureIdleWindow("background", accounts, activity.lifecycle, foreground = false)
+            assertTrue("the active account changed during the run", app.client === client && app.accountRegistry.all().size == accounts)
+        } finally {
+            uniffi.monogram_mtproto.perfSetEnabled(PerfLog.isEnabled())
+            withContext(NonCancellable + Dispatchers.Main) { activity.finish() }
+        }
+    }
+
+    private suspend fun measureIdleWindow(mode: String, accounts: Int, lifecycle: Lifecycle, foreground: Boolean) {
+        val changed = CompletableDeferred<Lifecycle.Event>()
+        val interruption = if (foreground) Lifecycle.Event.ON_STOP else Lifecycle.Event.ON_START
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == interruption || event == Lifecycle.Event.ON_DESTROY) changed.complete(event)
+        }
+        val (raw, elapsedMs) = try {
+            withContext(Dispatchers.Main) {
+                assertEquals("activity state before the $mode window", foreground, lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+                lifecycle.addObserver(observer)
+            }
+            val start = SystemClock.elapsedRealtime()
+            uniffi.monogram_mtproto.perfSnapshot(true)
+            Log.i(tag, "HARNESS idle_start mode=$mode window_s=600")
+            val event = withTimeoutOrNull(600_000L) { changed.await() }
+            val snapshot = uniffi.monogram_mtproto.perfSnapshot(true)
+            val elapsed = SystemClock.elapsedRealtime() - start
+            withContext(Dispatchers.Main) {
+                check(event == null && !changed.isCompleted &&
+                    lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) == foreground
+                ) { "Activity state changed during the $mode window: $event" }
+            }
+            snapshot to elapsed
+        } finally {
+            withContext(NonCancellable + Dispatchers.Main) { lifecycle.removeObserver(observer) }
+        }
+        val snapshot = org.json.JSONObject(raw)
+        val counters = snapshot.getJSONArray("counters")
+        val countsByName = (0 until counters.length()).associate { index ->
+            val counter = counters.getJSONArray(index)
+            counter.getString(0) to counter.getLong(1)
+        }
+        val ops = snapshot.getJSONArray("ops")
+        val byName = (0 until ops.length()).associate { index ->
+            val op = ops.getJSONObject(index)
+            op.getString("op") to op
+        }
+        val fsync = byName["session_save.fsync"]
+        val journal = byName["updates.journal.persist"]
+        val coalesced = byName["persist_session"]
+        val floodWait = byName["updates.flood_wait.persist"]
+        Log.i(
+            tag,
+            "HARNESS idle_updates mode=$mode elapsed_ms=$elapsedMs accounts=$accounts " +
+                "drains=${countsByName["updates.drain_calls"] ?: 0L} " +
+                "empty_drains=${countsByName["updates.empty_fast_path"] ?: 0L} " +
+                "update_persists=${countsByName["updates.persist"] ?: 0L} " +
+                "journal_acks=${countsByName["updates.journal.acknowledged"] ?: 0L} " +
+                "difference=${byName["rpc:getDifference"]?.getLong("count") ?: 0L} " +
+                "channel_difference=${byName["rpc:getChannelDifference"]?.getLong("count") ?: 0L} " +
+                "get_dialogs=${byName["rpc:getDialogs"]?.getLong("count") ?: 0L} " +
+                "fsync_count=${fsync?.getLong("count") ?: 0L} fsync_sum_us=${fsync?.getLong("sum_us") ?: 0L} " +
+                "fsync_max_us=${fsync?.getLong("max_us") ?: 0L} " +
+                "journal_saves=${journal?.getLong("count") ?: 0L} journal_sum_us=${journal?.getLong("sum_us") ?: 0L} " +
+                "flood_wait_saves=${floodWait?.getLong("count") ?: 0L} flood_wait_sum_us=${floodWait?.getLong("sum_us") ?: 0L} " +
+                "coalesced_save_attempts=${coalesced?.getLong("count") ?: 0L} coalesced_sum_us=${coalesced?.getLong("sum_us") ?: 0L}",
+        )
+        for ((name, op) in byName) {
+            if (name.startsWith("persist.") || name.startsWith("session_save.")) {
+                Log.i(
+                    tag,
+                    "HARNESS idle_persist_op mode=$mode op=$name count=${op.getLong("count")} " +
+                        "sum_us=${op.getLong("sum_us")} max_us=${op.getLong("max_us")}",
+                )
+            }
+        }
+        for ((name, count) in countsByName) {
+            if (name.startsWith("persist.") || name.startsWith("journal.persist_")) {
+                Log.i(tag, "HARNESS idle_persist_counter mode=$mode name=$name count=$count")
+            }
+        }
+    }
+
+    @Test
+    fun measureDownloadPartDepth() = runBlocking<Unit> {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue("requires an explicit media A/B run", arguments.getString("liveDownloadPartDepth") == "true")
+        assertTrue("set log.tag.monogram.perf to INFO for a single snapshot per arm", !PerfLog.isEnabled() && Log.isLoggable(tag, Log.INFO))
+        val accountId = requireNotNull(arguments.getString("mediaAccountId")?.toLongOrNull()?.takeIf { it > 0L })
+        val messageId = requireNotNull(arguments.getString("mediaMessageId")?.toIntOrNull()?.takeIf { it > 0 })
+        val priority = when (arguments.getString("mediaPriority") ?: "visible") {
+            "visible" -> MediaPriority.VISIBLE
+            "user" -> MediaPriority.USER
+            else -> error("mediaPriority must be visible or user")
+        }
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as MonogramApp
+        assertTrue("startup services", app.awaitReadyBlocking())
+        val client = app.client
+        val peer = PeerId(accountId)
+        val profile = withTimeout(60_000) { checked("get self", client.getProfile(PeerId(0L))) }
+        assertTrue(
+            "the active account must match mediaAccountId",
+            profile.isSelf && profile.id == peer && app.accountRegistry.activeUserId == accountId,
+        )
+        val message = requireNotNull(withTimeout(60_000) { checked("get media fixture", client.getMessage(peer, messageId)) })
+        val mediaKey = requireNotNull(message.mediaCacheKey)
+        val bytes = requireNotNull(message.fileSize?.takeIf { it in 50L * 1024 * 1024..200L * 1024 * 1024 }) {
+            "The Saved Messages fixture must be 50–200 MiB"
+        }
+        val originalConcurrency = client.downloadConcurrency()
+        check(originalConcurrency.size == 2 && originalConcurrency.all { it > 0 })
+        val (lanes, originalParts) = originalConcurrency
+        val directory = File(app.cacheDir, "perf-download-depth-${SystemClock.elapsedRealtimeNanos()}")
+        check(directory.mkdir())
+        uniffi.monogram_mtproto.perfSetEnabled(true)
+        try {
+            repeat(5) { round ->
+                val depths = if (round % 2 == 0) listOf(4, 8) else listOf(8, 4)
+                for (parts in depths) {
+                    assertTrue("the active account changed during the run", app.client === client)
+                    client.applyDownloadConcurrency(lanes, parts)
+                    assertEquals("applied download concurrency", listOf(lanes, parts), client.downloadConcurrency())
+                    val destination = directory.resolve("round-$round-parts-$parts")
+                    uniffi.monogram_mtproto.perfSnapshot(true)
+                    try {
+                        val started = SystemClock.elapsedRealtime()
+                        val result = withTimeoutOrNull(180_000L) {
+                            client.downloadMessageMediaChecked(peer, messageId, destination.absolutePath, mediaKey, MediaFetchKind.Full, priority)
+                        }
+                        val elapsedMs = (SystemClock.elapsedRealtime() - started).coerceAtLeast(1L)
+                        val snapshot = org.json.JSONObject(uniffi.monogram_mtproto.perfSnapshot(true))
+                        val ops = snapshot.optJSONArray("ops")
+                        fun singleSample(name: String): Long? = ops?.let {
+                            (0 until it.length()).asSequence().map(it::getJSONObject)
+                                .firstOrNull { row -> row.getString("op") == name && row.getLong("count") == 1L }
+                                ?.getLong("sum_us")
+                        }
+                        val firstWrittenPart = singleSample("media_first_written_part")
+                        val peakRequestedOriginBytes = (result as? Outcome.Ok)?.let {
+                            singleSample("media.origin.peak_requested_payload_bytes")
+                        }
+                        val counters = snapshot.optJSONArray("counters")
+                        fun eventCount(name: String): Long? = counters?.let {
+                            (0 until it.length()).asSequence().map(it::getJSONArray)
+                                .firstOrNull { row -> row.getString(0) == name }?.getLong(1)
+                        }
+                        val reconnectAttempts = counters?.let { eventCount("rpc.reconnect.attempt") ?: 0L }
+                        val pipelineRefills = counters?.let { eventCount("media.pipeline.refill") ?: 0L }
+                        val mediaFloodWaits = eventCount("media.rpc.flood_wait")
+                        val otherMediaResponses = eventCount("media.rpc.other_response")
+                        // These sparse counters also serve as evidence that this pin observed a media response.
+                        val mediaResponses = ((mediaFloodWaits ?: 0L) + (otherMediaResponses ?: 0L)).takeIf { it > 0L }
+                        val floodWaitCount = mediaResponses?.let { mediaFloodWaits ?: 0L }
+                        val failure = (result as? Outcome.Err)?.telegramError
+                        val terminalFlood = result?.let { failure?.kind == TelegramError.Kind.Flood }
+                        Log.i(
+                            tag,
+                            "HARNESS download_part_depth pair=${round + 1} parts=$parts lanes=$lanes premium=${profile.isPremium} " +
+                                "priority=$priority bytes=$bytes ms=$elapsedMs bytes_per_second=${bytes * 1000L / elapsedMs} " +
+                                "first_written_part_us=${firstWrittenPart ?: "unavailable"} result=${failure?.kind ?: if (result == null) "timeout" else "ok"} " +
+                                "retry_after_s=${failure?.retryAfterSeconds ?: "unavailable"} terminal_flood=${terminalFlood ?: "unavailable"} " +
+                                "native_scope=process rpc_reconnect_attempts=${reconnectAttempts ?: "unavailable"} " +
+                                "media_pipeline_refills=${pipelineRefills ?: "unavailable"} " +
+                                "media_rpc_responses=${mediaResponses ?: "unavailable"} flood_wait_count=${floodWaitCount ?: "unavailable"} " +
+                                "socket_count=unavailable peak_requested_origin_bytes=${peakRequestedOriginBytes ?: "unavailable"}",
+                        )
+                        assertTrue("fixture download failed or timed out", result is Outcome.Ok)
+                        assertEquals("fixture download byte count", bytes, destination.length())
+                    } finally {
+                        destination.delete()
+                    }
+                }
+            }
+        } finally {
+            client.applyDownloadConcurrency(lanes, originalParts)
+            uniffi.monogram_mtproto.perfSetEnabled(PerfLog.isEnabled())
+            directory.delete()
+        }
+    }
 
     @Test
     fun measureLiveNetcode() =
@@ -509,6 +863,232 @@ class NetcodePerfHarnessTest {
 
             emit("PERF-SUMMARY ${samples.filter { it.startsWith("HARNESS") }.joinToString(" | ")}")
         }
+
+    @Test
+    fun measureFolderBadges() = runBlocking {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(
+            "requires a designated signed-in test account",
+            arguments.getString("liveFolderBadges") == "true",
+        )
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as MonogramApp
+        assertTrue("startup services", app.awaitReadyBlocking())
+        val client = app.client
+        var stage = "connect"
+        var catalogRows = 0
+        var catalogComplete: Boolean? = null
+        val started = SystemClock.elapsedRealtime()
+        fun markFolderStage(next: String) {
+            stage = next
+            Log.i(tag, "HARNESS folder_stage name=$next elapsed_ms=${SystemClock.elapsedRealtime() - started}")
+        }
+        withTimeout(20 * 60_000L) {
+            markFolderStage("connect")
+            checked("connect", client.connect())
+            markFolderStage("authorization")
+            assertTrue("sign in to the test account", checked("authorization", client.isAuthorized()))
+            markFolderStage("filters")
+            val folders = checked("get folders", client.getFolders()).filterCustomFolders()
+            assertTrue("test account needs custom folders", folders.isNotEmpty())
+
+            val lifecycle = LifecycleRegistry()
+            try {
+                val component = withContext(Dispatchers.Main.immediate) {
+                    lifecycle.resume()
+                    ChatsComponent(
+                        DefaultComponentContext(lifecycle),
+                        DefaultStoreFactory(),
+                        client,
+                        app.warmup,
+                        app.sessionStore,
+                        onOpenChat = { _, _, _ -> },
+                    ).also { it.onFolderBadgeFiltersChanged(folders) }
+                }
+                markFolderStage("catalog")
+                val first = withTimeout(8 * 60_000L) {
+                    component.state.first {
+                        catalogRows = it.folderBadgeCatalogRows.size
+                        catalogComplete = it.folderBadgeCatalogComplete
+                        catalogComplete == true
+                    }
+                }
+                assertTrue("active account changed during the measurement", app.client === client)
+                markFolderStage("snapshot_comparison")
+                val snapshot = first.folderBadgeCatalogRows
+                val start = SystemClock.elapsedRealtimeNanos()
+                val before = folderChipItems(snapshot, folders, "", showMutedCounter = true)
+                val computeUs = (SystemClock.elapsedRealtimeNanos() - start) / 1_000
+                val expectedByFolder = folderSqlReference(snapshot, folders)
+                val beforeByFolder = before.associateBy { it.id }
+                val snapshotMismatches = expectedByFolder.count { (id, expected) ->
+                    val chip = beforeByFolder[id]
+                    chip == null || chip.unread != expected.unmuted || chip.mutedUnread != expected.muted
+                }
+                Log.i(
+                    tag,
+                    "HARNESS folder_badges_sql folders=${folders.size} catalog_rows=${snapshot.size} " +
+                        "cold_compute_us=$computeUs mismatches=$snapshotMismatches",
+                )
+                assertEquals("folder badge mismatches against SQL snapshot", 0, snapshotMismatches)
+                if (arguments.getString("liveFolderCrossCheck") != "true") return@withTimeout
+
+                markFolderStage("reference")
+                val reference = collectFolderReference(client, folders)
+                assertTrue("active account changed during the measurement", app.client === client)
+                markFolderStage("comparison")
+                val currentFolders = checked("recheck folders", client.getFolders()).filterCustomFolders()
+                val current = component.state.value
+                val catalogStable = current.folderBadgeCatalogComplete == true && currentFolders == folders
+                val actual = folderChipItems(current.folderBadgeCatalogRows, folders, "", showMutedCounter = true)
+                Log.i(
+                    tag,
+                    "HARNESS folder_reference_stability catalog_and_definitions_unchanged=$catalogStable " +
+                        "totals_unchanged=${actual == before} reference_rows=${reference.size}",
+                )
+                assumeTrue("folder catalog or definitions changed during the reference traversal", catalogStable)
+                assumeTrue("badge totals changed during the reference traversal", actual == before)
+                val actualByFolder = actual.associateBy { it.id }
+                val mismatches = folders.count { folder ->
+                    val expected = folderUnreadBadge(visibleChats(reference, folders, folder.id))
+                    val chip = actualByFolder[folder.id]
+                    chip == null || chip.unread != expected.unmuted || chip.mutedUnread != expected.muted
+                }
+                Log.i(
+                    tag,
+                    "HARNESS folder_badges folders=${folders.size} catalog_rows=${current.folderBadgeCatalogRows.size} " +
+                        "reference_rows=${reference.size} cold_compute_us=$computeUs mismatches=$mismatches",
+                )
+                assertEquals("folder badge mismatches against full reference", 0, mismatches)
+            } finally {
+                Log.i(tag, "HARNESS folder_last_stage name=$stage catalog_rows=$catalogRows complete=$catalogComplete")
+                withContext(NonCancellable + Dispatchers.Main.immediate) { lifecycle.destroy() }
+            }
+        }
+    }
+
+    private fun List<Folder>.filterCustomFolders(): List<Folder> = filter { it.id != 0 && it.id != ARCHIVE_FOLDER_ID }
+
+    private fun folderSqlReference(rows: List<Chat>, folders: List<Folder>): Map<Int, FolderUnreadBadge> =
+        SQLiteDatabase.create(null).use { db ->
+            fun Boolean.flag() = if (this) 1 else 0
+            db.execSQL(
+                """
+                CREATE TABLE dialogs (
+                    id INTEGER PRIMARY KEY, unread INTEGER, marked INTEGER, mentions INTEGER, reactions INTEGER,
+                    muted INTEGER, archived INTEGER, hidden INTEGER, channel INTEGER, chat_group INTEGER,
+                    bot INTEGER, contact INTEGER
+                )
+                """.trimIndent(),
+            )
+            db.execSQL("CREATE TABLE membership (folder INTEGER, peer INTEGER, excluded INTEGER, PRIMARY KEY (folder, peer))")
+            db.beginTransaction()
+            try {
+                for (row in rows) {
+                    if (row.left || row.isMigratedServicePlaceholder()) continue
+                    db.execSQL(
+                        "INSERT INTO dialogs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        arrayOf<Any>(
+                            row.id.value, row.unreadCount, row.unreadMark.flag(), row.unreadMentionsCount,
+                            row.unreadReactionsCount, row.muted.flag(), row.archived.flag(), isHiddenInternalChat(row.id.value).flag(),
+                            row.isChannel.flag(), row.isGroup.flag(), row.isBot.flag(), row.isContact.flag(),
+                        ),
+                    )
+                }
+                for (folder in folders) {
+                    val excluded = folder.excludeChatIds.toSet()
+                    val included = folder.chatIds.toSet() + folder.pinnedChatIds
+                    for (peer in included + excluded) {
+                        db.execSQL("INSERT INTO membership VALUES (?, ?, ?)", arrayOf<Any>(folder.id, peer.value, (peer in excluded).flag()))
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            val query = """
+                WITH unread_dialogs AS (
+                    SELECT *, (muted AND mentions <= 0 AND reactions <= 0) AS muted_badge
+                    FROM dialogs
+                    WHERE unread > 0 OR marked OR mentions > 0 OR reactions > 0
+                )
+                SELECT count(*) - coalesce(sum(d.muted_badge), 0), coalesce(sum(d.muted_badge), 0)
+                FROM unread_dialogs d
+                LEFT JOIN membership m ON d.id = m.peer AND m.folder = ?
+                WHERE m.excluded = 0 OR (m.peer IS NULL AND NOT d.hidden
+                    AND (NOT ? OR NOT d.archived)
+                    AND (NOT ? OR NOT d.muted_badge)
+                    AND ((? AND d.channel) OR (? AND d.chat_group) OR (? AND d.bot)
+                        OR (? AND NOT d.channel AND NOT d.chat_group AND d.contact)
+                        OR (? AND NOT d.channel AND NOT d.chat_group AND NOT d.contact AND NOT d.bot)))
+            """.trimIndent()
+            folders.associate { folder ->
+                val flags = listOf(
+                    folder.excludeArchived, folder.excludeMuted, folder.includeChannels, folder.includeGroups,
+                    folder.includeBots, folder.includeContacts, folder.includeNonContacts,
+                )
+                val params = (listOf(folder.id.toString()) + flags.map { it.flag().toString() }).toTypedArray()
+                db.rawQuery(query, params).use { cursor ->
+                    check(cursor.moveToFirst())
+                    folder.id to FolderUnreadBadge(unmuted = cursor.getInt(0), muted = cursor.getInt(1))
+                }
+            }
+        }
+
+    private suspend fun collectFolderReference(
+        client: BridgedMtprotoClient,
+        folders: List<Folder>,
+    ): List<Chat> {
+        val rows = mutableMapOf<PeerId, Chat>()
+        for (scope in listOf(MAIN_FOLDER_WIRE_ID, ARCHIVE_FOLDER_WIRE_ID)) {
+            var offset = DialogOffset(0, 0, 0L)
+            val seen = mutableSetOf(offset)
+            while (true) {
+                val page = checkedFolderReference("dialogs") {
+                    client.loadMoreFolderChatsPage(scope, offset.date, offset.id, offset.peerId)
+                }
+                page.chats.forEach { rows[it.id] = it }
+                if (page.terminal == true) break
+                offset = checkNotNull(page.nextOffset) { "reference traversal stopped before a terminal page" }
+                check(seen.add(offset)) { "reference traversal repeated a cursor" }
+            }
+            Log.i(tag, "HARNESS folder_reference scope=$scope pages=${seen.size} rows=${rows.size}")
+        }
+        val explicit = folders.flatMapTo(mutableSetOf()) { (it.chatIds + it.pinnedChatIds) - it.excludeChatIds.toSet() } - rows.keys
+        for (ids in explicit.chunked(100)) {
+            checkedFolderReference("explicit_peers") { client.getFolderDialogs(ids) }.forEach { rows[it.id] = it }
+            check(rows.keys.containsAll(ids)) { "reference traversal missed explicit peers" }
+        }
+        val defaults = NotifyDefaults(
+            users = checked("users notification defaults", client.getNotifySettings("users")),
+            chats = checked("chats notification defaults", client.getNotifySettings("chats")),
+            broadcasts = checked("broadcast notification defaults", client.getNotifySettings("broadcasts")),
+        )
+        return rows.values.map { it.copy(muted = defaults.mutes(it)) }
+    }
+
+    private suspend fun <T> checkedFolderReference(stage: String, request: suspend () -> Outcome<T>): T {
+        var retries = 0
+        while (true) {
+            when (val result = request()) {
+                is Outcome.Ok -> return result.value
+                is Outcome.Err -> {
+                    val error = result.telegramError
+                    val wait = error.retryAfterSeconds
+                    check(error.kind == TelegramError.Kind.Flood && wait != null && wait in 1..60 && retries < 2) {
+                        "Reference $stage failed, kind=${error.kind}, retry_after_s=$wait"
+                    }
+                    retries++
+                    Log.i(tag, "HARNESS folder_reference_wait stage=$stage seconds=$wait")
+                    delay(wait * 1_000L)
+                }
+            }
+        }
+    }
+
+    private fun <T> checked(step: String, outcome: Outcome<T>): T {
+        assertTrue("$step failed", outcome is Outcome.Ok)
+        return (outcome as Outcome.Ok).value
+    }
 
     private suspend fun measureProfileHit(
         app: MonogramApp,

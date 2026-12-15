@@ -831,8 +831,10 @@ class DialogNavigationTest {
 
     @Test
     fun senderTagsRoundTrip() {
-        val tags = mapOf(PeerId(7) to "admin", PeerId(8) to "role:bot")
+        val tags = mapOf(PeerId(7) to "admin", PeerId(-8) to "role: \"bot\"\npath\\name")
         assertEquals(tags, parseSenderTags(encodeSenderTags(tags)))
+        assertEquals("""{"7":"admin","-8":"role: \"bot\"\npath\\name"}""", encodeSenderTags(tags))
+        assertEquals(mapOf(PeerId(7) to "admin"), parseSenderTags("""{"7":"admin","bad":"ignored","8":9,"9":""}"""))
         assertEquals(emptyMap<PeerId, String>(), parseSenderTags(null))
     }
 
@@ -844,24 +846,31 @@ class DialogNavigationTest {
                     id = 1,
                     title = "General",
                     iconColor = 12,
+                    iconEmojiId = Long.MAX_VALUE,
                     topMessageId = 44,
                     date = 9,
                     unreadCount = 2,
                     unreadMentionsCount = 1,
                     unreadReactionsCount = 3,
+                    readInboxMaxId = 40,
                     pinned = true,
                     lastMessagePreview = "hi \"there\"",
                 ),
-                ForumTopic(id = 3, title = "Dev", closed = true),
+                ForumTopic(id = 3, title = "Dev", closed = true, hidden = true, short = true, deleted = true),
             )
-        val parsed = parseForumTopics(encodeForumTopics(topics))
-        assertEquals(topics.map { it.id }, parsed.map { it.id })
-        assertEquals("General", parsed[0].title)
-        assertEquals(1, parsed[0].unreadMentionsCount)
-        assertEquals(3, parsed[0].unreadReactionsCount)
-        assertEquals(true, parsed[0].pinned)
-        assertEquals("hi \"there\"", parsed[0].lastMessagePreview)
-        assertEquals(true, parsed[1].closed)
+        assertEquals(topics, parseForumTopics(encodeForumTopics(topics)))
+        assertEquals(
+            """[{"id":3,"title":"Dev","iconColor":0,"top":0,"date":0,"unread":0,"mentions":0,"reactions":0,"readInbox":0}]""",
+            encodeForumTopics(listOf(ForumTopic(id = 3, title = "Dev", lastMessagePreview = ""))),
+        )
+    }
+
+    @Test
+    fun forumTopicsReadOlderCacheRowsIndependently() {
+        assertEquals(
+            listOf(ForumTopic(id = 3, title = "", topMessageId = 42, unreadCount = 4)),
+            parseForumTopics("""[null,{"title":"no id"},{"id":"3","title":false,"top":"42","unread":4,"other":123}]"""),
+        )
     }
 
     @Test

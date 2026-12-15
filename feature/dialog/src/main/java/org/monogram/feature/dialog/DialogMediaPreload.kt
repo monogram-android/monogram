@@ -80,18 +80,32 @@ object DialogMediaPreload {
         autoplayVideos: Boolean = true,
         autoplayGifs: Boolean = true,
         scrollDirection: Int = 0,
+        indexById: Map<Int, Int>? = null,
     ): Plan {
         if (messages.isEmpty()) {
             return Plan(IntRange.EMPTY, IntRange.EMPTY, emptyList(), emptyList())
         }
         val viewportIds = visibleIds.ifEmpty { setOf(messages.first().id.id) }
-        val visibleIndices = messages.mapIndexedNotNull { index, message ->
-            index.takeIf { message.id.id in viewportIds }
+        var minVisible = Int.MAX_VALUE
+        var maxVisible = Int.MIN_VALUE
+        if (indexById != null) {
+            for (id in viewportIds) {
+                val index = indexById[id] ?: continue
+                if (index < minVisible) minVisible = index
+                if (index > maxVisible) maxVisible = index
+            }
+        } else {
+            for (index in messages.indices) {
+                if (messages[index].id.id in viewportIds) {
+                    if (index < minVisible) minVisible = index
+                    if (index > maxVisible) maxVisible = index
+                }
+            }
         }
-        if (visibleIndices.isEmpty()) {
+        if (minVisible > maxVisible) {
             return Plan(IntRange.EMPTY, IntRange.EMPTY, emptyList(), emptyList())
         }
-        val visibleRange = visibleIndices.min()..visibleIndices.max()
+        val visibleRange = minVisible..maxVisible
         val boundedRadius = radius.coerceAtLeast(0)
         val ahead = boundedRadius + boundedRadius / 2
         val behind = boundedRadius * 2 - ahead

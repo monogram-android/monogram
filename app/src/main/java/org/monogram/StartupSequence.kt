@@ -5,6 +5,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import org.monogram.core.models.Profile
+import org.monogram.feature.chats.AccountMenuItem
+import org.monogram.network.http.MediaRepository
 
 internal data class StartupSteps(
     val openDatabase: suspend () -> Unit,
@@ -44,7 +47,10 @@ internal suspend fun runFirstPaintStartup(
     }
 }
 
-internal suspend fun startAfterFirstPaint(steps: StartupSteps, background: CoroutineScope) {
+internal suspend fun startAfterFirstPaint(
+    steps: StartupSteps,
+    background: CoroutineScope,
+) {
     background.launch { steps.maintainCache() }
     steps.startPush()
     steps.startAccounts()
@@ -57,15 +63,56 @@ internal suspend fun prepareStartupAccounts(
     activeUserId: Long?,
     onUnavailable: () -> Unit,
     prepare: suspend (AccountRecord) -> Unit,
-): Set<Long> = accounts.mapNotNull { account ->
-    try {
-        prepare(account)
-        account.userId
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (error: Exception) {
-        if (account.userId == activeUserId) throw error
-        onUnavailable()
-        null
+): Set<Long> =
+    accounts
+        .sortedBy { it.userId != activeUserId }
+        .mapNotNull { account ->
+            try {
+                prepare(account)
+                account.userId
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (account.userId == activeUserId) throw error
+                onUnavailable()
+                null
+            }
+        }.toSet()
+
+internal data class AccountMenuMetadata(
+    val authorized: Boolean,
+    val profile: Profile?,
+    val mediaRepository: MediaRepository?,
+)
+
+internal suspend fun buildAccountMenuItems(
+    accounts: List<AccountRecord>,
+    activeUserId: Long?,
+    fallbackTitle: (Long) -> String,
+    onError: () -> Unit,
+    readAccount: suspend (AccountRecord) -> AccountMenuMetadata,
+): List<AccountMenuItem> =
+    accounts.map { account ->
+        try {
+            val info = readAccount(account)
+            val title = info.profile?.title?.takeIf { it.isNotBlank() } ?: fallbackTitle(account.userId)
+            AccountMenuItem(
+                userId = account.userId,
+                title = title,
+                needsSignIn = !info.authorized,
+                active = account.userId == activeUserId,
+                avatarCacheKey = info.profile?.avatarCacheKey,
+                mediaRepository = info.mediaRepository,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            onError()
+            AccountMenuItem(
+                userId = account.userId,
+                title = fallbackTitle(account.userId),
+                active = account.userId == activeUserId,
+                unavailable = true,
+            )
+        }
     }
-}.toSet()

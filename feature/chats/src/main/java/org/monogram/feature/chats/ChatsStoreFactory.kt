@@ -26,35 +26,40 @@ internal class ChatsStoreFactory(
     private val readStateHook: (suspend () -> Unit)? = null,
     private val ioContext: kotlin.coroutines.CoroutineContext = kotlinx.coroutines.Dispatchers.IO,
 ) {
-    fun create(): ChatsStore = object : ChatsStore,
-        Store<ChatsStore.Intent, ChatsStore.State, Nothing> by storeFactory.create(
-            name = "ChatsStore",
-            initialState = warmup?.startupSnapshot()?.let { snapshot ->
-                ChatsStore.State(
-                    chats = sortChats(snapshot.chats),
-                    self = snapshot.self,
-                    fromCache = true,
-                    syncing = true,
-                    hasMore = snapshot.mainCount > snapshot.chats.count { !it.archived && !it.left },
-                )
-            } ?: ChatsStore.State(loading = true),
-            bootstrapper = SimpleBootstrapper(Unit),
-            executorFactory = {
-                ChatsExecutor(
-                    client,
-                    warmup,
-                    sessionStore,
-                    notifications,
-                    refreshMergeHook,
-                    readStateHook,
-                    ioContext,
-                )
-            },
-            reducer = ChatsReducer,
-        ) {}
+    fun create(): ChatsStore =
+        object :
+            ChatsStore,
+            Store<ChatsStore.Intent, ChatsStore.State, Nothing> by storeFactory.create(
+                name = "ChatsStore",
+                initialState =
+                    warmup?.startupSnapshot()?.let { snapshot ->
+                        ChatsStore.State(
+                            chats = sortChats(snapshot.chats),
+                            self = snapshot.self,
+                            fromCache = true,
+                            syncing = true,
+                            hasMore = snapshot.mainCount > snapshot.chats.count { !it.archived && !it.left },
+                        )
+                    } ?: ChatsStore.State(loading = true),
+                bootstrapper = SimpleBootstrapper(Unit),
+                executorFactory = {
+                    ChatsExecutor(
+                        client,
+                        warmup,
+                        sessionStore,
+                        notifications,
+                        refreshMergeHook,
+                        readStateHook,
+                        ioContext,
+                    )
+                },
+                reducer = ChatsReducer,
+            ) {}
 }
 
 internal sealed interface Msg {
+    data class FolderBadgeCatalog(val rows: List<Chat>, val complete: Boolean?) : Msg
+
     data class ConnectionStatusChanged(
         val value: ConnectionStatus,
     ) : Msg
@@ -88,6 +93,7 @@ internal sealed interface Msg {
 
     data class HasMore(
         val value: Boolean,
+        val cachedBadgeRows: List<Chat>,
     ) : Msg
 
     data class FolderActivated(

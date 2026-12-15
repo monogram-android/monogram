@@ -6,6 +6,7 @@ import org.monogram.core.models.Chat
 data class DialogPage(
     val chats: List<Chat>,
     val nextOffset: DialogOffset?,
+    val terminal: Boolean? = null,
 )
 
 data class DialogOffset(

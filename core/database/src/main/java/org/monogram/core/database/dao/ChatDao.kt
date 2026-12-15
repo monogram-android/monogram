@@ -28,6 +28,9 @@ interface ChatDao {
     )
     fun observeReadStates(): Flow<List<ChatReadState>>
 
+    @Query("SELECT id, readInboxMaxId, unreadCount, unreadMentionsCount, unreadReactionsCount FROM chats WHERE id IN (:ids)")
+    fun observeReadStates(ids: List<Long>): Flow<List<ChatReadState>>
+
     @Query(
         "UPDATE chats SET readInboxMaxId = :maxId, unreadCount = :unread WHERE id = :chatId AND readInboxMaxId <= :maxId AND (readInboxMaxId != :maxId OR unreadCount != :unread)",
     )
@@ -67,6 +70,9 @@ interface ChatDao {
 
     @Query("SELECT * FROM chats ORDER BY pinned DESC, pinnedOrder ASC, lastMessageDate DESC, id DESC")
     suspend fun observeAll(): List<ChatEntity>
+
+    @Query("SELECT * FROM chats ORDER BY pinned DESC, pinnedOrder ASC, lastMessageDate DESC, id DESC")
+    fun observeCatalog(): Flow<List<ChatEntity>>
 
     @Query(
         """

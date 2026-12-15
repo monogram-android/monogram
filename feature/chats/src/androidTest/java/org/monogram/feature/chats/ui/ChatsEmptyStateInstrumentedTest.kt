@@ -1,5 +1,6 @@
 package org.monogram.feature.chats.ui
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
@@ -10,24 +11,25 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
-import android.graphics.Bitmap
-import java.io.File
 import org.junit.Rule
 import org.junit.Test
 import org.monogram.core.ui.components.FolderChipItem
 import org.monogram.core.ui.components.FolderChipRow
 import org.monogram.core.ui.components.FolderChips
+import org.monogram.feature.chats.R
+import java.io.File
 
 class ChatsEmptyStateInstrumentedTest {
     @get:Rule
     val rule = createComposeRule()
 
-    private val chips = FolderChips(
-        listOf(
-            FolderChipItem(id = null, label = "All chats", isAll = true),
-            FolderChipItem(id = 7, label = "Unread", isUnreadFilter = true),
-        ),
-    )
+    private val chips =
+        FolderChips(
+            listOf(
+                FolderChipItem(id = null, label = "All chats", isAll = true),
+                FolderChipItem(id = 7, label = "Unread", isUnreadFilter = true),
+            ),
+        )
 
     @Test
     fun chipsStayReachableWhileTheFolderIsEmpty() {
@@ -65,10 +67,11 @@ class ChatsEmptyStateInstrumentedTest {
     private fun capture(name: String) {
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         val bitmap = automation.takeScreenshot()
-        val directory = File(
-            InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null),
-            "chats-qa",
-        ).apply { mkdirs() }
+        val directory =
+            File(
+                InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null),
+                "chats-qa",
+            ).apply { mkdirs() }
         val file = File(directory, "$name.png")
         file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         bitmap.recycle()
@@ -108,8 +111,8 @@ class ChatsEmptyStateInstrumentedTest {
                 )
             }
         }
-        rule.onNodeWithText("No archived chats").assertIsDisplayed()
-        rule.onNodeWithText("Chats you archive disappear from the main list and live here.")
-            .assertIsDisplayed()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        rule.onNodeWithText(context.getString(R.string.chats_archive_empty)).assertIsDisplayed()
+        rule.onNodeWithText(context.getString(R.string.chats_archive_empty_body)).assertIsDisplayed()
     }
 }

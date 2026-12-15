@@ -6,6 +6,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.monogram.core.common.Outcome
+import org.monogram.core.common.PerfLog
 import org.monogram.core.common.push.IncomingPush
 import org.monogram.core.common.push.normalizeDecrypted
 import org.monogram.core.common.push.normalizeIncomingBody
@@ -95,6 +96,7 @@ class AccountPushRouter {
                     is IncomingPush.Present -> {
                         val payload = parsePushPayload(plain.json)
                         if (payload.userId == userId) {
+                            PerfLog.event("push:route", "result=matched")
                             awaitCoordinator(coordinator, plain.json)
                             return
                         }
@@ -111,13 +113,14 @@ class AccountPushRouter {
                 is Outcome.Err -> Unit
             }
         }
+        PerfLog.event("push:route", "result=unmatched")
     }
 
     private suspend fun routePlain(json: String) {
-        val userId = parsePushPayload(json).userId ?: return
-        coordinators[userId]?.let { coordinator ->
-            awaitCoordinator(coordinator, json)
-        }
+        val userId = parsePushPayload(json).userId
+        val coordinator = userId?.let { coordinators[it] }
+        PerfLog.event("push:route", "result=${if (coordinator == null) "unmatched" else "matched"}")
+        if (coordinator != null) awaitCoordinator(coordinator, json)
     }
 
     private suspend fun awaitCoordinator(coordinator: AccountPushHandler, json: String) =

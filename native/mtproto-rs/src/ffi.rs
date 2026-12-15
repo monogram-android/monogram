@@ -177,10 +177,12 @@ pub fn set_dispatch_class(class: i32) {
     proto_runtime::scheduler::set_current_class(class);
 }
 
-/// "Faster downloads" setting: media lanes (1..=8) and parts in flight (1..=16).
+/// Media lanes and in-flight download parts, each clamped to 1..=8.
 #[uniffi::export]
 pub fn set_download_concurrency(lanes: i32, parts: i32) {
-    proto_runtime::scheduler::set_active_media_lanes(lanes.max(1) as usize);
+    let lanes = lanes.max(1) as usize;
+    proto_runtime::scheduler::set_active_media_lanes(lanes);
+    mono_proto_client::registry::visit_policies(|policy| policy.follow_media_lanes(lanes));
     mono_proto_client::lanes::set_pipeline_parts(parts.max(1) as usize);
 }
 
@@ -456,6 +458,14 @@ pub fn get_folders(handle: u64) -> Result<Vec<FolderDto>, MtprotoError> {
 }
 
 #[uniffi::export]
+pub fn get_folder_dialogs(handle: u64, ids: Vec<i64>) -> Result<Vec<ChatDto>, MtprotoError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    mono_proto_client::dispatch::get_folder_dialogs(handle, &ids)
+}
+
+#[uniffi::export]
 pub fn update_folder(handle: u64, folder: FolderDto) -> Result<(), MtprotoError> {
     mono_proto_client::dispatch::update_folder(handle, folder)
 }
@@ -493,19 +503,15 @@ pub fn get_history_page(
     offset_date: i32,
     add_offset: i32,
 ) -> Result<crate::HistoryPageDto, MtprotoError> {
-    let page = mono_proto_client::dispatch::get_history_page(
+    mono_proto_client::dispatch::get_history_page(
         handle,
         chat_id,
         limit,
         offset_id,
         offset_date,
         add_offset,
-    )?;
-    Ok(crate::HistoryPageDto {
-        messages: page.messages,
-        raw_count: page.raw_count as u64,
-        next_offset_id: page.next_offset_id,
-    })
+    )
+    .map(Into::into)
 }
 
 #[uniffi::export]
@@ -518,6 +524,29 @@ pub fn get_replies(
     add_offset: i32,
 ) -> Result<Vec<MessageDto>, MtprotoError> {
     mono_proto_client::dispatch::get_replies(handle, chat_id, msg_id, limit, offset_id, add_offset)
+}
+
+#[uniffi::export]
+pub fn get_newer_history_page(
+    handle: u64,
+    chat_id: i64,
+    limit: i32,
+    offset_id: i32,
+) -> Result<crate::HistoryPageDto, MtprotoError> {
+    mono_proto_client::dispatch::get_newer_history_page(handle, chat_id, limit, offset_id)
+        .map(Into::into)
+}
+
+#[uniffi::export]
+pub fn get_newer_replies_page(
+    handle: u64,
+    chat_id: i64,
+    msg_id: i32,
+    limit: i32,
+    offset_id: i32,
+) -> Result<crate::HistoryPageDto, MtprotoError> {
+    mono_proto_client::dispatch::get_newer_replies_page(handle, chat_id, msg_id, limit, offset_id)
+        .map(Into::into)
 }
 
 #[uniffi::export]
@@ -1281,8 +1310,23 @@ pub fn start_updates(handle: u64) -> Result<(), MtprotoError> {
 }
 
 #[uniffi::export]
+pub fn suspend_settled_background_updates(handle: u64) -> Option<u64> {
+    mono_proto_client::updates::suspend_settled_background_updates(handle)
+}
+
+#[uniffi::export]
+pub fn request_background_update_difference(handle: u64) -> bool {
+    mono_proto_client::updates::request_background_update_difference(handle)
+}
+
+#[uniffi::export]
 pub fn clear_active_dialog(handle: u64) -> Result<(), MtprotoError> {
     mono_proto_client::updates::clear_active_dialog(handle)
+}
+
+#[uniffi::export]
+pub fn set_visible_update_dialog(handle: u64, peer: Option<i64>) {
+    mono_proto_client::updates::set_visible_update_dialog(handle, peer);
 }
 
 #[uniffi::export]

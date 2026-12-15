@@ -20,8 +20,9 @@ class NotificationLocalStore(
     migrateLegacy: Boolean = false,
 ) {
     private val applicationContext = context.applicationContext
+    private val preferenceName = accountUserId?.let { "${PREFS}_$it" } ?: PREFS
     private val prefs: SharedPreferences = applicationContext.getSharedPreferences(
-        accountUserId?.let { "${PREFS}_$it" } ?: PREFS,
+        preferenceName,
         Context.MODE_PRIVATE,
     ).also { scoped ->
         if (accountUserId != null && migrateLegacy && scoped.all.isEmpty()) {
@@ -155,8 +156,22 @@ class NotificationLocalStore(
     fun notificationLedger(chatId: Long): NotificationLedger =
         NotificationLedger.decode(prefs.getString("notification_ledger_$chatId", null))
 
+    fun notificationLedgerNeedsRetry(chatId: Long): Boolean =
+        synchronized(failedLedgerWrites) { (preferenceName to chatId) in failedLedgerWrites }
+
     fun saveNotificationLedger(chatId: Long, ledger: NotificationLedger) {
-        if (!prefs.edit().putString("notification_ledger_$chatId", ledger.encode()).commit()) {
+        val started = org.monogram.core.common.PerfLog.nowMs()
+        val committed = prefs.edit().putString("notification_ledger_$chatId", ledger.encode()).commit()
+        org.monogram.core.common.PerfLog.mark(
+            "notification:ledger_commit",
+            org.monogram.core.common.PerfLog.nowMs() - started,
+            "success=$committed",
+        )
+        synchronized(failedLedgerWrites) {
+            if (committed) failedLedgerWrites.remove(preferenceName to chatId)
+            else failedLedgerWrites.add(preferenceName to chatId)
+        }
+        if (!committed) {
             org.monogram.core.common.AppLog.warn(
                 "notify", "notification identity persistence failed"
             )
@@ -172,6 +187,7 @@ class NotificationLocalStore(
         prefs.edit {
             prefs.all.keys.filter { it.startsWith("notification_ledger_") }.forEach(this::remove)
         }
+        synchronized(failedLedgerWrites) { failedLedgerWrites.removeAll { it.first == preferenceName } }
     }
 
     fun categoryVibrate(kind: String): Boolean = prefs.getBoolean("${kind}_vibrate", true)
@@ -430,6 +446,7 @@ class NotificationLocalStore(
     }
 
     companion object {
+        private val failedLedgerWrites = mutableSetOf<Pair<String, Long>>()
         fun clearAccount(context: Context, accountUserId: Long) {
             check(
                 context.applicationContext.getSharedPreferences(

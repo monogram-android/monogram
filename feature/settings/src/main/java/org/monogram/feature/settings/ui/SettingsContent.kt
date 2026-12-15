@@ -191,7 +191,7 @@ fun SettingsContent(
     }
     val avatarFile = rememberEnsuredFile(
         generation = cacheGeneration,
-        identity = profile?.id?.value to profile?.avatarCacheKey,
+        identity = Triple(component.mediaRepository, profile?.id?.value, profile?.avatarCacheKey),
         resolve = {
             profile?.avatarCacheKey?.let { component.mediaRepository?.cachedFile(it) }
         },

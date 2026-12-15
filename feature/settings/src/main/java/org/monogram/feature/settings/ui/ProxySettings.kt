@@ -16,9 +16,11 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import org.monogram.core.common.Outcome
 import org.monogram.feature.settings.ProxyCheckQueue
 import org.monogram.feature.settings.ProxySettingsStore
@@ -44,7 +46,10 @@ private class ProxyRefs(
     var report: (String) -> Unit = {}
 }
 
-private data class ProxyConnect(val error: String?, val latencyMs: Long?)
+private data class ProxyConnect(
+    val error: String?,
+    val latencyMs: Long?,
+)
 
 @Composable
 internal fun ProxySettings(
@@ -79,13 +84,14 @@ fun ProxySettingsContent(
         statusError = true
     }
     val pingSlots = remember { Semaphore(3) }
-    val queue = remember(refs, scope) {
-        ProxyCheckQueue(
-            scope = scope,
-            check = { null },
-            restore = { restoreDesired(refs) },
-        )
-    }
+    val queue =
+        remember(refs, scope) {
+            ProxyCheckQueue(
+                scope = scope,
+                check = { null },
+                restore = { restoreDesired(refs) },
+            )
+        }
     val probes by queue.checking.collectAsStateWithLifecycle()
 
     fun sync() {
@@ -93,16 +99,20 @@ fun ProxySettingsContent(
         activeKey = refs.activeKey
     }
 
-    fun enqueue(profile: ProxyScreenState, onLatency: ((Long?) -> Unit)? = null): Boolean {
+    fun enqueue(
+        profile: ProxyScreenState,
+        onLatency: ((Long?) -> Unit)? = null,
+    ): Boolean {
         val key = profile.profileKey()
         if (key in busy) return false
         busy = busy + key
         scope.launch {
-            val latency = try {
-                pingSlots.withPermit { probeProxy(refs.session, profile) }
-            } finally {
-                busy = busy - key
-            }
+            val latency =
+                try {
+                    pingSlots.withPermit { probeProxy(refs.session, profile) }
+                } finally {
+                    busy = busy - key
+                }
             recordPing(refs, key, latency)
             sync()
             onLatency?.invoke(latency)
@@ -113,9 +123,10 @@ fun ProxySettingsContent(
     LaunchedEffect(refs) {
         val snapshot = ProxySettingsStore.loadSnapshot(refs.context)
         refs.profiles = snapshot.profiles.map(::stateFromStored)
-        refs.activeKey = snapshot.activeProfileKey?.takeIf { key ->
-            refs.profiles.any { it.profileKey() == key }
-        }
+        refs.activeKey =
+            snapshot.activeProfileKey?.takeIf { key ->
+                refs.profiles.any { it.profileKey() == key }
+            }
         refs.desired = refs.profiles.firstOrNull { it.profileKey() == refs.activeKey }
         refs.connectedKey = refs.activeKey ?: DIRECT
         sync()
@@ -143,13 +154,14 @@ fun ProxySettingsContent(
             busy = busy + key
             sessionJobs += 1
             scope.launch {
-                val result = try {
-                    queue.exclusive { activate(refs, profile) }
-                } finally {
-                    busy = busy - key
-                    sessionJobs -= 1
-                    sync()
-                }
+                val result =
+                    try {
+                        queue.exclusive { activate(refs, profile) }
+                    } finally {
+                        busy = busy - key
+                        sessionJobs -= 1
+                        sync()
+                    }
                 if (result.error == null) {
                     status = null
                     statusError = false
@@ -164,26 +176,27 @@ fun ProxySettingsContent(
         onDisable = {
             sessionJobs += 1
             scope.launch {
-                val error = try {
-                    queue.exclusive {
-                        val previousDesired = refs.desired
-                        val previousKey = refs.activeKey
-                        refs.desired = null
-                        refs.activeKey = null
-                        refs.connectedKey = null
-                        val failure = restoreDesired(refs, reportFailure = false)
-                        if (failure != null) {
-                            refs.desired = previousDesired
-                            refs.activeKey = previousKey
-                        } else {
-                            persist(refs)
+                val error =
+                    try {
+                        queue.exclusive {
+                            val previousDesired = refs.desired
+                            val previousKey = refs.activeKey
+                            refs.desired = null
+                            refs.activeKey = null
+                            refs.connectedKey = null
+                            val failure = restoreDesired(refs, reportFailure = false)
+                            if (failure != null) {
+                                refs.desired = previousDesired
+                                refs.activeKey = previousKey
+                            } else {
+                                persist(refs)
+                            }
+                            failure
                         }
-                        failure
+                    } finally {
+                        sessionJobs -= 1
+                        sync()
                     }
-                } finally {
-                    sessionJobs -= 1
-                    sync()
-                }
                 if (error == null) {
                     status = null
                     statusError = false
@@ -207,13 +220,14 @@ fun ProxySettingsContent(
             busy = busy + busyKey
             sessionJobs += 1
             scope.launch {
-                val result = try {
-                    queue.exclusive { saveProfile(refs, draft, originalKey) }
-                } finally {
-                    busy = busy - busyKey
-                    sessionJobs -= 1
-                    sync()
-                }
+                val result =
+                    try {
+                        queue.exclusive { saveProfile(refs, draft, originalKey) }
+                    } finally {
+                        busy = busy - busyKey
+                        sessionJobs -= 1
+                        sync()
+                    }
                 if (result.error == null) {
                     status = null
                     statusError = false
@@ -248,22 +262,26 @@ fun ProxySettingsContent(
             }
         },
         onPasteAdd = paste@{
-            val text = runCatching {
-                clipboard.getClipEntry()?.clipData
-                    ?.takeIf { it.itemCount > 0 }
-                    ?.getItemAt(0)
-                    ?.text
-                    ?.toString()
-            }.getOrNull().orEmpty()
+            val text =
+                runCatching {
+                    clipboard
+                        .getClipEntry()
+                        ?.clipData
+                        ?.takeIf { it.itemCount > 0 }
+                        ?.getItemAt(0)
+                        ?.text
+                        ?.toString()
+                }.getOrNull().orEmpty()
             val drafts = proxyLinksFromClipboard(text).map { stateFromConfig(it) }
             if (drafts.isEmpty()) {
                 status = clipboardInvalid
                 statusError = true
                 return@paste
             }
-            val fresh = drafts.filter { draft ->
-                refs.profiles.none { it.profileKey() == draft.profileKey() }
-            }
+            val fresh =
+                drafts.filter { draft ->
+                    refs.profiles.none { it.profileKey() == draft.profileKey() }
+                }
             if (fresh.isEmpty()) return@paste
             storeAdded(refs, fresh)
             sync()
@@ -271,10 +289,13 @@ fun ProxySettingsContent(
             statusError = false
             fresh.forEach { enqueue(it) }
         },
-        )
+    )
 }
 
-private suspend fun activate(refs: ProxyRefs, profile: ProxyScreenState): ProxyConnect {
+private suspend fun activate(
+    refs: ProxyRefs,
+    profile: ProxyScreenState,
+): ProxyConnect {
     val key = profile.profileKey()
     var committed = false
     try {
@@ -287,9 +308,10 @@ private suspend fun activate(refs: ProxyRefs, profile: ProxyScreenState): ProxyC
             persist(refs)
             committed = true
         } else {
-            refs.profiles = refs.profiles.map {
-                if (it.profileKey() == key) it.withPing(null, System.currentTimeMillis()) else it
-            }
+            refs.profiles =
+                refs.profiles.map {
+                    if (it.profileKey() == key) it.withPing(null, System.currentTimeMillis()) else it
+                }
             persist(refs)
         }
         return connected
@@ -301,7 +323,10 @@ private suspend fun activate(refs: ProxyRefs, profile: ProxyScreenState): ProxyC
     }
 }
 
-private fun storeAdded(refs: ProxyRefs, drafts: List<ProxyScreenState>) {
+private fun storeAdded(
+    refs: ProxyRefs,
+    drafts: List<ProxyScreenState>,
+) {
     val keys = drafts.map { it.profileKey() }.toSet()
     refs.profiles = refs.profiles.filterNot { it.profileKey() in keys } + drafts
     persist(refs)
@@ -336,40 +361,49 @@ private suspend fun saveProfile(
     }
 }
 
-private suspend fun probeProxy(session: ProxySession, profile: ProxyScreenState): Long? =
+private suspend fun probeProxy(
+    session: ProxySession,
+    profile: ProxyScreenState,
+): Long? =
     when (val result = session.pingProxy(profile.toProxyConfig())) {
         is Outcome.Ok -> result.value
         is Outcome.Err -> null
     }
 
-private suspend fun connectProfile(session: ProxySession, state: ProxyScreenState): ProxyConnect {
+private suspend fun connectProfile(
+    session: ProxySession,
+    state: ProxyScreenState,
+): ProxyConnect {
     val started = SystemClock.elapsedRealtime()
-    when (val mode = session.setTransportMode(state.transportMode)) {
-        is Outcome.Err -> return ProxyConnect(mode.message, null)
-        is Outcome.Ok -> Unit
-    }
-    when (val configured = session.configureProxy(state.toProxyConfig())) {
-        is Outcome.Err -> return ProxyConnect(configured.message, null)
-        is Outcome.Ok -> Unit
-    }
+    val configurationError =
+        withContext(Dispatchers.IO) {
+            val mode = session.setTransportMode(state.transportMode)
+            if (mode is Outcome.Err) return@withContext mode.message
+            (session.configureProxy(state.toProxyConfig()) as? Outcome.Err)?.message
+        }
+    if (configurationError != null) return ProxyConnect(configurationError, null)
     return when (val connected = session.testProxyConnection()) {
         is Outcome.Ok -> ProxyConnect(null, (SystemClock.elapsedRealtime() - started).coerceAtLeast(0))
         is Outcome.Err -> ProxyConnect(connected.message, null)
     }
 }
 
-private suspend fun restoreDesired(refs: ProxyRefs, reportFailure: Boolean = true): String? {
+private suspend fun restoreDesired(
+    refs: ProxyRefs,
+    reportFailure: Boolean = true,
+): String? {
     val desired = refs.desired
     val wanted = desired?.profileKey()
     if (wanted != null && wanted == refs.connectedKey) return null
     if (desired == null) {
         if (refs.connectedKey == DIRECT) return null
-        return when (val cleared = refs.session.clearProxy()) {
+        return when (val cleared = withContext(Dispatchers.IO) { refs.session.clearProxy() }) {
             is Outcome.Err -> {
                 refs.connectedKey = null
                 if (reportFailure) refs.report(cleared.message)
                 cleared.message
             }
+
             is Outcome.Ok -> {
                 refs.connectedKey = DIRECT
                 null
@@ -387,7 +421,11 @@ private suspend fun restoreDesired(refs: ProxyRefs, reportFailure: Boolean = tru
     }
 }
 
-private fun recordPing(refs: ProxyRefs, key: String, latency: Long?) {
+private fun recordPing(
+    refs: ProxyRefs,
+    key: String,
+    latency: Long?,
+) {
     val current = refs.profiles.firstOrNull { it.profileKey() == key } ?: return
     val updated = current.withPing(latency, System.currentTimeMillis())
     refs.profiles = refs.profiles.map { if (it.profileKey() == key) updated else it }
@@ -403,17 +441,18 @@ private fun persist(refs: ProxyRefs) {
     )
 }
 
-private fun stateFromConfig(config: ProxyConfig) = stateFromStored(
-    StoredProxy(
-        kind = config.type.name,
-        host = config.host,
-        port = config.port,
-        username = config.username,
-        password = config.password,
-        secret = config.secret,
-        transportMode = MtprotoTransportMode.PADDED_INTERMEDIATE.name.lowercase(),
-    ),
-)
+private fun stateFromConfig(config: ProxyConfig) =
+    stateFromStored(
+        StoredProxy(
+            kind = config.type.name,
+            host = config.host,
+            port = config.port,
+            username = config.username,
+            password = config.password,
+            secret = config.secret,
+            transportMode = MtprotoTransportMode.PADDED_INTERMEDIATE.name.lowercase(),
+        ),
+    )
 
 internal fun proxyLinkFromClipboard(text: String): ProxyConfig? {
     val trimmed = text.trim()

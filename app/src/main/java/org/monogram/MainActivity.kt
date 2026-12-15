@@ -77,32 +77,35 @@ open class MainActivity : ComponentActivity() {
     }
 
     /** Only this activity owns the PiP window; the media viewer stays in its dialog. */
-    private val pictureInPicture = object : PictureInPictureController {
-        override val supported: Boolean
-            get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && packageManager.hasSystemFeature(
-                PackageManager.FEATURE_PICTURE_IN_PICTURE,
-            )
+    private val pictureInPicture =
+        object : PictureInPictureController {
+            override val supported: Boolean
+                get() =
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        packageManager.hasSystemFeature(
+                            PackageManager.FEATURE_PICTURE_IN_PICTURE,
+                        )
 
-        override fun enter() {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-            if (!supported) return
-            val params = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()
-            runCatching { enterPictureInPictureMode(params) }
-        }
+            override fun enter() {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+                if (!supported) return
+                val params = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()
+                runCatching { enterPictureInPictureMode(params) }
+            }
 
-        override fun updateActions(
-            playing: Boolean,
-            canSkipNext: Boolean,
-        ) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-            if (!supported) return
-            runCatching {
-                setPictureInPictureParams(
-                    PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build(),
-                )
+            override fun updateActions(
+                playing: Boolean,
+                canSkipNext: Boolean,
+            ) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+                if (!supported) return
+                runCatching {
+                    setPictureInPictureParams(
+                        PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build(),
+                    )
+                }
             }
         }
-    }
 
     override fun onPictureInPictureModeChanged(
         isInPictureInPictureMode: Boolean,
@@ -123,17 +126,19 @@ open class MainActivity : ComponentActivity() {
         val splashScreen = installSplashScreen()
         splashScreen.setKeepOnScreenCondition { !startupReady.isCompleted }
         super.onCreate(savedInstanceState)
-        pendingIncomingShare = IncomingShare.fromBundle(
-            savedInstanceState?.getBundle(STATE_INCOMING_SHARE),
-        )
+        pendingIncomingShare =
+            IncomingShare.fromBundle(
+                savedInstanceState?.getBundle(STATE_INCOMING_SHARE),
+            )
         shareIntentHandled = savedInstanceState?.getBoolean(STATE_SHARE_INTENT_HANDLED) == true
         notificationIntentHandled =
             savedInstanceState?.getBoolean(STATE_NOTIFICATION_INTENT_HANDLED) == true
         linkIntentHandled = savedInstanceState?.getBoolean(STATE_LINK_INTENT_HANDLED) == true
         accountSwitchUserId = savedInstanceState?.getLong(STATE_SWITCH_USER_ID)?.takeIf { it != 0L }
-        accountSwitchDestination = accountSwitchDestinationFromKey(
-            savedInstanceState?.getString(STATE_SWITCH_DESTINATION),
-        )
+        accountSwitchDestination =
+            accountSwitchDestinationFromKey(
+                savedInstanceState?.getString(STATE_SWITCH_DESTINATION),
+            )
         val crashLog = AppLog.readCrashLog()
         if (crashLog != null) {
             AppLog.clearCrashLog()
@@ -143,14 +148,16 @@ open class MainActivity : ComponentActivity() {
         }
         if (this !is BubbleActivity) {
             enableEdgeToEdge(
-                statusBarStyle = SystemBarStyle.auto(
-                    lightScrim = AndroidColor.TRANSPARENT,
-                    darkScrim = AndroidColor.TRANSPARENT,
-                ),
-                navigationBarStyle = SystemBarStyle.auto(
-                    lightScrim = AndroidColor.TRANSPARENT,
-                    darkScrim = AndroidColor.TRANSPARENT,
-                ),
+                statusBarStyle =
+                    SystemBarStyle.auto(
+                        lightScrim = AndroidColor.TRANSPARENT,
+                        darkScrim = AndroidColor.TRANSPARENT,
+                    ),
+                navigationBarStyle =
+                    SystemBarStyle.auto(
+                        lightScrim = AndroidColor.TRANSPARENT,
+                        darkScrim = AndroidColor.TRANSPARENT,
+                    ),
             )
         }
         val app = application as MonogramApp
@@ -163,11 +170,14 @@ open class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             app.awaitReady()
             if (!notificationIntentHandled && isNotificationIntent(intent.action)) {
-                when (val route = notificationAccountRoute(
-                    intent.getLongExtra(NotificationPresenter.EXTRA_ACCOUNT_USER_ID, 0L),
-                    app.accountRegistry.activeUserId,
-                    app.accountRegistry.all(),
-                )) {
+                when (
+                    val route =
+                        notificationAccountRoute(
+                            intent.getLongExtra(NotificationPresenter.EXTRA_ACCOUNT_USER_ID, 0L),
+                            app.accountRegistry.activeUserId,
+                            app.accountRegistry.all(),
+                        )
+                ) {
                     NotificationAccountRoute.Reject -> {
                         finish()
                         return@launch
@@ -182,95 +192,93 @@ open class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            val loadedAccountMenuItems = app.accountMenuItems().associateBy { it.userId }
             val bindings = app.rootAccountBindings()
-            val accountMenuItems = bindings.accountUserIds.map { id ->
-                loadedAccountMenuItems[id]?.copy(active = id == bindings.account?.userId)
-                    ?: org.monogram.feature.chats.AccountMenuItem(
-                        userId = id,
-                        title = getString(
-                            org.monogram.feature.chats.R.string.chats_account_fallback,
-                            id,
-                        ),
-                        active = id == bindings.account?.userId,
-                        unavailable = true,
+
+            fun boundAccountId(): Long? =
+                bindings.account?.userId
+                    ?: app.accountRegistry.activeUserId?.takeIf { app.client === bindings.client }
+
+            val startOnHome =
+                withContext(Dispatchers.IO) {
+                    resolveStartOnHome(
+                        sessionAuthorized = { bindings.sessionStore.isAuthorized() },
+                        locallyAuthorized = { bindings.client.isLocallyAuthorized() },
+                        explicitlySignedOut = {
+                            bindings.sessionStore.readMeta(SessionMetadataStore.KEY_AUTHORIZED) == "0"
+                        },
                     )
-            }
-
-            fun boundAccountId(): Long? = bindings.account?.userId
-                ?: app.accountRegistry.activeUserId?.takeIf { app.client === bindings.client }
-
-            val startOnHome = withContext(Dispatchers.IO) {
-                resolveStartOnHome(
-                    sessionAuthorized = { bindings.sessionStore.isAuthorized() },
-                    locallyAuthorized = { bindings.client.isLocallyAuthorized() },
-                    explicitlySignedOut = {
-                        bindings.sessionStore.readMeta(SessionMetadataStore.KEY_AUTHORIZED) == "0"
+                }
+            root =
+                RootComponent(
+                    componentContext = componentContext,
+                    storeFactory = DefaultStoreFactory(),
+                    client = bindings.client,
+                    warmup = bindings.warmup,
+                    sessionStore = bindings.sessionStore,
+                    mediaRepository = bindings.mediaRepository,
+                    startOnHome = startOnHome,
+                    accountSwitchDestination =
+                        accountSwitchDestination.takeIf {
+                            accountSwitchUserId == bindings.account?.userId
+                        },
+                    pushRegistration = bindings.push,
+                    notificationLocal = bindings.notifications,
+                    onIncomingShareConsumed = { pendingIncomingShare = null },
+                    appUpdate = app.appUpdate,
+                    bubbleChatId =
+                        if (this@MainActivity is BubbleActivity) {
+                            intent.getLongExtra(NotificationPresenter.EXTRA_CHAT_ID, 0L).takeIf { it != 0L }
+                        } else {
+                            null
+                        },
+                    liveLocations = bindings.liveLocations,
+                    onRootBack = { finish() },
+                    onAccountWorkStop = {
+                        boundAccountId()?.let { app.stopAccountWork(it) }
                     },
-                )
-            }
-            root = RootComponent(
-                componentContext = componentContext,
-                storeFactory = DefaultStoreFactory(),
-                client = bindings.client,
-                warmup = bindings.warmup,
-                sessionStore = bindings.sessionStore,
-                mediaRepository = bindings.mediaRepository,
-                startOnHome = startOnHome,
-                accountSwitchDestination = accountSwitchDestination.takeIf {
-                    accountSwitchUserId == bindings.account?.userId
-                },
-                pushRegistration = bindings.push,
-                notificationLocal = bindings.notifications,
-                onIncomingShareConsumed = { pendingIncomingShare = null },
-                appUpdate = app.appUpdate,
-                bubbleChatId = if (this@MainActivity is BubbleActivity) {
-                    intent.getLongExtra(NotificationPresenter.EXTRA_CHAT_ID, 0L).takeIf { it != 0L }
-                } else {
-                    null
-                },
-                liveLocations = bindings.liveLocations,
-                onRootBack = { finish() },
-                onAccountWorkStop = {
-                    boundAccountId()?.let { app.stopAccountWork(it) }
-                },
-                onAccountWorkResume = {
-                    if (app.client === bindings.client) app.resumeActiveAccountWork()
-                },
-                onAccountAuthorized = app::adoptAuthorizedAccount,
-                onBeginAddAccount = app::beginAdditionalAuthorization,
-                onAdditionalAccountAuthorized = { session, pending ->
-                    app.adoptAdditionalAuthorized(session, pending)
-                    recreate()
-                },
-                onAccountLoggedOut = {
-                    val userId = boundAccountId()
-                    if (userId != null) app.stopAccountWork(userId)
-                    if (userId != null && app.accountRegistry.all().size > 1) {
+                    onAccountWorkResume = {
+                        if (app.client === bindings.client) app.resumeActiveAccountWork()
+                    },
+                    onAccountAuthorized = app::adoptAuthorizedAccount,
+                    onBeginAddAccount = app::beginAdditionalAuthorization,
+                    onAdditionalAccountAuthorized = { session, pending ->
+                        app.adoptAdditionalAuthorized(session, pending)
+                        recreate()
+                    },
+                    onAccountLoggedOut = {
+                        val userId = boundAccountId()
+                        if (userId != null) app.stopAccountWork(userId)
+                        if (userId != null && app.accountRegistry.all().size > 1) {
+                            app.removeAccount(userId)
+                            recreate()
+                        }
+                    },
+                    accountUserIds = bindings.accountUserIds,
+                    loadAccountMenuItems = {
+                        val started = PerfLog.nowMs()
+                        val items = withContext(Dispatchers.IO) { app.accountMenuItems() }
+                        PerfLog.mark(
+                            "startup:accountMenuItems",
+                            PerfLog.nowMs() - started,
+                            "accounts=${items.size}",
+                        )
+                        items
+                    },
+                    loadAccountDetails = app::loadSettingsAccountDetails,
+                    activeAccountUserId = bindings.account?.userId,
+                    activeAccountDcId = bindings.account?.dcId,
+                    onSwitchAccount = { userId ->
+                        val destination = root.accountSwitchDestination()
+                        app.switchAccount(userId)
+                        accountSwitchUserId = userId
+                        accountSwitchDestination = destination
+                        recreate()
+                    },
+                    onRemoveAccount = { userId ->
                         app.removeAccount(userId)
                         recreate()
-                    }
-                },
-                accountUserIds = bindings.accountUserIds,
-                accountMenuItems = accountMenuItems,
-                loadAccountMenuItems = app::accountMenuItems,
-                loadAccountDetails = app::loadSettingsAccountDetails,
-                accountNeedsSignInIds = accountMenuItems.filter { it.needsSignIn }
-                    .mapTo(mutableSetOf()) { it.userId },
-                activeAccountUserId = bindings.account?.userId,
-                activeAccountDcId = bindings.account?.dcId,
-                onSwitchAccount = { userId ->
-                    val destination = root.accountSwitchDestination()
-                    app.switchAccount(userId)
-                    accountSwitchUserId = userId
-                    accountSwitchDestination = destination
-                    recreate()
-                },
-                onRemoveAccount = { userId ->
-                    app.removeAccount(userId)
-                    recreate()
-                },
-            )
+                    },
+                )
             accountSwitchUserId = null
             accountSwitchDestination = null
             if (pendingIncomingShare != null) {
@@ -289,11 +297,12 @@ open class MainActivity : ComponentActivity() {
                 ImageCache.AccountScope(imageCacheRoot) {
                     val appearance by AppearanceSettings.state.collectAsState()
                     val systemDark = isSystemInDarkTheme()
-                    val darkTheme = when (appearance.theme) {
-                        ThemePreference.Light -> false
-                        ThemePreference.Dark -> true
-                        ThemePreference.System -> systemDark
-                    }
+                    val darkTheme =
+                        when (appearance.theme) {
+                            ThemePreference.Light -> false
+                            ThemePreference.Dark -> true
+                            ThemePreference.System -> systemDark
+                        }
                     MonogramTheme(
                         darkTheme = darkTheme,
                         dynamicColor = appearance.dynamicColor,
@@ -369,33 +378,34 @@ open class MainActivity : ComponentActivity() {
         startJob?.cancel()
         val app = application as MonogramApp
         app.activityStarted(this)
-        startJob = lifecycleScope.launch {
-            app.awaitReady()
-            app.push.requestPermission(this@MainActivity)
-            startupReady.await()
-            val started = PerfLog.nowMs()
-            when (val result = runCatching { app.client.connect() }.getOrNull()) {
-                is Outcome.Ok -> {
-                    PerfLog.mark(
-                        "activity:connect",
-                        PerfLog.nowMs() - started,
-                        "result=ok",
-                    )
-                }
+        startJob =
+            lifecycleScope.launch {
+                app.awaitReady()
+                app.push.requestPermission(this@MainActivity)
+                startupReady.await()
+                val started = PerfLog.nowMs()
+                when (val result = runCatching { app.client.connect() }.getOrNull()) {
+                    is Outcome.Ok -> {
+                        PerfLog.mark(
+                            "activity:connect",
+                            PerfLog.nowMs() - started,
+                            "result=ok",
+                        )
+                    }
 
-                is Outcome.Err -> {
-                    PerfLog.mark(
-                        "activity:connect",
-                        PerfLog.nowMs() - started,
-                        "result=err",
-                    )
-                }
+                    is Outcome.Err -> {
+                        PerfLog.mark(
+                            "activity:connect",
+                            PerfLog.nowMs() - started,
+                            "result=err",
+                        )
+                    }
 
-                null -> {
-                    PerfLog.mark("activity:connect", PerfLog.nowMs() - started, "result=throw")
+                    null -> {
+                        PerfLog.mark("activity:connect", PerfLog.nowMs() - started, "result=throw")
+                    }
                 }
             }
-        }
     }
 
     override fun onStop() {
@@ -409,9 +419,10 @@ open class MainActivity : ComponentActivity() {
         if (intent == null) return
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
             lifecycleScope.launch {
-                val share = withContext(Dispatchers.IO) {
-                    IncomingShareStager.stage(this@MainActivity, intent)
-                } ?: return@launch
+                val share =
+                    withContext(Dispatchers.IO) {
+                        IncomingShareStager.stage(this@MainActivity, intent)
+                    } ?: return@launch
                 pendingIncomingShare = share
                 shareIntentHandled = true
                 root.openIncomingShare(share)
@@ -421,11 +432,14 @@ open class MainActivity : ComponentActivity() {
         if (isNotificationIntent(intent.action)) {
             val registry = (application as MonogramApp).accountRegistry
             val accountId = intent.getLongExtra(NotificationPresenter.EXTRA_ACCOUNT_USER_ID, 0L)
-            when (val route = notificationAccountRoute(
-                accountId,
-                registry.activeUserId,
-                registry.all(),
-            )) {
+            when (
+                val route =
+                    notificationAccountRoute(
+                        accountId,
+                        registry.activeUserId,
+                        registry.all(),
+                    )
+            ) {
                 NotificationAccountRoute.Reject -> {
                     notificationIntentHandled = true
                     return
@@ -469,11 +483,12 @@ internal fun shouldHandleIncomingIntent(
     shareHandled: Boolean,
     notificationHandled: Boolean,
     linkHandled: Boolean = false,
-): Boolean = when {
-    action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE -> !shareHandled
-    isNotificationIntent(action) -> !notificationHandled
-    else -> !linkHandled
-}
+): Boolean =
+    when {
+        action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE -> !shareHandled
+        isNotificationIntent(action) -> !notificationHandled
+        else -> !linkHandled
+    }
 
 internal fun accountSwitchDestinationKey(destination: RootComponent.Config): String =
     when (destination) {
@@ -495,12 +510,13 @@ internal fun accountSwitchDestinationKey(destination: RootComponent.Config): Str
         }
     }
 
-internal fun accountSwitchDestinationFromKey(key: String?): RootComponent.Config? = when (key) {
-    "home" -> RootComponent.Config.Home
-    "settings" -> RootComponent.Config.Settings()
-    "settings_proxy" -> RootComponent.Config.Settings(openProxy = true)
-    "settings_folders" -> RootComponent.Config.Settings(openFolders = true)
-    "settings_notifications" -> RootComponent.Config.Settings(openNotifications = true)
-    "proxy" -> RootComponent.Config.Proxy
-    else -> null
-}
+internal fun accountSwitchDestinationFromKey(key: String?): RootComponent.Config? =
+    when (key) {
+        "home" -> RootComponent.Config.Home
+        "settings" -> RootComponent.Config.Settings()
+        "settings_proxy" -> RootComponent.Config.Settings(openProxy = true)
+        "settings_folders" -> RootComponent.Config.Settings(openFolders = true)
+        "settings_notifications" -> RootComponent.Config.Settings(openNotifications = true)
+        "proxy" -> RootComponent.Config.Proxy
+        else -> null
+    }

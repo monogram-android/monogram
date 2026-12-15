@@ -9,20 +9,46 @@ class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext as? MonogramApp ?: return
         val pending = goAsync()
-        app.launchWhenReady {
+        var handedOff = false
+        app.launchWhenPushReady {
             try {
-                val accountId = intent.getLongExtra(NotificationPresenter.EXTRA_ACCOUNT_USER_ID, 0L)
-                val owner = notificationActionOwner(accountId, app.accountRegistry.all())
-                val coordinator = owner?.let(app.pushRouter::coordinator)
-                if (coordinator == null) pending.finish()
-                else coordinator.handleNotificationAction(intent) { pending.finish() }
-            } catch (_: Throwable) {
-                pending.finish()
+                handedOff = dispatchNotificationAction(
+                    accountId = intent.getLongExtra(NotificationPresenter.EXTRA_ACCOUNT_USER_ID, 0L),
+                    accounts = app.accountRegistry.all(),
+                    coordinatorFor = app.pushRouter::coordinator,
+                ) { coordinator ->
+                    coordinator.handleNotificationAction(intent) { pending.finish() }
+                }
+            } finally {
+                if (!handedOff) pending.finish()
             }
         }.invokeOnCompletion { error ->
-            if (error != null) pending.finish()
+            if (error != null && !handedOff) pending.finish()
         }
     }
+}
+
+internal suspend fun awaitAndDispatchNotificationAction(
+    awaitPushReady: suspend () -> Unit,
+    accountId: Long,
+    accounts: () -> List<org.monogram.AccountRecord>,
+    coordinatorFor: (Long) -> AccountPushHandler?,
+    handle: (AccountPushHandler) -> Unit,
+): Boolean {
+    awaitPushReady()
+    return dispatchNotificationAction(accountId, accounts(), coordinatorFor, handle)
+}
+
+internal fun dispatchNotificationAction(
+    accountId: Long,
+    accounts: List<org.monogram.AccountRecord>,
+    coordinatorFor: (Long) -> AccountPushHandler?,
+    handle: (AccountPushHandler) -> Unit,
+): Boolean {
+    val owner = notificationActionOwner(accountId, accounts) ?: return false
+    val coordinator = coordinatorFor(owner) ?: return false
+    handle(coordinator)
+    return true
 }
 
 internal sealed interface NotificationAccountRoute {

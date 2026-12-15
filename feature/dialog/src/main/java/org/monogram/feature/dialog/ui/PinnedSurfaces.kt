@@ -376,7 +376,7 @@ private fun rememberPinnedThumb(
     val key = message.thumbCacheKey ?: message.mediaCacheKey
     return rememberEnsuredFile(
         generation = generation,
-        identity = message.id to key,
+        identity = Triple(mediaRepository, message.id, key),
         resolve = { key?.let { mediaRepository?.cachedFile(it) } },
         ensure = {
             val repo = mediaRepository ?: return@rememberEnsuredFile null

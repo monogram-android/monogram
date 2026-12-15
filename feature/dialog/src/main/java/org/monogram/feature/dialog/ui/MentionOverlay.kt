@@ -232,7 +232,7 @@ private fun MentionRow(
     val avatarFile =
         rememberEnsuredFile(
             generation = generation,
-            identity = candidate.peerId.value to key,
+            identity = Triple(mediaRepository, candidate.peerId.value, key),
             resolve = {
                 mediaRepository?.cachedFile(key)
             },

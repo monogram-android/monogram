@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -60,6 +61,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -244,12 +246,19 @@ private fun RootPlaybackContent(
             }
         }
     }
+    val accountSurface = home != null || currentStack.active.instance is RootComponent.Child.Settings
+    val view = LocalView.current
+    val accountMenuLoadPosted = remember(component, home, accountSurface) { booleanArrayOf(false) }
     CompositionLocalProvider(LocalUriHandler provides telegramUriHandler) {
         BoxWithConstraints(
             modifier
                 .fillMaxSize()
                 .drawWithContent {
                     drawContent()
+                    if (accountSurface && !accountMenuLoadPosted[0]) {
+                        accountMenuLoadPosted[0] = true
+                        view.post { component.loadAccountMenuAfterDraw() }
+                    }
                     PerfLog.noteUpdateFrame()
                 },
         ) {
@@ -531,11 +540,18 @@ private fun RootPlaybackContent(
                                 }
 
                                 is RootComponent.Child.Settings -> {
-                                    SettingsContent(
-                                        component = instance.component,
-                                        gestureDispatcher = gestureDispatcher,
-                                        folders = rememberSettingsFolderHost(instance.folders),
-                                    )
+                                    val accounts by component.accountMenuItems.collectAsStateWithLifecycle()
+                                    if (accounts == null) {
+                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                            CircularProgressIndicator()
+                                        }
+                                    } else {
+                                        SettingsContent(
+                                            component = instance.component,
+                                            gestureDispatcher = gestureDispatcher,
+                                            folders = rememberSettingsFolderHost(instance.folders),
+                                        )
+                                    }
                                 }
                             }
                         }

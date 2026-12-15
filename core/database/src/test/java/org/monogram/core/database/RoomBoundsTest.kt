@@ -1,7 +1,8 @@
 package org.monogram.core.database
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -10,11 +11,9 @@ import org.junit.Test
 import org.monogram.core.models.Message
 import org.monogram.core.models.MessageId
 import org.monogram.core.models.PeerId
-import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.coroutines.resume
 
 class RoomBoundsTest {
     private fun message(id: Int, text: String = "m") = Message(
@@ -48,36 +47,36 @@ class RoomBoundsTest {
     }
 
     @Test
-    fun foregroundWorkPassesQueuedMaintenance() {
-        val order = Collections.synchronizedList(mutableListOf<String>())
+    fun foregroundWorkPassesQueuedMaintenance() = runBlocking {
+        val order = mutableListOf<String>()
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)
-        runBlocking {
-            withContext(RoomLane.maintenance()) {
-                DatabaseProvider.roomExecutor.execute {
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(RoomMaintenance) {
+                DatabaseProvider.onRoom {
                     order += "maintenance-running"
                     started.countDown()
                     check(release.await(5, TimeUnit.SECONDS))
                 }
             }
         }
-        check(started.await(5, TimeUnit.SECONDS))
-        val done = CountDownLatch(2)
-        runBlocking {
-            withContext(RoomLane.maintenance()) {
-                DatabaseProvider.roomExecutor.execute {
-                    order += "maintenance-queued"
-                    done.countDown()
+        try {
+            check(started.await(5, TimeUnit.SECONDS))
+            val maintenance = launch(start = CoroutineStart.UNDISPATCHED) {
+                withContext(RoomMaintenance) {
+                    DatabaseProvider.onRoom { order += "maintenance-queued" }
                 }
             }
-            DatabaseProvider.roomExecutor.execute {
-                order += "foreground"
-                done.countDown()
+            val foreground = launch(start = CoroutineStart.UNDISPATCHED) {
+                DatabaseProvider.onRoom { order += "foreground" }
             }
+            release.countDown()
+            maintenance.join()
+            foreground.join()
+            assertEquals(listOf("maintenance-running", "foreground", "maintenance-queued"), order)
+        } finally {
+            release.countDown()
         }
-        release.countDown()
-        check(done.await(5, TimeUnit.SECONDS))
-        assertEquals(listOf("maintenance-running", "foreground", "maintenance-queued"), order)
     }
 
     @Test
@@ -88,13 +87,10 @@ class RoomBoundsTest {
             try {
                 runBlocking {
                     DatabaseProvider.onRoom {
-                        suspendCancellableCoroutine { outer ->
-                            DatabaseProvider.roomExecutor.execute {
-                                runBlocking {
-                                    DatabaseProvider.onRoom {
-                                        outer.resume(Unit)
-                                    }
-                                }
+                        val roomThread = Thread.currentThread()
+                        runBlocking {
+                            DatabaseProvider.onRoom {
+                                assertEquals(roomThread, Thread.currentThread())
                             }
                         }
                     }

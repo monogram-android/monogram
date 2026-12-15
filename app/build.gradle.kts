@@ -4,11 +4,17 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.androidx.baselineprofile)
 }
 
 if (file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
 }
+
+// The isolated benchmark package has no Firebase project or credentials.
+tasks.matching {
+    it.name.matches(Regex("process(Performance|NonMinifiedPerformance|BenchmarkPerformance)GoogleServices"))
+}.configureEach { enabled = false }
 
 val localProperties =
     Properties().apply {
@@ -119,6 +125,16 @@ android {
                 "proguard-rules.pro",
             )
         }
+        create("performance") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".benchmark"
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
+            matchingFallbacks += listOf("release")
+            // Synthetic values satisfy local validation; the benchmark manifest removes network access.
+            buildConfigField("int", "TELEGRAM_API_ID", "1")
+            buildConfigField("String", "TELEGRAM_API_HASH", "\"benchmark-offline\"")
+        }
         create("beta") {
             initWith(getByName("release"))
             // Release behavior without R8: Kotlin/Java stays unminified so stack traces
@@ -142,6 +158,13 @@ android {
 }
 
 androidComponents {
+    finalizeDsl { extension ->
+        // Baseline Profile 1.5 resets legacy flags, but AGP 9.3 also inherits optimization.enable.
+        // Run after its finalizeDsl callback has created and initialized collection build types.
+        extension.buildTypes.filter { it.name.startsWith("nonMinified") }.forEach {
+            it.optimization.enable = false
+        }
+    }
     onVariants { variant ->
         val buildType = variant.buildType ?: variant.name.substringAfterLast("-")
         variant.outputs.forEach { output ->
@@ -156,7 +179,19 @@ androidComponents {
     }
 }
 
+baselineProfile {
+    automaticGenerationDuringBuild = false
+    saveInSrc = true
+    mergeIntoMain = true
+    variants {
+        create("performance") {
+            from(project(":benchmark"))
+        }
+    }
+}
+
 dependencies {
+    implementation(libs.androidx.profileinstaller)
     coreLibraryDesugaring(libs.desugar.jdk.libs)
     implementation(project(":core:common"))
     implementation(project(":core:models"))

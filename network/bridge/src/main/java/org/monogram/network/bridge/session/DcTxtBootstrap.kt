@@ -7,35 +7,71 @@ import org.monogram.core.models.jsonString
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 internal object DcTxtBootstrap {
     private const val GOOGLE =
         "https://dns.google/resolve?name=apv3.stel.com&type=TXT"
     private const val MOZILLA =
         "https://mozilla.cloudflare-dns.com/dns-query?name=apv3.stel.com&type=TXT"
-    internal const val DOH_TTL_MS = 60L * 60L * 1000L
+    private val PROVIDERS = listOf(GOOGLE, MOZILLA)
 
-    fun refreshSidecar(sessionPath: String) = refreshSidecar(sessionPath) {
-        URL(it).openConnection() as HttpURLConnection
-    }
+    internal const val DOH_TTL_MS = 60L * 60L * 1000L
+    internal const val DOH_FAILURE_TTL_MS = 10L * 60L * 1000L
+    internal const val DOH_DEADLINE_MS = 5_000L
+    private const val DOH_IO_TIMEOUT_MS = 4_000L
+
+    private val retryAfterMs = mutableMapOf<File, Long>()
+    private val fileLocks = ConcurrentHashMap<File, Any>()
+    private val dohExecutor =
+        Executors.newCachedThreadPool { runnable ->
+            Thread(runnable, "monogram-doh").apply { isDaemon = true }
+        }
+
+    fun refreshSidecar(sessionPath: String) =
+        refreshSidecar(sessionPath) {
+            URL(it).openConnection() as HttpURLConnection
+        }
 
     internal fun refreshSidecar(
         sessionPath: String,
+        clock: MonotonicClock = NanoTimeClock,
+        deadlineMs: Long = DOH_DEADLINE_MS,
         openConnection: (String) -> HttpURLConnection,
     ) {
         val dir = File(sessionPath).parent ?: "."
         val file = File(dir, "dc_txt.parts")
-        val now = System.currentTimeMillis()
-        if (sidecarFresh(file.lastModified(), now, DOH_TTL_MS) && file.isFile) {
-            AppLog.api("dns txt", "parts=cached sidecar=${file.name}")
-            return
-        }
-        val parts =
-            fetchParts(GOOGLE, openConnection) ?: fetchParts(MOZILLA, openConnection) ?: return
-        if (parts.size < 2) return
-        runCatching {
-            file.writeText(parts.take(2).joinToString("\n"))
-            AppLog.api("dns txt", "parts=${parts.size} sidecar=${file.name}")
+        val key = file.absoluteFile
+        val lock = fileLocks.computeIfAbsent(key) { Any() }
+        synchronized(lock) {
+            val now = System.currentTimeMillis()
+            if (sidecarFresh(file.lastModified(), now, DOH_TTL_MS) && file.isFile) {
+                AppLog.api("dns txt", "parts=cached sidecar=${file.name}")
+                return
+            }
+            val nowMs = clock.elapsedMs()
+            synchronized(retryAfterMs) {
+                retryAfterMs.values.removeAll { deadline -> nowMs >= deadline }
+                if (key in retryAfterMs) return
+            }
+            val parts = resolveParts(deadlineMs, openConnection)
+            if (parts == null) {
+                synchronized(retryAfterMs) {
+                    retryAfterMs[key] = clock.elapsedMs() + DOH_FAILURE_TTL_MS
+                }
+                return
+            }
+            runCatching {
+                file.parentFile?.mkdirs()
+                file.writeText(parts.take(2).joinToString("\n"))
+                AppLog.api("dns txt", "parts=${parts.size} sidecar=${file.name}")
+            }
         }
     }
 
@@ -47,7 +83,11 @@ internal object DcTxtBootstrap {
         }
     }
 
-    internal fun sidecarFresh(lastModifiedMs: Long, nowMs: Long, ttlMs: Long): Boolean {
+    internal fun sidecarFresh(
+        lastModifiedMs: Long,
+        nowMs: Long,
+        ttlMs: Long,
+    ): Boolean {
         if (lastModifiedMs <= 0L || nowMs < lastModifiedMs) return false
         return nowMs - lastModifiedMs < ttlMs
     }
@@ -61,21 +101,75 @@ internal object DcTxtBootstrap {
         }
     }
 
+    private fun resolveParts(
+        deadlineMs: Long,
+        openConnection: (String) -> HttpURLConnection,
+    ): List<String>? {
+        val boundedDeadlineMs = deadlineMs.coerceAtLeast(1L)
+        val ioTimeoutMs = minOf(DOH_IO_TIMEOUT_MS, boundedDeadlineMs).toInt().coerceAtLeast(1)
+        val winner = AtomicReference<List<String>?>(null)
+        val remaining = AtomicInteger(PROVIDERS.size)
+        val done = CountDownLatch(1)
+        val cancelled = AtomicBoolean(false)
+        val activeConnections = ConcurrentHashMap.newKeySet<HttpURLConnection>()
+
+        val futures =
+            PROVIDERS.map { url ->
+                dohExecutor.submit {
+                    try {
+                        if (!cancelled.get()) {
+                            val parts =
+                                fetchParts(url, ioTimeoutMs, cancelled, activeConnections, openConnection)
+                            if (parts != null && winner.compareAndSet(null, parts)) {
+                                cancelled.set(true)
+                                done.countDown()
+                            }
+                        }
+                    } finally {
+                        if (remaining.decrementAndGet() == 0) {
+                            done.countDown()
+                        }
+                    }
+                }
+            }
+
+        try {
+            done.await(boundedDeadlineMs, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } finally {
+            cancelled.set(true)
+            futures.forEach { it.cancel(true) }
+            activeConnections.forEach { conn -> runCatching { conn.disconnect() } }
+        }
+        return winner.get()
+    }
+
     private fun fetchParts(
         url: String,
+        ioTimeoutMs: Int,
+        cancelled: AtomicBoolean,
+        activeConnections: MutableSet<HttpURLConnection>,
         openConnection: (String) -> HttpURLConnection,
-    ): List<String>? = runCatching {
-        val conn = openConnection(url).apply {
-            connectTimeout = 8_000
-            readTimeout = 8_000
-            setRequestProperty("Accept", "application/dns-json")
-            setRequestProperty("User-Agent", "Mozilla/5.0")
-        }
-        try {
-            if (conn.responseCode !in 200..299) return@runCatching null
-            parseAnswerParts(conn.inputStream.bufferedReader().readText())
-        } finally {
-            conn.disconnect()
-        }
-    }.getOrNull()?.takeIf { it.size >= 2 }
+    ): List<String>? =
+        runCatching {
+            if (cancelled.get()) return@runCatching null
+            val conn =
+                openConnection(url).apply {
+                    connectTimeout = ioTimeoutMs
+                    readTimeout = ioTimeoutMs
+                    setRequestProperty("Accept", "application/dns-json")
+                    setRequestProperty("User-Agent", "Mozilla/5.0")
+                }
+            activeConnections.add(conn)
+            try {
+                if (cancelled.get()) return@runCatching null
+                if (conn.responseCode !in 200..299) return@runCatching null
+                if (cancelled.get()) return@runCatching null
+                parseAnswerParts(conn.inputStream.bufferedReader().readText())
+            } finally {
+                activeConnections.remove(conn)
+                conn.disconnect()
+            }
+        }.getOrNull()?.takeIf { it.size >= 2 }
 }

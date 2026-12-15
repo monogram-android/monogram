@@ -1,5 +1,9 @@
 package org.monogram.core.models
 
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
 enum class ReplyMarkupKind {
     Inline,
     Keyboard,
@@ -55,6 +59,31 @@ data class BotCallbackAnswer(
     val cacheTime: Int = 0,
 )
 
+// Property order and omitted defaults are part of the dismissed-keyboard key.
+@Serializable
+private data class ReplyMarkupPayload(
+    @SerialName("k") val kind: String,
+    val resize: Boolean = false,
+    @SerialName("single") val singleUse: Boolean = false,
+    val selective: Boolean = false,
+    val persistent: Boolean = false,
+    @SerialName("force") val forceReply: Boolean = false,
+    val placeholder: String? = null,
+    val rows: List<List<ReplyButtonPayload>> = emptyList(),
+)
+
+@Serializable
+private data class ReplyButtonPayload(
+    @SerialName("t") val type: String,
+    @SerialName("x") val text: String,
+    @SerialName("u") val url: String? = null,
+    @SerialName("d") val dataHex: String? = null,
+    @SerialName("q") val query: String? = null,
+    @SerialName("same") val samePeer: Boolean = false,
+    @SerialName("c") val copyText: String? = null,
+    @SerialName("pw") val requiresPassword: Boolean = false,
+)
+
 object ReplyMarkups {
     fun latestBotKeyboard(messages: List<Message>): ReplyMarkup? {
         return latestBotKeyboardMessage(messages)?.replyMarkup
@@ -102,38 +131,23 @@ object ReplyMarkups {
             ReplyMarkupKind.Hide -> "hide"
             ReplyMarkupKind.ForceReply -> "force"
         }
-        val body = buildString {
-            append("{\"k\":\"").append(kind).append('"')
-            if (markup.resize) append(",\"resize\":true")
-            if (markup.singleUse) append(",\"single\":true")
-            if (markup.selective) append(",\"selective\":true")
-            if (markup.persistent) append(",\"persistent\":true")
-            if (markup.forceReply) append(",\"force\":true")
-            markup.placeholder?.takeIf { it.isNotEmpty() }?.let {
-                append(",\"placeholder\":\"").append(escape(it)).append('"')
-            }
-            if (markup.rows.isNotEmpty()) {
-                append(",\"rows\":[")
-                markup.rows.forEachIndexed { rowIndex, row ->
-                    if (rowIndex > 0) append(',')
-                    append('[')
-                    row.forEachIndexed { buttonIndex, button ->
-                        if (buttonIndex > 0) append(',')
-                        append(serializeButton(button))
-                    }
-                    append(']')
-                }
-                append(']')
-            }
-            append('}')
-        }
-        return body
+        return Json.encodeToString(
+            ReplyMarkupPayload(
+                kind = kind,
+                resize = markup.resize,
+                singleUse = markup.singleUse,
+                selective = markup.selective,
+                persistent = markup.persistent,
+                forceReply = markup.forceReply,
+                placeholder = markup.placeholder?.takeIf { it.isNotEmpty() },
+                rows = markup.rows.map { row -> row.map(::buttonPayload) },
+            ),
+        )
     }
 
-    private fun serializeButton(button: ReplyButton): String = buildString {
-        append("{\"t\":\"")
-        append(
-            when (button.type) {
+    private fun buttonPayload(button: ReplyButton): ReplyButtonPayload =
+        ReplyButtonPayload(
+            type = when (button.type) {
                 ReplyButtonType.Text -> "text"
                 ReplyButtonType.Url -> "url"
                 ReplyButtonType.Callback -> "cb"
@@ -151,16 +165,14 @@ object ReplyMarkups {
                 ReplyButtonType.Disabled -> "off"
                 ReplyButtonType.Other -> "other"
             },
+            text = button.text,
+            url = button.url,
+            dataHex = button.dataHex,
+            query = button.query,
+            samePeer = button.samePeer,
+            copyText = button.copyText,
+            requiresPassword = button.requiresPassword,
         )
-        append("\",\"x\":\"").append(escape(button.text)).append('"')
-        button.url?.let { append(",\"u\":\"").append(escape(it)).append('"') }
-        button.dataHex?.let { append(",\"d\":\"").append(escape(it)).append('"') }
-        button.query?.let { append(",\"q\":\"").append(escape(it)).append('"') }
-        if (button.samePeer) append(",\"same\":true")
-        button.copyText?.let { append(",\"c\":\"").append(escape(it)).append('"') }
-        if (button.requiresPassword) append(",\"pw\":true")
-        append('}')
-    }
 
     private fun parseRows(raw: Any?): List<List<ReplyButton>> {
         val rows = raw as? List<*> ?: return emptyList()
@@ -207,8 +219,6 @@ object ReplyMarkups {
 
     private fun Map<*, *>?.bool(name: String): Boolean =
         this?.get(name) == true
-
-    private fun escape(value: String): String = CompactJson.escape(value)
 }
 
 /** Small JSON reader for the compact reply-markup payload. Malformed input yields null. */

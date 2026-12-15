@@ -300,7 +300,7 @@ fun MessageBubble(
             val cacheGeneration = mediaRepository?.cacheGeneration?.collectAsState()?.value ?: 0L
             val senderAvatar = rememberEnsuredFile(
                 generation = cacheGeneration,
-                identity = sender?.id?.value to sender?.avatarCacheKey,
+                identity = Triple(mediaRepository, sender?.id?.value, sender?.avatarCacheKey),
                 resolve = {
                     sender?.avatarCacheKey?.let { mediaRepository?.cachedFile(it) }
                 },

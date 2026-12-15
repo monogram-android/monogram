@@ -1,5 +1,8 @@
 package org.monogram.core.models
 
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
 data class PeerId(
     val value: Long,
 )
@@ -265,12 +268,13 @@ data class MessageId(
     val id: Int,
 )
 
+@Serializable
 data class TextEntity(
     val kind: String,
     val offset: Int,
     val length: Int,
     val url: String? = null,
-    val oldText: String? = null,
+    @SerialName("text") val oldText: String? = null,
 )
 
 data class Message(
@@ -374,6 +378,8 @@ fun List<Message>.replaceComposedDialogSeed(chat: Chat?): List<Message> {
     return if (changed) out else this
 }
 
+private const val SMALL_PEER_LIST_THRESHOLD = 4
+
 data class Folder(
     val id: Int,
     val title: String,
@@ -393,6 +399,27 @@ data class Folder(
 ) {
     val label: String
         get() = if (emoticon.isBlank()) title else "$emoticon $title"
+
+    val chatIdSet: Set<PeerId> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (chatIds.isEmpty()) emptySet() else chatIds.toHashSet()
+    }
+
+    val pinnedChatIdSet: Set<PeerId> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (pinnedChatIds.isEmpty()) emptySet() else pinnedChatIds.toHashSet()
+    }
+
+    val excludeChatIdSet: Set<PeerId> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (excludeChatIds.isEmpty()) emptySet() else excludeChatIds.toHashSet()
+    }
+
+    fun includesChatId(peerId: PeerId): Boolean =
+        if (chatIds.size <= SMALL_PEER_LIST_THRESHOLD) chatIds.contains(peerId) else chatIdSet.contains(peerId)
+
+    fun isPinnedChatId(peerId: PeerId): Boolean =
+        if (pinnedChatIds.size <= SMALL_PEER_LIST_THRESHOLD) pinnedChatIds.contains(peerId) else pinnedChatIdSet.contains(peerId)
+
+    fun excludesChatId(peerId: PeerId): Boolean =
+        if (excludeChatIds.size <= SMALL_PEER_LIST_THRESHOLD) excludeChatIds.contains(peerId) else excludeChatIdSet.contains(peerId)
 }
 
 data class AuthSession(

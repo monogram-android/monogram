@@ -129,7 +129,7 @@ private fun ChatStorageRow(
                         mediaRepository?.cacheGeneration(cacheKey)
                     },
                 ),
-            identity = row.chatId to cacheKey,
+            identity = Triple(mediaRepository, row.chatId, cacheKey),
             resolve = {
                 mediaRepository?.cachedFile(cacheKey)
             },

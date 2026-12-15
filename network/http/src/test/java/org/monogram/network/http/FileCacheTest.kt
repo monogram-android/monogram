@@ -1,5 +1,8 @@
 package org.monogram.network.http
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -359,4 +362,49 @@ class FileCacheTest {
         assertEquals(FileCache.KIND_FILES, FileCache.inferKind("doc:8", "voice"))
         assertEquals(FileCache.KIND_OTHER, FileCache.inferKind("avatar:1"))
     }
+
+    @Test
+    fun getSkipsDiskMtimeOnUiLookupsAndThrottlesDiskTouches() {
+        val root = tmp.newFolder("throttled-touch")
+        var now = 1_000_000L
+        val seeded = FileCache(root, nowMs = { now }, maintainOnInit = false)
+        val written = seeded.put("photo:1", byteArrayOf(1, 2, 3))
+        written.setLastModified(1_000L)
+        seeded.flushIndex()
+
+        val cache = FileCache(root, nowMs = { now }, maintainOnInit = false)
+        assertNotNull(cache.get("photo:1", touchDisk = false))
+        assertEquals(1_000L, written.lastModified())
+
+        assertNotNull(cache.get("photo:1", touchDisk = true))
+        val touchedAt = written.lastModified()
+        assertEquals(now, touchedAt)
+
+        now += 1_000L
+        assertNotNull(cache.get("photo:1", touchDisk = true))
+        assertEquals(touchedAt, written.lastModified())
+
+        now += FileCache.ACCESS_TOUCH_MS
+        assertNotNull(cache.get("photo:1", touchDisk = true))
+        assertEquals(now, written.lastModified())
+    }
+
+    @Test
+    fun concurrentPutAndGetPreserveIntegrityWithoutStagingLeftovers() =
+        runBlocking {
+            val root = tmp.newFolder("concurrent-put")
+            val cache = FileCache(root, maxBytes = 64L * 1024L)
+            val jobs =
+                (1..16).map { index ->
+                    async(Dispatchers.IO) {
+                        val payload = ByteArray(1024) { index.toByte() }
+                        val file = cache.put("photo:$index", payload, chatId = 1L, kind = FileCache.KIND_PHOTOS)
+                        assertTrue(file.isFile)
+                        assertEquals(payload.toList(), cache.get("photo:$index", touchDisk = false)!!.readBytes().toList())
+                    }
+                }
+            jobs.awaitAll()
+            assertEquals(16, cache.records().size)
+            assertTrue(root.listFiles().orEmpty().none { it.name.endsWith(".part") })
+        }
 }

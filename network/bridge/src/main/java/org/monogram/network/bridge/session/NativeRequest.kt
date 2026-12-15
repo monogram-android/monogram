@@ -1,19 +1,31 @@
 package org.monogram.network.bridge.session
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ThreadContextElement
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import org.monogram.core.common.PerfLog
 import org.monogram.mtproto.MtprotoNative
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 
 /** Dispatch classes understood by `set_dispatch_class` in native; keep in sync. */
 internal object DispatchClass {
@@ -34,6 +46,8 @@ internal class NativeRequestTag(
 }
 
 private val taggedRequests = ConcurrentHashMap<String, Long>()
+private val nativeSlots = Semaphore(24)
+private val backgroundNativeSlots = Semaphore(16)
 
 internal fun promoteTaggedRequest(
     native: MtprotoNative,
@@ -47,6 +61,7 @@ internal class HistoryReadPriority : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<HistoryReadPriority>
 
     private var requestId: Long? = null
+    private val promoted = CompletableDeferred<Unit>()
 
     @Volatile
     var dispatchClass: Int = DispatchClass.BACKGROUND_READ
@@ -63,7 +78,38 @@ internal class HistoryReadPriority : AbstractCoroutineContextElement(Key) {
         dispatchClass = DispatchClass.INTERACTIVE_READ
         // A worker already inside native can still be waiting at a lane gate.
         requestId?.let { native.promoteRequestControl(it, dispatchClass) }
+        promoted.complete(Unit)
     }
+
+    suspend fun withAdmission(execute: suspend () -> Unit) =
+        coroutineScope {
+            if (backgroundNativeSlots.tryAcquire()) {
+                try {
+                    execute()
+                } finally {
+                    backgroundNativeSlots.release()
+                }
+                return@coroutineScope
+            }
+
+            val acquired = CompletableDeferred<Unit>()
+            val waiter =
+                launch {
+                    backgroundNativeSlots.withPermit {
+                        acquired.complete(Unit)
+                        awaitCancellation()
+                    }
+                }
+            try {
+                select<Unit> {
+                    promoted.onAwait { waiter.cancelAndJoin() }
+                    acquired.onAwait { }
+                }
+                execute()
+            } finally {
+                waiter.cancel()
+            }
+        }
 
     @Synchronized
     fun detach(id: Long) {
@@ -76,7 +122,8 @@ private class NativeRequestContext(
     private val id: Long,
     private val dispatchClass: Int,
     private val historyPriority: HistoryReadPriority?,
-) : AbstractCoroutineContextElement(Key), ThreadContextElement<Long> {
+) : AbstractCoroutineContextElement(Key),
+    ThreadContextElement<Long> {
     companion object Key : CoroutineContext.Key<NativeRequestContext>
 
     override fun updateThreadContext(context: CoroutineContext): Long {
@@ -93,23 +140,25 @@ private class NativeRequestContext(
     }
 }
 
-internal fun dispatchClassName(dispatchClass: Int): String = when (dispatchClass) {
-    DispatchClass.INTERACTIVE_READ -> "interactive_read"
-    DispatchClass.BACKGROUND_READ -> "background_read"
-    DispatchClass.INTERACTIVE_MEDIA -> "interactive_media"
-    DispatchClass.BACKGROUND_MEDIA -> "background_media"
-    DispatchClass.INTERACTIVE_WRITE -> "interactive_write"
-    DispatchClass.ORDINARY_MEDIA -> "ordinary_media"
-    DispatchClass.VISIBLE_MEDIA -> "visible_media"
-    DispatchClass.USER_MEDIA -> "user_media"
-    else -> "class$dispatchClass"
-}
+internal fun dispatchClassName(dispatchClass: Int): String =
+    when (dispatchClass) {
+        DispatchClass.INTERACTIVE_READ -> "interactive_read"
+        DispatchClass.BACKGROUND_READ -> "background_read"
+        DispatchClass.INTERACTIVE_MEDIA -> "interactive_media"
+        DispatchClass.BACKGROUND_MEDIA -> "background_media"
+        DispatchClass.INTERACTIVE_WRITE -> "interactive_write"
+        DispatchClass.ORDINARY_MEDIA -> "ordinary_media"
+        DispatchClass.VISIBLE_MEDIA -> "visible_media"
+        DispatchClass.USER_MEDIA -> "user_media"
+        else -> "class$dispatchClass"
+    }
 
 /** Cancellation wakes native I/O without waiting for the blocking worker to return. */
 internal suspend fun <T> nativeRequest(
     native: MtprotoNative,
     dispatcher: CoroutineDispatcher,
     dispatchClass: Int,
+    awaitWorkerOnCancellation: Boolean = false,
     block: suspend () -> T,
 ): T {
     val startedAt = if (PerfLog.isEnabled()) System.nanoTime() else 0L
@@ -117,27 +166,42 @@ internal suspend fun <T> nativeRequest(
     val context = currentCoroutineContext()
     val tag = context[NativeRequestTag]?.tag
     val historyPriority = context[HistoryReadPriority]
+    val admittedAt = AtomicLong(0L)
     val serviceStartedAt = AtomicLong(0L)
     var resultLabel = "ok"
+    var workerToJoin: Job? = null
     try {
         return suspendCancellableCoroutine { continuation ->
             val id = native.createRequestControl()
             if (tag != null) taggedRequests[tag] = id
             historyPriority?.attach(id)
             val result = AtomicReference<Result<T>?>(null)
-            val worker = CoroutineScope(
-                dispatcher + NativeRequestContext(
-                    native,
-                    id,
-                    dispatchClass,
-                    historyPriority
-                ) + PerfLog.OpTrace(
-                    opId,
-                ),
-            ).launch(start = CoroutineStart.LAZY) {
-                if (startedAt != 0L) serviceStartedAt.set(System.nanoTime())
-                result.set(runCatching { block() })
-            }
+            val waitsForBackgroundSlot =
+                when (historyPriority?.dispatchClass ?: dispatchClass) {
+                    DispatchClass.BACKGROUND_READ, DispatchClass.BACKGROUND_MEDIA, DispatchClass.ORDINARY_MEDIA -> true
+                    else -> false
+                }
+            val admissionDispatcher =
+                if (waitsForBackgroundSlot) context[ContinuationInterceptor] ?: EmptyCoroutineContext else dispatcher
+            val worker =
+                CoroutineScope(
+                    admissionDispatcher + PerfLog.OpTrace(opId),
+                ).launch(start = CoroutineStart.LAZY) {
+                    suspend fun execute() =
+                        nativeSlots.withPermit {
+                            if (startedAt != 0L) admittedAt.set(System.nanoTime())
+                            withContext(dispatcher + NativeRequestContext(native, id, dispatchClass, historyPriority)) {
+                                if (startedAt != 0L) serviceStartedAt.set(System.nanoTime())
+                                result.set(runCatching { block() })
+                            }
+                        }
+                    when {
+                        !waitsForBackgroundSlot || historyPriority?.dispatchClass == DispatchClass.INTERACTIVE_READ -> execute()
+                        historyPriority != null -> historyPriority.withAdmission { execute() }
+                        else -> backgroundNativeSlots.withPermit { execute() }
+                    }
+                }
+            if (awaitWorkerOnCancellation) workerToJoin = worker
             worker.invokeOnCompletion { failure ->
                 if (tag != null) taggedRequests.remove(tag, id)
                 historyPriority?.detach(id)
@@ -156,6 +220,7 @@ internal suspend fun <T> nativeRequest(
         }
     } catch (e: kotlinx.coroutines.CancellationException) {
         resultLabel = "cancel"
+        workerToJoin?.let { worker -> withContext(NonCancellable) { worker.join() } }
         throw e
     } catch (e: Exception) {
         resultLabel = "err"
@@ -163,7 +228,8 @@ internal suspend fun <T> nativeRequest(
     } finally {
         if (startedAt != 0L) {
             val finishedAt = System.nanoTime()
-            val serviceAt = serviceStartedAt.get().takeIf { it != 0L } ?: finishedAt
+            val admissionAt = admittedAt.get().takeIf { it != 0L && it <= finishedAt } ?: finishedAt
+            val serviceAt = serviceStartedAt.get().takeIf { it != 0L && it <= finishedAt } ?: finishedAt
             PerfLog.withOpId(opId) {
                 PerfLog.trace(
                     op = "nativeRequest",
@@ -171,7 +237,11 @@ internal suspend fun <T> nativeRequest(
                     elapsedMs = (System.nanoTime() - startedAt) / 1_000_000,
                     dispatchClass = dispatchClass,
                     result = resultLabel,
-                    detail = "lane=${dispatchClassName(dispatchClass)} " + "queue_wait_ms=${(serviceAt - startedAt) / 1_000_000} " + "service_ms=${(finishedAt - serviceAt) / 1_000_000}",
+                    detail =
+                        "lane=${dispatchClassName(dispatchClass)} queue_wait_ms=${(serviceAt - startedAt) / 1_000_000} " +
+                            "worker_wait_ms=${(serviceAt - admissionAt) / 1_000_000} " +
+                            "admission_wait_ms=${(admissionAt - startedAt) / 1_000_000} " +
+                            "service_ms=${(finishedAt - serviceAt) / 1_000_000}",
                 )
             }
         }

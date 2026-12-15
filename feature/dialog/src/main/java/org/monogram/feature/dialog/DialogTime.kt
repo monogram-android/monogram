@@ -5,6 +5,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 enum class DialogDayKind {
     Today,
@@ -20,6 +21,18 @@ data class DialogDayLabel(
 )
 
 object DialogTime {
+    private const val MAX_FORMATTER_CACHE = 32
+    private val formatters = ConcurrentHashMap<Pair<String, Locale>, DateTimeFormatter>()
+
+    private fun formatter(pattern: String, locale: Locale): DateTimeFormatter {
+        val key = pattern to locale
+        formatters[key]?.let { return it }
+        if (formatters.size >= MAX_FORMATTER_CACHE) {
+            formatters.clear()
+        }
+        return formatters.computeIfAbsent(key) { (p, l) -> DateTimeFormatter.ofPattern(p, l) }
+    }
+
     fun localDate(epochSeconds: Long, zone: ZoneId): LocalDate =
         Instant.ofEpochSecond(epochSeconds.coerceAtLeast(0)).atZone(zone).toLocalDate()
 
@@ -44,11 +57,11 @@ object DialogTime {
         val text = when (kind) {
             DialogDayKind.Today, DialogDayKind.Yesterday -> ""
             DialogDayKind.Weekday ->
-                day.format(DateTimeFormatter.ofPattern("EEEE", locale))
+                day.format(formatter("EEEE", locale))
             DialogDayKind.ThisYear ->
-                day.format(DateTimeFormatter.ofPattern("MMM d", locale))
+                day.format(formatter("MMM d", locale))
             DialogDayKind.OtherYear ->
-                day.format(DateTimeFormatter.ofPattern("MMM d, yyyy", locale))
+                day.format(formatter("MMM d, yyyy", locale))
         }
         return DialogDayLabel(kind, text)
     }
@@ -62,7 +75,7 @@ object DialogTime {
         val pattern = if (use24Hour) "HH:mm" else "h:mm a"
         return Instant.ofEpochSecond(epochSeconds.coerceAtLeast(0))
             .atZone(zone)
-            .format(DateTimeFormatter.ofPattern(pattern, locale))
+            .format(formatter(pattern, locale))
             .replace(' ', '\u00A0')
     }
 }

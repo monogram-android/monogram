@@ -7,6 +7,7 @@ import org.monogram.core.common.AppLog
 import org.monogram.core.common.DebugStats
 import org.monogram.core.common.Outcome
 import org.monogram.core.common.perfOp
+import org.monogram.core.common.telegram.TelegramError
 import org.monogram.core.common.telegram.retryShortFlood
 import org.monogram.core.models.PeerId
 import org.monogram.core.models.Wallpaper
@@ -292,7 +293,7 @@ internal class MediaApi(
                         if (messageId == 0 && raw.contains("no media for chat")) {
                             return@retryShortFlood Outcome.Err("no avatar")
                         }
-                        if (kind == TelegramFileKind.Thumb && isMissingThumbError(raw)) {
+                        if (kind == TelegramFileKind.Thumb && (isMissingThumbError(raw) || raw.contains("no display size", ignoreCase = true))) {
                             return@retryShortFlood Outcome.Err("no downloadable thumb")
                         }
                         if (kind == TelegramFileKind.Display && raw.contains(
@@ -300,7 +301,19 @@ internal class MediaApi(
                                 ignoreCase = true,
                             )
                         ) {
-                            return@retryShortFlood Outcome.Err("no display size")
+                            return@retryShortFlood Outcome.Err(
+                                message = "no display size",
+                                telegram =
+                                    TelegramError(
+                                        httpCode = 0,
+                                        type = if (messageId == 0) "NO_AVATAR" else "NO_THUMB",
+                                        pattern = null,
+                                        argument = null,
+                                        kind = TelegramError.Kind.Media,
+                                        description = "no display size",
+                                        recognized = false,
+                                    ),
+                            )
                         }
                         if (isFileMigrateError(raw)) {
                             return@retryShortFlood Outcome.Err("media deferred")

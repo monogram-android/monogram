@@ -46,6 +46,7 @@ fun rememberSettingsFolderHost(component: FoldersComponent): SettingsFolderHost 
                     state = state,
                     innerPadding = innerPadding,
                     onMove = component::onMoveFolder,
+                    onCommitOrder = component::onCommitFolderOrder,
                     onOpen = component::onEditFolder,
                     onRetry = component::onRefresh,
                 )

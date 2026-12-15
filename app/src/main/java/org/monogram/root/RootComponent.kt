@@ -17,9 +17,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -46,6 +50,7 @@ import org.monogram.feature.auth.AuthComponent
 import org.monogram.feature.chats.AccountMenuItem
 import org.monogram.feature.chats.ChatsComponent
 import org.monogram.feature.dialog.DialogComponent
+import org.monogram.feature.dialog.HISTORY_FIRST_LIMIT
 import org.monogram.feature.dialog.clearDialogMemory
 import org.monogram.feature.dialog.scheduled.ScheduledQueueComponent
 import org.monogram.feature.dialog.ui.stopAudioMessagePlayback
@@ -57,9 +62,10 @@ import org.monogram.feature.settings.SettingsComponent
 import org.monogram.feature.settings.SettingsPage
 import org.monogram.feature.settings.ui.ProxySession
 import org.monogram.network.bridge.BridgedMtprotoClient
-import org.monogram.network.bridge.DurableUpdateBatch
+import org.monogram.network.bridge.DurableUpdateSink
 import org.monogram.network.bridge.MtprotoClient
 import org.monogram.network.bridge.MtprotoUpdate
+import org.monogram.network.bridge.discardPreparedDialogHistory
 import org.monogram.network.http.MediaRepository
 
 class RootComponent(
@@ -86,8 +92,6 @@ class RootComponent(
     private val onBeginAddAccount: suspend () -> PendingAccountAuthorization = { error("Add account unavailable") },
     private val onAdditionalAccountAuthorized: suspend (AuthSession, PendingAccountAuthorization) -> Unit = { _, _ -> },
     private var accountUserIds: List<Long> = emptyList(),
-    private var accountMenuItems: List<AccountMenuItem> = emptyList(),
-    private var accountNeedsSignInIds: Set<Long> = emptySet(),
     private var activeAccountUserId: Long? = null,
     private var activeAccountDcId: Int? = null,
     private val loadAccountMenuItems: (suspend () -> List<AccountMenuItem>)? = null,
@@ -96,7 +100,31 @@ class RootComponent(
     private val onRemoveAccount: suspend (Long) -> Unit = {},
 ) : ComponentContext by componentContext {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val accountMenu =
+        MutableStateFlow<List<AccountMenuItem>?>(
+            if (loadAccountMenuItems == null || accountUserIds.isEmpty()) emptyList() else null,
+        )
+    internal val accountMenuItems = accountMenu.asStateFlow()
+    private var accountMenuJob: Job? = null
     private var pendingAdditionalAuthorization: PendingAccountAuthorization? = null
+
+    internal fun loadAccountMenuAfterDraw() {
+        val load = loadAccountMenuItems ?: return
+        if (accountMenu.value != null || accountMenuJob?.isActive == true) return
+        accountMenuJob = scope.launch {
+            accountMenu.value =
+                try {
+                    load()
+                        .filter { it.userId in accountUserIds }
+                        .map { it.copy(active = it.userId == activeAccountUserId) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    AppLog.warn("account", "account information unavailable")
+                    emptyList()
+                }
+        }
+    }
 
     fun beginAddAccount() {
         scope.launch {
@@ -106,6 +134,7 @@ class RootComponent(
     }
 
     private val navigation = StackNavigation<Config>()
+    private val peerStatusTracker = PeerStatusUpdateTracker()
     private var expiringSession = false
     private var rootForeground =
         lifecycle.state == Lifecycle.State.STARTED || lifecycle.state == Lifecycle.State.RESUMED
@@ -319,12 +348,8 @@ class RootComponent(
         }
     }
 
-    private val durableUpdateSink = warmup?.let(::AccountDurableUpdateSink)
-
-    private suspend fun commitDurableBatch(batch: DurableUpdateBatch): Boolean {
-        if (expiringSession) return false
-        return durableUpdateSink?.commit(batch) ?: false
-    }
+    private val durableUpdateSink = warmup?.let { AccountDurableUpdateSink(it) { !expiringSession } }
+        ?: DurableUpdateSink { false }
 
     init {
         if (startOnHome && accountSwitchDestination != null && bubbleChatId == null) {
@@ -371,7 +396,7 @@ class RootComponent(
         }
         // Message, read-state and delta updates reach the cache only through the
         // durable batch commit; the live collector below must not apply them twice.
-        (client as? BridgedMtprotoClient)?.installDurableUpdateSink(::commitDurableBatch)
+        (client as? BridgedMtprotoClient)?.installDurableUpdateSink(durableUpdateSink)
         scope.launch {
             client.updates().collect { update ->
                 if (expiringSession) return@collect
@@ -388,21 +413,43 @@ class RootComponent(
                         is MtprotoUpdate.ChatsChanged -> {
                             warmup?.upsertChats(update.chats)
                             sessionStore?.upsertPeersFromChats(update.chats)
+                            peerStatusTracker.seedFromChats(update.chats)
                         }
 
                         is MtprotoUpdate.PeerStatus -> {
-                            sessionStore?.updatePeerStatus(
-                                update.userId.value,
-                                update.status,
-                                update.statusAt,
-                            )
+                            val dialogHandlesPeer =
+                                stack.value.items.any {
+                                    (it.configuration as? Config.Dialog)?.chatId == update.userId.value
+                                }
+                            if (peerStatusTracker.recordPeerStatus(
+                                    update.userId.value,
+                                    update.status,
+                                    update.statusAt,
+                                    handledByActiveDialog = dialogHandlesPeer,
+                                )
+                            ) {
+                                sessionStore?.updatePeerStatus(
+                                    update.userId.value,
+                                    update.status,
+                                    update.statusAt,
+                                )
+                            }
                         }
 
                         is MtprotoUpdate.PeerEmojiStatus -> {
-                            sessionStore?.updatePeerEmojiStatus(
-                                update.userId.value,
-                                update.documentId,
-                            )
+                            val dialogHandlesEmoji =
+                                stack.value.items.any { it.instance is Child.Dialog }
+                            if (peerStatusTracker.recordPeerEmojiStatus(
+                                    update.userId.value,
+                                    update.documentId,
+                                    handledByActiveDialog = dialogHandlesEmoji,
+                                )
+                            ) {
+                                sessionStore?.updatePeerEmojiStatus(
+                                    update.userId.value,
+                                    update.documentId,
+                                )
+                            }
                         }
 
                         is MtprotoUpdate.ReadInbox -> {
@@ -595,19 +642,11 @@ class RootComponent(
                             if (expiringSession) return@launch
                             activeAccountUserId = session.userId.value
                             activeAccountDcId = session.dcId
-                            try {
-                                loadAccountMenuItems?.invoke()?.let { items ->
-                                    accountMenuItems = items
-                                    accountUserIds = items.map { it.userId }
-                                    accountNeedsSignInIds = items.filter { it.needsSignIn }
-                                        .mapTo(mutableSetOf()) { it.userId }
-                                }
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                AppLog.warn("account", "account information unavailable")
+                            if (session.userId.value !in accountUserIds) {
+                                accountUserIds = accountUserIds + session.userId.value
                             }
-                            if (expiringSession) return@launch
+                            accountMenuJob?.cancel()
+                            if (loadAccountMenuItems != null) accountMenu.value = null
                             navigation.replaceAll(Config.Home)
                             pendingIncomingShare?.let(::openIncomingShare)
                             startLiveLocations()
@@ -775,6 +814,13 @@ class RootComponent(
 
             is Config.Settings -> {
                 Child.Settings(
+                    folders = FoldersComponent(
+                        componentContext = context,
+                        storeFactory = storeFactory,
+                        client = client,
+                        warmup = warmup,
+                    ),
+                ) {
                     SettingsComponent(
                         componentContext = context,
                         storeFactory = storeFactory,
@@ -788,7 +834,9 @@ class RootComponent(
                         onOpenProfile = ::openProfile,
                         accountUserIds = accountUserIds,
                         activeAccountUserId = activeAccountUserId,
-                        accountNeedsSignInIds = accountNeedsSignInIds,
+                        accountNeedsSignInIds = accountMenu.value.orEmpty()
+                            .filter { it.needsSignIn }
+                            .mapTo(mutableSetOf()) { it.userId },
                         loadAccountDetails = loadAccountDetails,
                         onRemoveAccount = onRemoveAccount,
                         onAddAccount = ::beginAddAccount,
@@ -817,14 +865,8 @@ class RootComponent(
                         openNotifications = config.openNotifications,
                         appUpdate = appUpdate,
                         updatesEnabled = AppUpdate.inAppUpdatesEnabled(BuildConfig.BUILD_TYPE),
-                    ),
-                    folders = FoldersComponent(
-                        componentContext = context,
-                        storeFactory = storeFactory,
-                        client = client,
-                        warmup = warmup,
-                    ),
-                )
+                    )
+                }
             }
         }
     }
@@ -857,9 +899,11 @@ class RootComponent(
         ) : Child()
 
         class Settings(
-            val component: SettingsComponent,
             val folders: FoldersComponent,
-        ) : Child()
+            createComponent: () -> SettingsComponent,
+        ) : Child() {
+            val component: SettingsComponent by lazy(LazyThreadSafetyMode.NONE, createComponent)
+        }
     }
 
     @Serializable
@@ -1000,10 +1044,18 @@ class HomeComponent(
     onOpenSettings: () -> Unit,
     onOpenProxy: () -> Unit = {},
     onOpenFolders: () -> Unit,
-    accountMenuItems: List<AccountMenuItem> = emptyList(),
+    accountMenuItems: StateFlow<List<AccountMenuItem>?>,
     onSwitchAccount: (Long) -> Unit = {},
     onAddAccount: () -> Unit = {},
 ) : ComponentContext by componentContext {
+    private val historyWarmupScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var historyWarmupPeer: PeerId? = null
+    private var historyWarmupJob: Job? = null
+
+    init {
+        lifecycle.doOnDestroy { historyWarmupScope.cancel() }
+    }
+
     val chats = ChatsComponent(
         componentContext = componentContext,
         storeFactory = storeFactory,
@@ -1013,6 +1065,23 @@ class HomeComponent(
         notifications = notificationLocal,
         mediaRepository = mediaRepository,
         onOpenChat = onOpenChat,
+        onWarmChat = { peer, pressed ->
+            if (pressed) {
+                if (historyWarmupPeer != peer || historyWarmupJob?.isActive != true) {
+                    historyWarmupJob?.cancel()
+                    historyWarmupPeer = peer
+                    historyWarmupJob = historyWarmupScope.launch {
+                        withTimeoutOrNull(750L) {
+                            client.getHistoryPageBackground(peer, HISTORY_FIRST_LIMIT, 0, 0, 0)
+                        }
+                    }
+                }
+            } else if (historyWarmupPeer == peer) {
+                client.discardPreparedDialogHistory()
+                historyWarmupJob?.cancel()
+                historyWarmupPeer = null
+            }
+        },
         onOpenProfile = onOpenProfile,
         onOpenSelfProfile = { onOpenProfile(PeerId(0L)) },
         onOpenSettings = onOpenSettings,
@@ -1023,4 +1092,54 @@ class HomeComponent(
         onAddAccount = onAddAccount,
     )
     val folders = FoldersComponent(componentContext, storeFactory, client, warmup)
+}
+
+internal class PeerStatusUpdateTracker(
+    private val maxEntries: Int = 512,
+) {
+    private val statuses = object : LinkedHashMap<Long, Pair<String?, Long?>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Pair<String?, Long?>>): Boolean =
+            size > maxEntries
+    }
+    private val emojiStatuses = object : LinkedHashMap<Long, Long?>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Long?>): Boolean =
+            size > maxEntries
+    }
+
+    @Synchronized
+    fun seedFromChats(chats: List<org.monogram.core.models.Chat>) {
+        chats.forEach { chat ->
+            val id = chat.id.value
+            if (chat.peerStatus != null || chat.peerStatusAt != null) {
+                statuses[id] = chat.peerStatus to chat.peerStatusAt
+            }
+            if (chat.emojiStatusDocumentId != null) {
+                emojiStatuses[id] = chat.emojiStatusDocumentId
+            }
+        }
+    }
+
+    @Synchronized
+    fun recordPeerStatus(
+        userId: Long,
+        status: String?,
+        statusAt: Long?,
+        handledByActiveDialog: Boolean,
+    ): Boolean {
+        val next = status to statusAt
+        if (statuses.containsKey(userId) && statuses[userId] == next) return false
+        statuses[userId] = next
+        return !handledByActiveDialog
+    }
+
+    @Synchronized
+    fun recordPeerEmojiStatus(
+        userId: Long,
+        documentId: Long?,
+        handledByActiveDialog: Boolean,
+    ): Boolean {
+        if (emojiStatuses.containsKey(userId) && emojiStatuses[userId] == documentId) return false
+        emojiStatuses[userId] = documentId
+        return !handledByActiveDialog
+    }
 }

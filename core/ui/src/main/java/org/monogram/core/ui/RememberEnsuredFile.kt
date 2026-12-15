@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -45,9 +46,28 @@ fun rememberStrippedPreview(
     return cached
 }
 
+internal suspend fun resolveOrEnsureFile(
+    demand: Boolean,
+    resolve: () -> File?,
+    ensure: suspend () -> File?,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+): File? {
+    repeat(if (demand) 3 else 1) { attempt ->
+        val resolved = withContext(ioDispatcher) { resolve() }
+        if (resolved != null) return resolved
+        if (!demand) return null
+        val fetched = withContext(ioDispatcher) { ensure() }
+        if (fetched != null) return fetched
+        if (attempt < 2) delay(400L * (attempt + 1))
+    }
+    return null
+}
+
 /**
  * Resolves a local media file, then keeps it in sync when [generation] changes
  * (a download finished elsewhere, e.g. another row or prefetch).
+ * [identity] must include the owning media repository as well as the media key,
+ * so switching accounts resets the file and cancels the previous owner's work.
  */
 @Composable
 fun rememberEnsuredFile(
@@ -57,25 +77,14 @@ fun rememberEnsuredFile(
     ensure: suspend () -> File?,
     demand: Boolean = true,
 ): File? {
-    var file by remember(identity) { mutableStateOf(resolve()) }
+    var file by remember(identity) { mutableStateOf<File?>(null) }
     LaunchedEffect(identity, generation, demand) {
-        if (!demand) {
-            file = resolve()
-            return@LaunchedEffect
-        }
-        repeat(3) { attempt ->
-            val resolved = resolve()
-            if (resolved != null) {
-                file = resolved
-                return@LaunchedEffect
-            }
-            val fetched = ensure()
-            if (fetched != null) {
-                file = fetched
-                return@LaunchedEffect
-            }
-            if (attempt < 2) delay(400L * (attempt + 1))
-        }
+        file =
+            resolveOrEnsureFile(
+                demand = demand,
+                resolve = resolve,
+                ensure = ensure,
+            )
     }
     rememberFileLease(file)
     return file

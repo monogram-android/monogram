@@ -5,6 +5,16 @@ pub struct HistoryPageDto {
     pub next_offset_id: Option<i32>,
 }
 
+impl From<mono_proto_client::dispatch::HistoryPageDto> for HistoryPageDto {
+    fn from(page: mono_proto_client::dispatch::HistoryPageDto) -> Self {
+        Self {
+            messages: page.messages,
+            raw_count: page.raw_count as u64,
+            next_offset_id: page.next_offset_id,
+        }
+    }
+}
+
 pub type InstantViewDto = mono_proto_messages::instant_view::InstantViewDto;
 
 pub type WallpaperDto = mono_proto_media::wallpaper::WallpaperDto;
@@ -235,6 +245,8 @@ pub struct DialogsPageDto {
     /// Absent when there is no advancing Telegram offset.
     pub next_cursor: Option<DialogsCursorDto>,
     pub is_slice: bool,
+    #[uniffi(default = None)]
+    pub archive_unread_chats: Option<i32>,
 }
 
 pub type FolderDto = mono_proto_types::dto::FolderDto;
@@ -256,6 +268,16 @@ pub struct FolderDto {
     pub emoticon: String,
     /// `dialogFilter.pinned_peers`, distinct from include peers in [chat_ids].
     pub pinned_chat_ids: Vec<i64>,
+    #[uniffi(default = false)]
+    pub shared: bool,
+}
+
+pub type PeerReactionPolicy = mono_proto_types::dto::PeerReactionPolicy;
+
+#[uniffi::remote(Enum)]
+pub enum PeerReactionPolicy {
+    All { allow_custom: bool },
+    Only(Vec<ReactionChoiceDto>),
 }
 
 pub type ProfileDto = mono_proto_types::dto::ProfileDto;
@@ -275,6 +297,8 @@ pub struct ProfileDto {
     pub status_at: Option<i64>,
     /// Compact JSON of extra profile facts (members, phone, badges). Never log.
     pub extra_json: Option<String>,
+    #[uniffi(default = None)]
+    pub reaction_policy: Option<PeerReactionPolicy>,
 }
 
 pub type MessageDto = mono_proto_types::message::MessageDto;
@@ -344,6 +368,10 @@ pub struct MessageDto {
     pub reply_sender_name: Option<String>,
     #[uniffi(default = None)]
     pub reply_media_kind: Option<String>,
+    #[uniffi(default = None)]
+    pub is_rich: Option<bool>,
+    #[uniffi(default = None)]
+    pub reply_quote_offset: Option<i32>,
 }
 
 pub type DialogPreviewCache = mono_proto_types::message::DialogPreviewCache;
@@ -543,6 +571,16 @@ pub struct CloudDraft {
     pub date: i32,
     pub no_webpage: bool,
     pub has_unsupported_content: bool,
+    #[uniffi(default = None)]
+    pub rich_message: Option<Box<CloudRichDraft>>,
+}
+
+pub type CloudRichDraft = mono_proto_types::events::CloudRichDraft;
+
+#[uniffi::remote(Record)]
+pub struct CloudRichDraft {
+    pub layer: u32,
+    pub tl: Vec<u8>,
 }
 
 pub type ChecklistTextEditDto = mono_proto_client::checklists::ChecklistTextEditDto;
@@ -654,6 +692,13 @@ pub enum UpdateEventDto {
     },
     Ignored {
         kind: String,
+    },
+    FolderChanged {
+        id: i32,
+        folder: Option<FolderDto>,
+    },
+    FolderOrderChanged {
+        order: Vec<i32>,
     },
 }
 

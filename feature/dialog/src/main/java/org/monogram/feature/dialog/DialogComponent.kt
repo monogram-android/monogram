@@ -193,11 +193,11 @@ class DialogComponent(
                 }
             }
         }
-        lifecycle.doOnStart { client.setDialogForeground(true) }
-        lifecycle.doOnStop { client.setDialogForeground(false) }
+        lifecycle.doOnStart { client.setVisibleDialog(chatId) }
+        lifecycle.doOnStop { client.clearVisibleDialog(chatId) }
         lifecycle.doOnDestroy {
             warmup?.clearOpenChat(chatId.value)
-            client.setDialogForeground(false)
+            client.clearVisibleDialog(chatId)
             mediaPreloader.close()
             pickerPreloader.close()
             preloadScope.cancel()

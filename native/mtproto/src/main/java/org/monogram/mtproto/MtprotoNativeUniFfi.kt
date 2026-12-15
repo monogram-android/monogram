@@ -49,6 +49,7 @@ import uniffi.monogram_mtproto.apiLayer as nativeApiLayer
 import uniffi.monogram_mtproto.appendTodoItems as nativeAppendTodoItems
 import uniffi.monogram_mtproto.checkPassword as nativeCheckPassword
 import uniffi.monogram_mtproto.clearActiveDialog as nativeClearActiveDialog
+import uniffi.monogram_mtproto.setVisibleUpdateDialog as nativeSetVisibleUpdateDialog
 import uniffi.monogram_mtproto.clearProxy as nativeClearProxy
 import uniffi.monogram_mtproto.clientApiId as nativeClientApiId
 import uniffi.monogram_mtproto.clientExists as nativeClientExists
@@ -82,6 +83,7 @@ import uniffi.monogram_mtproto.getCommonChats as nativeGetCommonChats
 import uniffi.monogram_mtproto.getDeviceSessions as nativeGetDeviceSessions
 import uniffi.monogram_mtproto.getDiscussionMessage as nativeGetDiscussionMessage
 import uniffi.monogram_mtproto.getEmojiStickers as nativeGetEmojiStickers
+import uniffi.monogram_mtproto.getFolderDialogs as nativeGetFolderDialogs
 import uniffi.monogram_mtproto.getFolders as nativeGetFolders
 import uniffi.monogram_mtproto.getForumTopics as nativeGetForumTopics
 import uniffi.monogram_mtproto.getForumTopicsById as nativeGetForumTopicsById
@@ -131,6 +133,7 @@ import uniffi.monogram_mtproto.readMessageContents as nativeReadMessageContents
 import uniffi.monogram_mtproto.readReactions as nativeReadReactions
 import uniffi.monogram_mtproto.registerDevice as nativeRegisterDevice
 import uniffi.monogram_mtproto.replaceUploadedMedia as nativeReplaceUploadedMedia
+import uniffi.monogram_mtproto.requestBackgroundUpdateDifference as nativeRequestBackgroundUpdateDifference
 import uniffi.monogram_mtproto.resendAuthCode as nativeResendAuthCode
 import uniffi.monogram_mtproto.resetNotifySettings as nativeResetNotifySettings
 import uniffi.monogram_mtproto.resolveUsername as nativeResolveUsername
@@ -161,6 +164,7 @@ import uniffi.monogram_mtproto.setTyping as nativeSetTyping
 import uniffi.monogram_mtproto.signIn as nativeSignIn
 import uniffi.monogram_mtproto.startUpdates as nativeStartUpdates
 import uniffi.monogram_mtproto.summarizeMessageText as nativeSummarizeMessageText
+import uniffi.monogram_mtproto.suspendSettledBackgroundUpdates as nativeSuspendSettledBackgroundUpdates
 import uniffi.monogram_mtproto.togglePeerTextTranslations as nativeTogglePeerTextTranslations
 import uniffi.monogram_mtproto.toggleTodoCompleted as nativeToggleTodoCompleted
 import uniffi.monogram_mtproto.translateMessageTexts as nativeTranslateMessageTexts
@@ -187,11 +191,9 @@ object MtprotoNativeUniFfi : MtprotoNative {
         hash: Long,
     ) = nativeRevokeDeviceSession(handle.toULong(), hash)
 
-    override fun passkeysEnabled(handle: Long) =
-        uniffi.monogram_mtproto.passkeysEnabled(handle.toULong())
+    override fun passkeysEnabled(handle: Long) = uniffi.monogram_mtproto.passkeysEnabled(handle.toULong())
 
-    override fun initPasskeyLogin(handle: Long) =
-        uniffi.monogram_mtproto.initPasskeyLogin(handle.toULong())
+    override fun initPasskeyLogin(handle: Long) = uniffi.monogram_mtproto.initPasskeyLogin(handle.toULong())
 
     override fun finishPasskeyLogin(
         handle: Long,
@@ -200,8 +202,7 @@ object MtprotoNativeUniFfi : MtprotoNative {
         authKeyId: Long,
     ) = uniffi.monogram_mtproto.finishPasskeyLogin(handle.toULong(), credential, dcId, authKeyId)
 
-    override fun initPasskeyRegistration(handle: Long) =
-        uniffi.monogram_mtproto.initPasskeyRegistration(handle.toULong())
+    override fun initPasskeyRegistration(handle: Long) = uniffi.monogram_mtproto.initPasskeyRegistration(handle.toULong())
 
     override fun registerPasskey(
         handle: Long,
@@ -215,11 +216,9 @@ object MtprotoNativeUniFfi : MtprotoNative {
         id: String,
     ) = uniffi.monogram_mtproto.deletePasskey(handle.toULong(), id)
 
-    override fun exportLoginToken(handle: Long) =
-        uniffi.monogram_mtproto.exportLoginToken(handle.toULong())
+    override fun exportLoginToken(handle: Long) = uniffi.monogram_mtproto.exportLoginToken(handle.toULong())
 
-    override fun pollLoginToken(handle: Long) =
-        uniffi.monogram_mtproto.pollLoginToken(handle.toULong())
+    override fun pollLoginToken(handle: Long) = uniffi.monogram_mtproto.pollLoginToken(handle.toULong())
 
     override fun downloadMessageMediaChecked(
         handle: Long,
@@ -255,22 +254,18 @@ object MtprotoNativeUniFfi : MtprotoNative {
             offset,
         )
 
-    override fun createRequestControl(): Long =
-        uniffi.monogram_mtproto.createRequestControl().toLong()
+    override fun createRequestControl(): Long = uniffi.monogram_mtproto.createRequestControl().toLong()
 
-    override fun bindRequestControl(id: Long): Long =
-        uniffi.monogram_mtproto.bindRequestControl(id.toULong()).toLong()
+    override fun bindRequestControl(id: Long): Long = uniffi.monogram_mtproto.bindRequestControl(id.toULong()).toLong()
 
-    override fun cancelRequestControl(id: Long) =
-        uniffi.monogram_mtproto.cancelRequestControl(id.toULong())
+    override fun cancelRequestControl(id: Long) = uniffi.monogram_mtproto.cancelRequestControl(id.toULong())
 
     override fun promoteRequestControl(
         id: Long,
         dispatchClass: Int,
     ) = uniffi.monogram_mtproto.promoteRequestControl(id.toULong(), dispatchClass)
 
-    override fun releaseRequestControl(id: Long) =
-        uniffi.monogram_mtproto.releaseRequestControl(id.toULong())
+    override fun releaseRequestControl(id: Long) = uniffi.monogram_mtproto.releaseRequestControl(id.toULong())
 
     override fun setDispatchClass(classId: Int) = uniffi.monogram_mtproto.setDispatchClass(classId)
 
@@ -456,6 +451,11 @@ object MtprotoNativeUniFfi : MtprotoNative {
 
     override fun getFolders(handle: Long): List<FolderDto> = nativeGetFolders(handle.toULong())
 
+    override fun getFolderDialogs(
+        handle: Long,
+        ids: List<Long>,
+    ): List<ChatDto> = nativeGetFolderDialogs(handle.toULong(), ids)
+
     override fun updateFolder(
         handle: Long,
         folder: FolderDto,
@@ -499,8 +499,22 @@ object MtprotoNativeUniFfi : MtprotoNative {
         limit: Int,
         offsetId: Int,
         addOffset: Int,
-    ): List<MessageDto> =
-        nativeGetReplies(handle.toULong(), chatId, msgId, limit, offsetId, addOffset)
+    ): List<MessageDto> = nativeGetReplies(handle.toULong(), chatId, msgId, limit, offsetId, addOffset)
+
+    override fun getNewerHistoryPage(
+        handle: Long,
+        chatId: Long,
+        limit: Int,
+        offsetId: Int,
+    ) = uniffi.monogram_mtproto.getNewerHistoryPage(handle.toULong(), chatId, limit, offsetId)
+
+    override fun getNewerRepliesPage(
+        handle: Long,
+        chatId: Long,
+        msgId: Int,
+        limit: Int,
+        offsetId: Int,
+    ) = uniffi.monogram_mtproto.getNewerRepliesPage(handle.toULong(), chatId, msgId, limit, offsetId)
 
     override fun getForumTopics(
         handle: Long,
@@ -509,8 +523,7 @@ object MtprotoNativeUniFfi : MtprotoNative {
         offsetId: Int,
         offsetTopic: Int,
         limit: Int,
-    ): ForumTopicsPageDto =
-        nativeGetForumTopics(handle.toULong(), chatId, offsetDate, offsetId, offsetTopic, limit)
+    ): ForumTopicsPageDto = nativeGetForumTopics(handle.toULong(), chatId, offsetDate, offsetId, offsetTopic, limit)
 
     override fun getForumTopicsById(
         handle: Long,
@@ -533,8 +546,7 @@ object MtprotoNativeUniFfi : MtprotoNative {
         offsetId: Int,
         offsetPeerId: Long,
         folderId: Int,
-    ): List<ChatDto> =
-        nativeLoadMoreChats(handle.toULong(), offsetDate, offsetId, offsetPeerId, folderId)
+    ): List<ChatDto> = nativeLoadMoreChats(handle.toULong(), offsetDate, offsetId, offsetPeerId, folderId)
 
     override fun loadMoreChatsPage(
         handle: Long,
@@ -542,8 +554,7 @@ object MtprotoNativeUniFfi : MtprotoNative {
         offsetId: Int,
         offsetPeerId: Long,
         folderId: Int,
-    ): DialogsPageDto =
-        nativeLoadMoreChatsPage(handle.toULong(), offsetDate, offsetId, offsetPeerId, folderId)
+    ): DialogsPageDto = nativeLoadMoreChatsPage(handle.toULong(), offsetDate, offsetId, offsetPeerId, folderId)
 
     override fun searchMessages(
         handle: Long,
@@ -659,8 +670,7 @@ object MtprotoNativeUniFfi : MtprotoNative {
         msgId: Int,
     ): OutboxReadDto = nativeGetOutboxReadDate(handle.toULong(), chatId, msgId)
 
-    override fun getReadReceiptConfig(handle: Long): ReadReceiptConfigDto =
-        nativeGetReadReceiptConfig(handle.toULong())
+    override fun getReadReceiptConfig(handle: Long): ReadReceiptConfigDto = nativeGetReadReceiptConfig(handle.toULong())
 
     override fun importContacts(
         handle: Long,
@@ -783,15 +793,13 @@ object MtprotoNativeUniFfi : MtprotoNative {
     override fun getScheduledHistory(
         handle: Long,
         chatId: Long,
-    ): List<uniffi.monogram_mtproto.ScheduledMessageDto> =
-        uniffi.monogram_mtproto.getScheduledHistory(handle.toULong(), chatId)
+    ): List<uniffi.monogram_mtproto.ScheduledMessageDto> = uniffi.monogram_mtproto.getScheduledHistory(handle.toULong(), chatId)
 
     override fun getScheduledMessages(
         handle: Long,
         chatId: Long,
         ids: List<Int>,
-    ): List<uniffi.monogram_mtproto.ScheduledMessageDto> =
-        uniffi.monogram_mtproto.getScheduledMessages(handle.toULong(), chatId, ids)
+    ): List<uniffi.monogram_mtproto.ScheduledMessageDto> = uniffi.monogram_mtproto.getScheduledMessages(handle.toULong(), chatId, ids)
 
     override fun sendScheduledMessages(
         handle: Long,
@@ -877,8 +885,7 @@ object MtprotoNativeUniFfi : MtprotoNative {
         messageId: Int,
         expectedKey: String,
         item: UploadItemDto,
-    ): MessageDto =
-        nativeReplaceUploadedMedia(handle.toULong(), chatId, messageId, expectedKey, item)
+    ): MessageDto = nativeReplaceUploadedMedia(handle.toULong(), chatId, messageId, expectedKey, item)
 
     override fun sendUploadedMedia(
         handle: Long,
@@ -962,8 +969,7 @@ object MtprotoNativeUniFfi : MtprotoNative {
         messageIds: List<Int>,
         toChatId: Long,
         dropAuthor: Boolean,
-    ): List<MessageDto> =
-        nativeForwardMessages(handle.toULong(), fromChatId, messageIds, toChatId, dropAuthor)
+    ): List<MessageDto> = nativeForwardMessages(handle.toULong(), fromChatId, messageIds, toChatId, dropAuthor)
 
     override fun deleteMessage(
         handle: Long,
@@ -1005,8 +1011,7 @@ object MtprotoNativeUniFfi : MtprotoNative {
         addOffset: Int,
         limit: Int,
         topMsgId: Int,
-    ): List<MessageDto> =
-        nativeGetUnreadMentions(handle.toULong(), chatId, offsetId, addOffset, limit, topMsgId)
+    ): List<MessageDto> = nativeGetUnreadMentions(handle.toULong(), chatId, offsetId, addOffset, limit, topMsgId)
 
     override fun readMentions(
         handle: Long,
@@ -1023,8 +1028,7 @@ object MtprotoNativeUniFfi : MtprotoNative {
         addOffset: Int,
         limit: Int,
         topMsgId: Int,
-    ): List<MessageDto> =
-        nativeGetUnreadReactions(handle.toULong(), chatId, offsetId, addOffset, limit, topMsgId)
+    ): List<MessageDto> = nativeGetUnreadReactions(handle.toULong(), chatId, offsetId, addOffset, limit, topMsgId)
 
     override fun readReactions(
         handle: Long,
@@ -1192,6 +1196,12 @@ object MtprotoNativeUniFfi : MtprotoNative {
         nativeStartUpdates(handle.toULong())
     }
 
+    override fun suspendSettledBackgroundUpdates(handle: Long): Long? =
+        nativeSuspendSettledBackgroundUpdates(handle.toULong())?.toLong()
+
+    override fun requestBackgroundUpdateDifference(handle: Long): Boolean =
+        nativeRequestBackgroundUpdateDifference(handle.toULong())
+
     override fun updateLazySyncConfig(
         handle: Long,
         lazy: Boolean,
@@ -1204,14 +1214,16 @@ object MtprotoNativeUniFfi : MtprotoNative {
         nativeClearActiveDialog(handle.toULong())
     }
 
+    override fun setVisibleUpdateDialog(handle: Long, peerId: Long?) {
+        nativeSetVisibleUpdateDialog(handle.toULong(), peerId)
+    }
+
     override fun drainUpdates(handle: Long): List<UpdateEventDto> =
         nativeDrainUpdates(handle.toULong()).let { it.batches.flatMap { batch -> batch.events } + it.liveEvents }
 
-    override fun drainUpdateBatches(handle: Long): UpdateDrainDto =
-        nativeDrainUpdates(handle.toULong())
+    override fun drainUpdateBatches(handle: Long): UpdateDrainDto = nativeDrainUpdates(handle.toULong())
 
-    override fun pendingUpdateBatches(handle: Long): List<UpdateBatchDto> =
-        nativePendingUpdateBatches(handle.toULong())
+    override fun pendingUpdateBatches(handle: Long): List<UpdateBatchDto> = nativePendingUpdateBatches(handle.toULong())
 
     override fun acknowledgeUpdateBatch(
         handle: Long,
@@ -1297,8 +1309,7 @@ object MtprotoNativeUniFfi : MtprotoNative {
         botId: Long,
         query: String,
         offset: String,
-    ): InlineBotResultsDto =
-        nativeGetInlineBotResults(handle.toULong(), chatId, botId, query, offset)
+    ): InlineBotResultsDto = nativeGetInlineBotResults(handle.toULong(), chatId, botId, query, offset)
 
     override fun sendInlineBotResult(
         handle: Long,
@@ -1317,16 +1328,14 @@ object MtprotoNativeUniFfi : MtprotoNative {
             topMsgId,
         )
 
-    override fun getSavedGifs(handle: Long): List<SavedGifDto> =
-        nativeGetSavedGifs(handle.toULong())
+    override fun getSavedGifs(handle: Long): List<SavedGifDto> = nativeGetSavedGifs(handle.toULong())
 
     override fun getBotCallbackAnswer(
         handle: Long,
         chatId: Long,
         messageId: Int,
         dataHex: String,
-    ): BotCallbackAnswerDto =
-        nativeGetBotCallbackAnswer(handle.toULong(), chatId, messageId, dataHex)
+    ): BotCallbackAnswerDto = nativeGetBotCallbackAnswer(handle.toULong(), chatId, messageId, dataHex)
 
     override fun toggleTodoCompleted(
         handle: Long,
@@ -1453,27 +1462,23 @@ object MtprotoNativeUniFfi : MtprotoNative {
         documentId: Long,
     ): Boolean = nativeCustomEmojiIsFree(handle.toULong(), documentId)
 
-    override fun getRecentReactions(handle: Long): List<ReactionChoiceDto> =
-        nativeGetRecentReactions(handle.toULong())
+    override fun getRecentReactions(handle: Long): List<ReactionChoiceDto> = nativeGetRecentReactions(handle.toULong())
 
-    override fun getUpdatesState(handle: Long): UpdatesStateDto =
-        nativeGetUpdatesState(handle.toULong())
+    override fun getUpdatesState(handle: Long): UpdatesStateDto = nativeGetUpdatesState(handle.toULong())
 
     override fun getTextToolsAvailability(
         handle: Long,
         chatId: Long,
     ): TextToolsAvailabilityDto = nativeGetTextToolsAvailability(handle.toULong(), chatId)
 
-    override fun getTextToolsConfig(handle: Long): TextToolsConfigDto =
-        nativeGetTextToolsConfig(handle.toULong())
+    override fun getTextToolsConfig(handle: Long): TextToolsConfigDto = nativeGetTextToolsConfig(handle.toULong())
 
     override fun translateMessageTexts(
         handle: Long,
         chatId: Long,
         messageIds: List<Int>,
         toLang: String,
-    ): List<TextToolTextDto> =
-        nativeTranslateMessageTexts(handle.toULong(), chatId, messageIds, toLang)
+    ): List<TextToolTextDto> = nativeTranslateMessageTexts(handle.toULong(), chatId, messageIds, toLang)
 
     override fun translateTexts(
         handle: Long,
@@ -1487,8 +1492,7 @@ object MtprotoNativeUniFfi : MtprotoNative {
         messageId: Int,
         toLang: String?,
         tone: String?,
-    ): TextToolTextDto =
-        nativeSummarizeMessageText(handle.toULong(), chatId, messageId, toLang, tone)
+    ): TextToolTextDto = nativeSummarizeMessageText(handle.toULong(), chatId, messageId, toLang, tone)
 
     override fun composeTextWithAi(
         handle: Long,
@@ -1497,11 +1501,9 @@ object MtprotoNativeUniFfi : MtprotoNative {
         emojify: Boolean,
         toLang: String?,
         tone: String?,
-    ): AiTextResultDto =
-        nativeComposeTextWithAi(handle.toULong(), text, proofread, emojify, toLang, tone)
+    ): AiTextResultDto = nativeComposeTextWithAi(handle.toULong(), text, proofread, emojify, toLang, tone)
 
-    override fun getAiTextTones(handle: Long): List<AiTextToneDto> =
-        nativeGetAiTextTones(handle.toULong())
+    override fun getAiTextTones(handle: Long): List<AiTextToneDto> = nativeGetAiTextTones(handle.toULong())
 
     override fun togglePeerTextTranslations(
         handle: Long,
@@ -1517,8 +1519,7 @@ object MtprotoNativeUniFfi : MtprotoNative {
         prompt: String,
         emojiId: Long,
         displayAuthor: Boolean,
-    ): AiTextToneDto =
-        nativeCreateAiTextTone(handle.toULong(), title, prompt, emojiId, displayAuthor)
+    ): AiTextToneDto = nativeCreateAiTextTone(handle.toULong(), title, prompt, emojiId, displayAuthor)
 
     override fun updateAiTextTone(
         handle: Long,
@@ -1527,8 +1528,7 @@ object MtprotoNativeUniFfi : MtprotoNative {
         prompt: String,
         emojiId: Long,
         displayAuthor: Boolean,
-    ): AiTextToneDto =
-        nativeUpdateAiTextTone(handle.toULong(), key, title, prompt, emojiId, displayAuthor)
+    ): AiTextToneDto = nativeUpdateAiTextTone(handle.toULong(), key, title, prompt, emojiId, displayAuthor)
 
     override fun saveAiTextTone(
         handle: Long,

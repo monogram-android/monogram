@@ -30,6 +30,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.monogram.core.common.AppLog
 import org.monogram.core.common.DebugLog
 import org.monogram.core.common.DebugStats
@@ -84,6 +85,7 @@ import org.monogram.push.FcmIngressTiming
 import org.monogram.push.NotificationPresenter
 import org.monogram.push.PushCoordinator
 import org.monogram.push.SharedPushSecret
+import org.monogram.push.startupPushOwner
 import org.monogram.root.AccountDurableUpdateSink
 import org.monogram.root.CloudDraftSync
 import org.monogram.root.LiveLocationRuntime
@@ -230,7 +232,7 @@ class MonogramApp : Application() {
     private var bootstrapMediaRepository: MediaRepository? = null
 
     private val ready = CompletableDeferred<Unit>()
-    private val pushReady = CompletableDeferred<Unit>()
+    private val pushReady = StartupPushReadiness()
     private var downloadSettingsJob: Job? = null
     private val accountLiveLocations = mutableMapOf<BridgedMtprotoClient, LiveLocationRuntime>()
     internal val liveLocations: LiveLocationRuntime
@@ -290,7 +292,10 @@ class MonogramApp : Application() {
             }
     }
 
-    private suspend fun startAccountPushes(readyUserIds: Set<Long>? = null) {
+    private suspend fun startAccountPushes(
+        readyUserIds: Set<Long>? = null,
+        reregister: Boolean = true,
+    ) {
         accountRuntimeManager.all().forEach { runtime ->
             val userId = runtime.account.userId
             if (readyUserIds != null && userId !in readyUserIds) return@forEach
@@ -338,7 +343,7 @@ class MonogramApp : Application() {
                 AppLog.warn("push", "account push setup unavailable")
             }
         }
-        accountPushes.values.toList().forEach(PushCoordinator::requestReregister)
+        if (reregister) accountPushes.values.toList().forEach(PushCoordinator::requestReregister)
     }
 
     data class PendingAccountAuthorization(
@@ -385,12 +390,13 @@ class MonogramApp : Application() {
         var accountClient: BridgedMtprotoClient? = null
         var runtimeAdopted = false
         try {
-            val account = withContext(Dispatchers.IO) {
-                sessionPath.parentFile?.mkdirs()
-                pending.client.close()
-                MtprotoNativeLoader.promoteSession(pending.sessionPath, sessionPath)
-                accountRegistry.ensure(session, activate = false)
-            }
+            val account =
+                withContext(Dispatchers.IO) {
+                    sessionPath.parentFile?.mkdirs()
+                    pending.client.close()
+                    MtprotoNativeLoader.promoteSession(pending.sessionPath, sessionPath)
+                    accountRegistry.ensure(session, activate = false)
+                }
             check(account.sessionPath == sessionPath) { "Promoted session path mismatch" }
             val database = DatabaseProvider.get(this, account.userId)
             val accountSessionStore = SessionMetadataStore(database)
@@ -600,7 +606,10 @@ class MonogramApp : Application() {
         applyDownloadSettingsToClient(runtime.client, DownloadSettings.state.value)
         settingsScope.launch {
             val premium = runtime.sessionStore.readPremium()
-            if (runtime.isValid() && client === runtime.client) DownloadSettings.setPremium(premium)
+            if (runtime.isValid() && client === runtime.client) {
+                DownloadSettings.setPremium(premium)
+                applyDownloadSettingsToClient(runtime.client, DownloadSettings.state.value, isPremium = premium)
+            }
         }
     }
 
@@ -717,14 +726,45 @@ class MonogramApp : Application() {
             }
         }
 
-    fun awaitPushReadyBlocking(timeoutMs: Long = 20_000L): Boolean =
+    fun awaitPushReadyBlocking(timeoutMs: Long = 20_000L): Boolean = awaitFcmReadyBlocking(null, timeoutMs)
+
+    internal fun awaitFcmReadyBlocking(
+        payload: String?,
+        timeoutMs: Long,
+    ): Boolean =
         runBlocking {
             try {
-                withTimeout(timeoutMs) { pushReady.await() }
-                true
+                withTimeoutOrNull(timeoutMs) {
+                    val owner =
+                        if (payload != null && !pushReady.isComplete) {
+                            ready.await()
+                            withContext(Dispatchers.IO) { startupPushOwner(payload) }
+                        } else {
+                            null
+                        }
+                    pushReady.await(owner)
+                    true
+                } ?: false
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
                 false
             }
+        }
+
+    private fun startupPushOwner(payload: String): Long? =
+        try {
+            val secret = sharedPushSecret.readExisting()
+            if (secret == null) {
+                null
+            } else {
+                startupPushOwner(payload) { cipher -> client.decryptPushPayload(secret, cipher) }
+                    ?.takeIf { accountRegistry.get(it) != null }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
         }
 
     fun launchWhenReady(block: suspend () -> Unit): Job =
@@ -741,18 +781,20 @@ class MonogramApp : Application() {
 
     private fun startObservingDownloadSettings() {
         downloadSettingsJob?.cancel()
-        downloadSettingsJob = observeDownloadSettingsConcurrency(
-            scope = settingsScope,
-            states = DownloadSettings.state,
-            clients = {
-                val active = if (::accountRuntimeManager.isInitialized) {
-                    accountRuntimeManager.all().map { it.client }
-                } else {
-                    emptyList()
-                }
-                active.ifEmpty { listOf(client) }
-            },
-        )
+        downloadSettingsJob =
+            observePerAccountDownloadSettingsConcurrency(
+                scope = settingsScope,
+                states = DownloadSettings.state,
+                clients = { state ->
+                    val active =
+                        if (::accountRuntimeManager.isInitialized) {
+                            accountRuntimeManager.all().map { it.client to it.sessionStore.readPremium() }
+                        } else {
+                            emptyList()
+                        }
+                    active.ifEmpty { listOf(client to state.premium) }
+                },
+            )
     }
 
     private fun createMediaRepository(
@@ -921,15 +963,15 @@ class MonogramApp : Application() {
                         accountRuntimeManager.wakeUpdatesOnReconnect()
                     }
                 }
-                pushReady.complete(Unit)
+                pushReady.complete()
             } catch (cancelled: CancellationException) {
                 ready.completeExceptionally(cancelled)
-                pushReady.completeExceptionally(cancelled)
+                pushReady.complete(cancelled)
                 throw cancelled
             } catch (error: Throwable) {
                 AppLog.warn("startup", "init failed")
                 ready.completeExceptionally(error)
-                pushReady.completeExceptionally(error)
+                pushReady.complete(error)
             }
         }
         PerfLog.mark("app:onCreate", PerfLog.nowMs() - startedAt)
@@ -1275,17 +1317,27 @@ class MonogramApp : Application() {
                                             "account storage unavailable",
                                         )
                                     },
+                                    preferredUserId = { pushReady.preferredOwner },
                                 ) { account ->
                                     val runtime = accountRuntimeManager.open(account)
                                     runtime.client.installDurableUpdateSink(
                                         AccountDurableUpdateSink(runtime.warmup),
                                     )
                                     if (runtime.client !== client) {
-                                        applyDownloadSettingsToClient(runtime.client, DownloadSettings.state.value)
+                                        val premium = runtime.sessionStore.readPremium()
+                                        applyDownloadSettingsToClient(
+                                            runtime.client,
+                                            DownloadSettings.state.value,
+                                            isPremium = premium,
+                                        )
+                                    }
+                                    startAccountPushes(setOf(account.userId), reregister = false)
+                                    if (pushRouter.coordinator(account.userId) != null) {
+                                        pushReady.markOwnerReady(account.userId)
                                     }
                                 }
-                            startAccountPushes(ready)
-                            pushReady.complete(Unit)
+                            accountPushes.values.toList().forEach(PushCoordinator::requestReregister)
+                            pushReady.complete()
                             ready
                         }
                     accountRuntimeManager.startAll(readyUserIds)
@@ -1370,8 +1422,9 @@ internal suspend fun installAndApplyDownloadSettings(
 internal fun applyDownloadSettingsToClient(
     targetClient: MtprotoClient,
     state: DownloadState,
+    isPremium: Boolean = state.premium,
 ) {
-    targetClient.applyDownloadConcurrency(state.effectiveLanes, state.parts)
+    targetClient.applyDownloadConcurrency(state.effectiveLanesFor(isPremium), state.parts)
     targetClient.setFilePartKib(state.filePartKib)
     targetClient.setDownloadChunkKib(256)
 }
@@ -1381,12 +1434,21 @@ internal fun observeDownloadSettingsConcurrency(
     states: Flow<DownloadState>,
     clients: suspend () -> List<MtprotoClient>,
 ): Job =
+    observePerAccountDownloadSettingsConcurrency(scope, states) { state ->
+        clients().map { it to state.premium }
+    }
+
+internal fun observePerAccountDownloadSettingsConcurrency(
+    scope: CoroutineScope,
+    states: Flow<DownloadState>,
+    clients: suspend (DownloadState) -> List<Pair<MtprotoClient, Boolean>>,
+): Job =
     scope.launch {
         states
             .distinctUntilChangedBy { Triple(it.effectiveLanes, it.parts, it.filePartKib) }
             .collect { state ->
-                clients().forEach { target ->
-                    applyDownloadSettingsToClient(target, state)
+                clients(state).forEach { (target, isPremium) ->
+                    applyDownloadSettingsToClient(target, state, isPremium = isPremium)
                 }
             }
     }

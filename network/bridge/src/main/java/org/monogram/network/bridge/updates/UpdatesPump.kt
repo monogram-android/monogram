@@ -212,6 +212,7 @@ internal class UpdatesPump(
                     core.native,
                     core.nativeDispatcher,
                     DispatchClass.BACKGROUND_READ,
+                    updateDrain = true,
                 ) {
                     if (core.updatesCatchUpRequested.getAndSet(false) && !core.native.requestBackgroundUpdateDifference(
                             activeHandle
@@ -573,7 +574,7 @@ internal class UpdatesPump(
         }
         val ackAt = startedAt?.let { System.nanoTime() }
         val acknowledged = try {
-            nativeRequest(core.native, core.nativeDispatcher, DispatchClass.BACKGROUND_READ) {
+            nativeRequest(core.native, core.nativeDispatcher, DispatchClass.BACKGROUND_READ, updateDrain = true) {
                 core.native.acknowledgeUpdateBatch(handle, batch.accountGeneration, batch.batchId)
             }
             core.isCurrentHandle(handle)
@@ -601,7 +602,7 @@ internal class UpdatesPump(
     private suspend fun replayPendingBatches(handle: Long): Boolean {
         if (core.durableSink == null || !core.replayPending.get()) return true
         val pending =
-            nativeRequest(core.native, core.nativeDispatcher, DispatchClass.BACKGROUND_READ) {
+            nativeRequest(core.native, core.nativeDispatcher, DispatchClass.BACKGROUND_READ, updateDrain = true) {
                 core.native.pendingUpdateBatches(handle)
             }
         if (!core.isCurrentHandle(handle)) return false

@@ -277,6 +277,8 @@ class LiveSparseFolderReadOnlyTest {
 
         override fun updates() = emptyFlow<MtprotoUpdate>()
 
+        override fun sessionLost() = emptyFlow<Unit>()
+
         override suspend fun getProfile(peerId: PeerId) = live.getProfile(peerId)
 
         override suspend fun getProfileInBackground(peerId: PeerId) = live.getProfileInBackground(peerId)

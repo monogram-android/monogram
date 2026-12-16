@@ -1,9 +1,13 @@
 package org.monogram
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.monogram.core.models.Profile
 import org.monogram.feature.chats.AccountMenuItem
@@ -58,26 +62,61 @@ internal suspend fun startAfterFirstPaint(
     steps.startAppUpdate()
 }
 
+internal class StartupPushReadiness {
+    private val allReady = CompletableDeferred<Unit>()
+    private val owners = MutableStateFlow<Set<Long>?>(emptySet())
+    private val preferred = MutableStateFlow<Long?>(null)
+
+    val isComplete: Boolean get() = allReady.isCompleted
+    val preferredOwner: Long? get() = preferred.value
+
+    suspend fun await(owner: Long? = null) {
+        if (owner != null) {
+            preferred.value = owner
+            try {
+                if (owners.first { it == null || owner in it } != null) return
+            } finally {
+                preferred.compareAndSet(owner, null)
+            }
+        }
+        allReady.await()
+    }
+
+    fun markOwnerReady(owner: Long) {
+        owners.update { it?.plus(owner) }
+    }
+
+    fun complete(error: Throwable? = null) {
+        if (error == null) allReady.complete(Unit) else allReady.completeExceptionally(error)
+        owners.value = null
+    }
+}
+
 internal suspend fun prepareStartupAccounts(
     accounts: List<AccountRecord>,
     activeUserId: Long?,
     onUnavailable: () -> Unit,
+    preferredUserId: () -> Long? = { null },
     prepare: suspend (AccountRecord) -> Unit,
-): Set<Long> =
-    accounts
-        .sortedBy { it.userId != activeUserId }
-        .mapNotNull { account ->
-            try {
-                prepare(account)
-                account.userId
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                if (account.userId == activeUserId) throw error
-                onUnavailable()
-                null
-            }
-        }.toSet()
+): Set<Long> {
+    val pending = accounts.sortedBy { it.userId != activeUserId }.toMutableList()
+    val ready = mutableSetOf<Long>()
+    while (pending.isNotEmpty()) {
+        val preferred = preferredUserId()
+        val index = pending.indexOfFirst { it.userId == preferred }.coerceAtLeast(0)
+        val account = pending.removeAt(index)
+        try {
+            prepare(account)
+            ready += account.userId
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (account.userId == activeUserId) throw error
+            onUnavailable()
+        }
+    }
+    return ready
+}
 
 internal data class AccountMenuMetadata(
     val authorized: Boolean,

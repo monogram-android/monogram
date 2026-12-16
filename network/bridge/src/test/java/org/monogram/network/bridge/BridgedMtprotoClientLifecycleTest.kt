@@ -670,17 +670,20 @@ class BridgedMtprotoClientLifecycleTest {
             val firstEntered = CountDownLatch(1)
             val releaseFirst = CountDownLatch(1)
             val secondEntered = CountDownLatch(1)
-            val connects = java.util.concurrent.atomic.AtomicInteger()
-            val native = object : RecordingNative() {
-                override fun connect(handle: Long) {
-                    if (connects.incrementAndGet() == 1) {
-                        firstEntered.countDown()
-                        check(releaseFirst.await(5, TimeUnit.SECONDS))
-                        throw CancellationException("first connect cancelled")
+            val connects =
+                java.util.concurrent.atomic
+                    .AtomicInteger()
+            val native =
+                object : RecordingNative() {
+                    override fun connect(handle: Long) {
+                        if (connects.incrementAndGet() == 1) {
+                            firstEntered.countDown()
+                            check(releaseFirst.await(5, TimeUnit.SECONDS))
+                            throw CancellationException("first connect cancelled")
+                        }
+                        secondEntered.countDown()
                     }
-                    secondEntered.countDown()
                 }
-            }
             val client = client(native, Dispatchers.IO)
             try {
                 val first = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { client.connect() }
@@ -712,11 +715,15 @@ class BridgedMtprotoClientLifecycleTest {
             val release = CompletableFuture<Unit>()
             val providerCalls = AtomicInteger()
             val connects = AtomicInteger()
-            val native = object : RecordingNative() {
-                override fun connect(handle: Long) {
-                    connects.incrementAndGet()
+            val native =
+                object : RecordingNative() {
+                    override fun connect(handle: Long) {
+                        connects.incrementAndGet()
+                        if (!sidecar.isFile) {
+                            throw MtprotoException.Message("connection closed")
+                        }
+                    }
                 }
-            }
             val client =
                 client(
                     native,
@@ -742,8 +749,7 @@ class BridgedMtprotoClientLifecycleTest {
                                     return 200
                                 }
 
-                                override fun getInputStream() =
-                                    """{"Answer":[{"data":"retryA"},{"data":"retryB"}]}""".byteInputStream()
+                                override fun getInputStream() = """{"Answer":[{"data":"retryA"},{"data":"retryB"}]}""".byteInputStream()
                             }
                         }
                     },
@@ -752,16 +758,89 @@ class BridgedMtprotoClientLifecycleTest {
             try {
                 assertTrue(entered.await(5, TimeUnit.SECONDS))
                 withTimeout(5_000) { request.cancelAndJoin() }
-                assertEquals(0, connects.get())
+                assertEquals(1, connects.get())
                 assertFalse(sidecar.exists())
 
                 assertTrue(withTimeout(5_000) { client.connect() } is Outcome.Ok)
                 assertTrue(providerCalls.get() > 2)
                 assertEquals("retryA\nretryB", sidecar.readText())
-                assertEquals(1, connects.get())
+                assertEquals(3, connects.get())
             } finally {
                 release.complete(Unit)
                 request.cancelAndJoin()
+                client.close()
+                sessionDir.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun connectDoesNotBlockOnSlowOrHostileDohAndRefreshesAsynchronously() =
+        runBlocking {
+            val sessionDir = createTempDirectory("monogram-doh-async").toFile()
+            val refreshEntered = CountDownLatch(1)
+            val releaseRefresh = CountDownLatch(1)
+            val connects = AtomicInteger()
+            val native =
+                object : RecordingNative() {
+                    override fun connect(handle: Long) {
+                        connects.incrementAndGet()
+                    }
+                }
+            val client =
+                client(
+                    native,
+                    Dispatchers.IO,
+                    sessionPath = sessionDir.resolve("session").path,
+                    refreshDcSidecar = {
+                        refreshEntered.countDown()
+                        releaseRefresh.await(5, TimeUnit.SECONDS)
+                    },
+                )
+            try {
+                val startedAt = System.nanoTime()
+                val outcome = withTimeout(2_000) { client.connect() }
+                val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+                assertTrue(outcome is Outcome.Ok)
+                assertTrue("connect must not wait on DoH, took ${elapsedMs}ms", elapsedMs < 1_000L)
+                assertEquals(1, connects.get())
+                assertTrue(refreshEntered.await(5, TimeUnit.SECONDS))
+            } finally {
+                releaseRefresh.countDown()
+                client.close()
+                sessionDir.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun connectFallsBackToSidecarRefreshAndRetriesWhenNativeConnectFails() =
+        runBlocking {
+            val sessionDir = createTempDirectory("monogram-doh-fallback").toFile()
+            val sidecar = sessionDir.resolve("dc_txt.parts")
+            val connects = AtomicInteger()
+            val refreshes = AtomicInteger()
+            val native =
+                object : RecordingNative() {
+                    override fun connect(handle: Long) {
+                        val attempt = connects.incrementAndGet()
+                        if (attempt == 1) throw MtprotoException.Message("connection closed")
+                    }
+                }
+            val client =
+                client(
+                    native,
+                    Dispatchers.IO,
+                    sessionPath = sessionDir.resolve("session").path,
+                    refreshDcSidecar = {
+                        refreshes.incrementAndGet()
+                        sidecar.writeText("partA\npartB")
+                    },
+                )
+            try {
+                val outcome = withTimeout(2_000) { client.connect() }
+                assertTrue(outcome is Outcome.Ok)
+                assertEquals(1, refreshes.get())
+                assertEquals(2, connects.get())
+            } finally {
                 client.close()
                 sessionDir.deleteRecursively()
             }
@@ -1351,79 +1430,82 @@ class BridgedMtprotoClientLifecycleTest {
     }
 
     @Test
-    fun confirmedPushPausesSettledBackgroundDrainsAndRetriesCatchUpOnWake() = runTest {
-        val native = DurableNative().apply { settledAge = 1_000 }
-        val client = backgroundUpdatesClient(native)
-        try {
-            client.setUpdatesPushRegistration(3_600_000)
-            client.setUpdatesForeground(false)
-            assertTrue(client.connect() is Outcome.Ok)
-            settle()
-            val beforePause = native.calls.count { it == "drain" }
-            assertTrue(beforePause > 0)
+    fun confirmedPushPausesSettledBackgroundDrainsAndRetriesCatchUpOnWake() =
+        runTest {
+            val native = DurableNative().apply { settledAge = 1_000 }
+            val client = backgroundUpdatesClient(native)
+            try {
+                client.setUpdatesPushRegistration(3_600_000)
+                client.setUpdatesForeground(false)
+                assertTrue(client.connect() is Outcome.Ok)
+                settle()
+                val beforePause = native.calls.count { it == "drain" }
+                assertTrue(beforePause > 0)
 
-            settle(120_000)
-            assertEquals(beforePause, native.calls.count { it == "drain" })
+                settle(120_000)
+                assertEquals(beforePause, native.calls.count { it == "drain" })
 
-            native.differenceBusy = true
-            client.requestUpdatesCatchUp()
-            settle(1)
-            assertEquals(listOf("difference", "drain"), native.calls.takeLast(2))
-            native.differenceBusy = false
-            settle()
-            assertEquals(2, native.calls.count { it == "difference" })
+                native.differenceBusy = true
+                client.requestUpdatesCatchUp()
+                settle(1)
+                assertEquals(listOf("difference", "drain"), native.calls.takeLast(2))
+                native.differenceBusy = false
+                settle()
+                assertEquals(2, native.calls.count { it == "difference" })
 
-            client.setUpdatesForeground(true)
-            settle(1)
-            assertEquals(3, native.calls.count { it == "difference" })
-        } finally {
-            client.close()
+                client.setUpdatesForeground(true)
+                settle(1)
+                assertEquals(3, native.calls.count { it == "difference" })
+            } finally {
+                client.close()
+            }
         }
-    }
 
     @Test
-    fun settledBackgroundDrainsResumeWhenPushRegistrationExpires() = runTest {
-        val native = DurableNative().apply { settledAge = 1_000 }
-        val client = backgroundUpdatesClient(native)
-        try {
-            client.setUpdatesPushRegistration(150_000)
-            client.setUpdatesForeground(false)
-            assertTrue(client.connect() is Outcome.Ok)
-            settle()
-            val beforePause = native.calls.count { it == "drain" }
-            assertTrue(beforePause > 0)
+    fun settledBackgroundDrainsResumeWhenPushRegistrationExpires() =
+        runTest {
+            val native = DurableNative().apply { settledAge = 1_000 }
+            val client = backgroundUpdatesClient(native)
+            try {
+                client.setUpdatesPushRegistration(150_000)
+                client.setUpdatesForeground(false)
+                assertTrue(client.connect() is Outcome.Ok)
+                settle()
+                val beforePause = native.calls.count { it == "drain" }
+                assertTrue(beforePause > 0)
 
-            settle(149_699)
-            assertEquals(beforePause, native.calls.count { it == "drain" })
-            settle(1)
-            assertEquals(beforePause + 1, native.calls.count { it == "drain" })
-            settle(60_000)
-            assertEquals(beforePause + 2, native.calls.count { it == "drain" })
-        } finally {
-            client.close()
+                settle(149_699)
+                assertEquals(beforePause, native.calls.count { it == "drain" })
+                settle(1)
+                assertEquals(beforePause + 1, native.calls.count { it == "drain" })
+                settle(60_000)
+                assertEquals(beforePause + 2, native.calls.count { it == "drain" })
+            } finally {
+                client.close()
+            }
         }
-    }
 
     @Test
-    fun confirmedPushRetainsTheBackgroundSafetyDrain() = runTest {
-        val native = DurableNative().apply { settledAge = 1_000 }
-        val client = backgroundUpdatesClient(native)
-        try {
-            client.setUpdatesPushRegistration(3_600_000)
-            client.setUpdatesForeground(false)
-            assertTrue(client.connect() is Outcome.Ok)
-            settle()
-            val beforePause = native.calls.count { it == "drain" }
-            assertTrue(beforePause > 0)
+    fun confirmedPushRetainsTheBackgroundSafetyDrain() =
+        runTest {
+            val native = DurableNative().apply { settledAge = 1_000 }
+            val client = backgroundUpdatesClient(native)
+            try {
+                client.setUpdatesPushRegistration(3_600_000)
+                client.setUpdatesForeground(false)
+                assertTrue(client.connect() is Outcome.Ok)
+                settle()
+                val beforePause = native.calls.count { it == "drain" }
+                assertTrue(beforePause > 0)
 
-            settle(898_000)
-            assertEquals(beforePause, native.calls.count { it == "drain" })
-            settle(1_000)
-            assertEquals(beforePause + 1, native.calls.count { it == "drain" })
-        } finally {
-            client.close()
+                settle(898_000)
+                assertEquals(beforePause, native.calls.count { it == "drain" })
+                settle(1_000)
+                assertEquals(beforePause + 1, native.calls.count { it == "drain" })
+            } finally {
+                client.close()
+            }
         }
-    }
 
     private fun kotlinx.coroutines.test.TestScope.backgroundUpdatesClient(native: DurableNative): BridgedMtprotoClient {
         native.drainResults += UpdateDrainDto(emptyList(), listOf(UpdateEventDto.SyncState(false)), false)
@@ -1438,70 +1520,83 @@ class BridgedMtprotoClientLifecycleTest {
     }
 
     @Test
-    fun committedChatRowsKeepOriginalMessageDeliveryAndAreNotRepeatedOnAckRetry() = runTest {
-        val native = DurableNative().apply {
-            drainResults += UpdateDrainDto(listOf(durableBatch(1)), emptyList(), false)
-            ackFailure = MtprotoException.Message("RPC 500: ack failed")
-        }
-        val client = client(native, StandardTestDispatcher(testScheduler))
-        val events = mutableListOf<MtprotoUpdate>()
-        val chat = Chat(PeerId(42L), "Test", lastMessageId = 1, unreadCount = 1)
-        val commits = mutableListOf<Long>()
-        backgroundScope.launch(StandardTestDispatcher(testScheduler)) {
-            client.updates().collect { events += it }
-        }
-        client.installDurableUpdateSink(object : DurableUpdateSink {
-            override suspend fun commit(batch: DurableUpdateBatch): Boolean = error("Projection requested for a message-only batch")
-
-            override suspend fun commitWithChatRows(batch: DurableUpdateBatch): DurableUpdateCommit {
-                commits += batch.batchId
-                return DurableUpdateCommit(true, if (commits.size == 1) listOf(chat) else emptyList())
+    fun committedChatRowsKeepOriginalMessageDeliveryAndAreNotRepeatedOnAckRetry() =
+        runTest {
+            val native =
+                DurableNative().apply {
+                    drainResults += UpdateDrainDto(listOf(durableBatch(1)), emptyList(), false)
+                    ackFailure = MtprotoException.Message("RPC 500: ack failed")
+                }
+            val client = client(native, StandardTestDispatcher(testScheduler))
+            val events = mutableListOf<MtprotoUpdate>()
+            val chat = Chat(PeerId(42L), "Test", lastMessageId = 1, unreadCount = 1)
+            val commits = mutableListOf<Long>()
+            backgroundScope.launch(StandardTestDispatcher(testScheduler)) {
+                client.updates().collect { events += it }
             }
-        })
-        try {
-            testScheduler.runCurrent()
-            assertTrue(client.connect() is Outcome.Ok)
-            settle(3_000)
-            val delivered = events.filter { it is MtprotoUpdate.NewMessage || it is MtprotoUpdate.CommittedChatRows }
-            assertEquals(2, delivered.size)
-            assertEquals(MtprotoUpdate.CommittedChatRows(7L, 1L, listOf(chat)), delivered.first())
-            val original = delivered.last() as MtprotoUpdate.NewMessage
-            assertEquals(1, original.message.id.id)
-            assertEquals(1L, original.acceptedOrder)
-            assertTrue(original.projectedInChatList)
-            assertEquals(listOf(1L, 1L), commits)
-            assertEquals(2, native.calls.count { it == "ack:7:1" })
-            assertTrue(native.unacked.isEmpty())
-        } finally {
-            client.close()
+            client.installDurableUpdateSink(
+                object : DurableUpdateSink {
+                    override suspend fun commit(batch: DurableUpdateBatch): Boolean = error("Projection requested for a message-only batch")
+
+                    override suspend fun commitWithChatRows(batch: DurableUpdateBatch): DurableUpdateCommit {
+                        commits += batch.batchId
+                        return DurableUpdateCommit(true, if (commits.size == 1) listOf(chat) else emptyList())
+                    }
+                },
+            )
+            try {
+                testScheduler.runCurrent()
+                assertTrue(client.connect() is Outcome.Ok)
+                settle(3_000)
+                val delivered = events.filter { it is MtprotoUpdate.NewMessage || it is MtprotoUpdate.CommittedChatRows }
+                assertEquals(2, delivered.size)
+                assertEquals(MtprotoUpdate.CommittedChatRows(7L, 1L, listOf(chat)), delivered.first())
+                val original = delivered.last() as MtprotoUpdate.NewMessage
+                assertEquals(1, original.message.id.id)
+                assertEquals(1L, original.acceptedOrder)
+                assertTrue(original.projectedInChatList)
+                assertEquals(listOf(1L, 1L), commits)
+                assertEquals(2, native.calls.count { it == "ack:7:1" })
+                assertTrue(native.unacked.isEmpty())
+            } finally {
+                client.close()
+            }
         }
-    }
 
     @Test
-    fun messageAndMentionDeltaDeliverProjectionAndOriginalEvents() = runTest {
-        val batch = durableBatch(1).copy(events = listOf(newMessageEvent(1), UpdateEventDto.Ignored("unread_mentions_delta:42:1")))
-        val native = DurableNative().apply { drainResults += UpdateDrainDto(listOf(batch), emptyList(), false) }
-        val client = client(native, StandardTestDispatcher(testScheduler))
-        val events = mutableListOf<MtprotoUpdate>()
-        backgroundScope.launch(StandardTestDispatcher(testScheduler)) { client.updates().collect { events += it } }
-        client.installDurableUpdateSink(object : DurableUpdateSink {
-            override suspend fun commit(batch: DurableUpdateBatch): Boolean = error("expected projection")
-            override suspend fun commitWithChatRows(batch: DurableUpdateBatch) =
-                DurableUpdateCommit(true, listOf(Chat(PeerId(42), "Test", unreadMentionsCount = 1)))
-        })
-        try {
-            testScheduler.runCurrent()
-            assertTrue(client.connect() is Outcome.Ok)
-            settle(3_000)
-            val delivered = events.filter { it is MtprotoUpdate.CommittedChatRows || it is MtprotoUpdate.NewMessage || it is MtprotoUpdate.UnreadMentionsDelta }
-            assertEquals(3, delivered.size)
-            assertTrue(delivered[0] is MtprotoUpdate.CommittedChatRows)
-            assertTrue((delivered[1] as MtprotoUpdate.NewMessage).projectedInChatList)
-            assertTrue((delivered[2] as MtprotoUpdate.UnreadMentionsDelta).projectedInChatList)
-            assertEquals(1, (delivered[2] as MtprotoUpdate.UnreadMentionsDelta).delta)
-            assertTrue(native.unacked.isEmpty())
-        } finally { client.close() }
-    }
+    fun messageAndMentionDeltaDeliverProjectionAndOriginalEvents() =
+        runTest {
+            val batch = durableBatch(1).copy(events = listOf(newMessageEvent(1), UpdateEventDto.Ignored("unread_mentions_delta:42:1")))
+            val native = DurableNative().apply { drainResults += UpdateDrainDto(listOf(batch), emptyList(), false) }
+            val client = client(native, StandardTestDispatcher(testScheduler))
+            val events = mutableListOf<MtprotoUpdate>()
+            backgroundScope.launch(StandardTestDispatcher(testScheduler)) { client.updates().collect { events += it } }
+            client.installDurableUpdateSink(
+                object : DurableUpdateSink {
+                    override suspend fun commit(batch: DurableUpdateBatch): Boolean = error("expected projection")
+
+                    override suspend fun commitWithChatRows(batch: DurableUpdateBatch) =
+                        DurableUpdateCommit(true, listOf(Chat(PeerId(42), "Test", unreadMentionsCount = 1)))
+                },
+            )
+            try {
+                testScheduler.runCurrent()
+                assertTrue(client.connect() is Outcome.Ok)
+                settle(3_000)
+                val delivered =
+                    events.filter {
+                        it is MtprotoUpdate.CommittedChatRows || it is MtprotoUpdate.NewMessage || it is MtprotoUpdate.UnreadMentionsDelta
+                    }
+                assertEquals(3, delivered.size)
+                assertTrue(delivered[0] is MtprotoUpdate.CommittedChatRows)
+                assertTrue((delivered[1] as MtprotoUpdate.NewMessage).projectedInChatList)
+                assertTrue((delivered[2] as MtprotoUpdate.UnreadMentionsDelta).projectedInChatList)
+                assertEquals(1, (delivered[2] as MtprotoUpdate.UnreadMentionsDelta).delta)
+                assertTrue(native.unacked.isEmpty())
+            } finally {
+                client.close()
+            }
+        }
 
     @Test
     fun failedUpdateStartupDoesNotLatchSyncingAndCanRetry() =

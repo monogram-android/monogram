@@ -20,7 +20,13 @@ interface ChatsStore : Store<ChatsStore.Intent, ChatsStore.State, Nothing> {
 
         data object LoadMore : Intent
 
-        data class FolderBadgeFiltersChanged(val folders: List<Folder>) : Intent
+        data class FolderBadgeFiltersChanged(
+            val folders: List<Folder>,
+        ) : Intent
+
+        data class FolderBadgeListVisible(
+            val visible: Boolean,
+        ) : Intent
 
         data class FolderUnderfilled(
             val folderId: Int,

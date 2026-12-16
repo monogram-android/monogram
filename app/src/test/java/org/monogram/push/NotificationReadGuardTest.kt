@@ -3,7 +3,9 @@ package org.monogram.push
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -105,5 +107,73 @@ class NotificationReadGuardTest {
         assertTrue(isLegacyNotification(0, false, true))
         assertFalse(isLegacyNotification(123, true, false))
         assertFalse(isLegacyNotification(0, false, false))
+    }
+
+    @Test
+    fun unreadChecksRunConcurrentlyWhileCommitRemainsExclusive() = runBlocking {
+        val cache = Cache()
+        val firstEntered = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val firstReader = async(start = CoroutineStart.UNDISPATCHED) {
+            NotificationReadGuard.withUnreadCheck(cache) {
+                firstEntered.complete(Unit)
+                releaseFirst.await()
+                !NotificationReadGuard.isRead(cache, 1, 10, null)
+            }
+        }
+        firstEntered.await()
+        // Second unread check on the same account proceeds immediately while first is held.
+        val secondResult = withTimeout(2_000) {
+            NotificationReadGuard.withUnreadCheck(cache) {
+                !NotificationReadGuard.isRead(cache, 2, 10, null)
+            }
+        }
+        assertTrue(secondResult)
+        // A waiting commit blocks behind the active reader, and blocks newly arriving readers.
+        val commitEntered = CompletableDeferred<Unit>()
+        val releaseCommit = CompletableDeferred<Unit>()
+        val commit = async(start = CoroutineStart.UNDISPATCHED) {
+            NotificationReadGuard.withAccount(cache) {
+                commitEntered.complete(Unit)
+                releaseCommit.await()
+                cache.inbox = 10
+            }
+        }
+        assertFalse(commitEntered.isCompleted)
+        val thirdReader = async(start = CoroutineStart.UNDISPATCHED) {
+            NotificationReadGuard.withUnreadCheck(cache) {
+                !NotificationReadGuard.isRead(cache, 1, 10, null)
+            }
+        }
+        assertFalse(thirdReader.isCompleted)
+        releaseFirst.complete(Unit)
+        assertTrue(firstReader.await())
+        commitEntered.await()
+        assertFalse(thirdReader.isCompleted)
+        releaseCommit.complete(Unit)
+        commit.await()
+        assertFalse(thirdReader.await())
+    }
+
+    @Test
+    fun cancelledWaiterDoesNotLeakGuardPermits() = runBlocking {
+        val cache = Cache()
+        val commitEntered = CompletableDeferred<Unit>()
+        val releaseCommit = CompletableDeferred<Unit>()
+        val commit = async(start = CoroutineStart.UNDISPATCHED) {
+            NotificationReadGuard.withAccount(cache) {
+                commitEntered.complete(Unit)
+                releaseCommit.await()
+            }
+        }
+        commitEntered.await()
+        val waitingReader = async(start = CoroutineStart.UNDISPATCHED) {
+            NotificationReadGuard.withUnreadCheck(cache) { true }
+        }
+        waitingReader.cancelAndJoin()
+        releaseCommit.complete(Unit)
+        commit.await()
+        assertTrue(withTimeout(2_000) { NotificationReadGuard.withAccount(cache) { true } })
+        assertTrue(withTimeout(2_000) { NotificationReadGuard.withUnreadCheck(cache) { true } })
     }
 }

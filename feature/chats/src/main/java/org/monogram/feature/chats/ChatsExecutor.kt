@@ -88,6 +88,7 @@ internal class ChatsExecutor(
     private var mainPagingGeneration = 0L
     private var refreshSyncing = false
     private val protocolSyncing = MutableStateFlow(false)
+    private var badgeListVisible = true
 
     private fun publishSyncing() {
         val syncing = refreshSyncing || protocolSyncing.value
@@ -185,37 +186,64 @@ internal class ChatsExecutor(
                 if (update is MtprotoUpdate.Ignored && update.kind == "difference_too_long") restartBadgeTraversal()
                 if (badgeFilters.isNotEmpty() && warmup?.usesIoDispatcher == true) {
                     when (update) {
-                        is MtprotoUpdate.ChatsChanged -> if (update.chats.isNotEmpty()) {
-                            for (row in update.chats) {
-                                badgeRows[row.id] = row
-                                if (badgeTraversalJob?.isActive == true) {
-                                    badgeDeltas[row.id] = row
-                                    badgePendingUpdates.remove(row.id)
+                        is MtprotoUpdate.ChatsChanged -> {
+                            if (update.chats.isNotEmpty()) {
+                                for (row in update.chats) {
+                                    badgeRows[row.id] = row
+                                    if (badgeTraversalJob?.isActive == true) {
+                                        badgeDeltas[row.id] = row
+                                        badgePendingUpdates.remove(row.id)
+                                    }
+                                }
+                                publishBadgeCatalog()
+                            }
+                        }
+
+                        is MtprotoUpdate.ReadInbox -> {
+                            badgeUpdate(update.chatId) {
+                                if (update.maxId < it.readInboxMaxId) {
+                                    it
+                                } else {
+                                    it.copy(
+                                        readInboxMaxId = update.maxId,
+                                        unreadCount = update.stillUnread.coerceAtLeast(0),
+                                        unreadMark = it.unreadMark && update.stillUnread > 0,
+                                    )
                                 }
                             }
-                            publishBadgeCatalog()
                         }
-                        is MtprotoUpdate.ReadInbox -> badgeUpdate(update.chatId) {
-                            if (update.maxId < it.readInboxMaxId) it else it.copy(
-                                readInboxMaxId = update.maxId,
-                                unreadCount = update.stillUnread.coerceAtLeast(0),
-                                unreadMark = it.unreadMark && update.stillUnread > 0,
-                            )
-                        }
-                        is MtprotoUpdate.UnreadMentions -> badgeUpdate(update.chatId) {
-                            it.copy(unreadMentionsCount = update.stillUnread.coerceAtLeast(0))
-                        }
-                        is MtprotoUpdate.UnreadReactions -> badgeUpdate(update.chatId) {
-                            it.copy(unreadReactionsCount = update.stillUnread.coerceAtLeast(0))
-                        }
-                        is MtprotoUpdate.DialogUnreadMark -> badgeUpdate(update.chatId) { it.copy(unreadMark = update.unread) }
-                        is MtprotoUpdate.NotifySettingsChanged -> if (update.peerKind == PEER_NOTIFY_KIND && update.topicId == null) {
+
+                        is MtprotoUpdate.UnreadMentions -> {
                             badgeUpdate(update.chatId) {
-                                if (update.muteSpecified) it.withOwnMute(update.muteUntil, nowEpochSeconds())
-                                else it.copy(muteOverride = false)
+                                it.copy(unreadMentionsCount = update.stillUnread.coerceAtLeast(0))
                             }
                         }
-                        else -> Unit
+
+                        is MtprotoUpdate.UnreadReactions -> {
+                            badgeUpdate(update.chatId) {
+                                it.copy(unreadReactionsCount = update.stillUnread.coerceAtLeast(0))
+                            }
+                        }
+
+                        is MtprotoUpdate.DialogUnreadMark -> {
+                            badgeUpdate(update.chatId) { it.copy(unreadMark = update.unread) }
+                        }
+
+                        is MtprotoUpdate.NotifySettingsChanged -> {
+                            if (update.peerKind == PEER_NOTIFY_KIND && update.topicId == null) {
+                                badgeUpdate(update.chatId) {
+                                    if (update.muteSpecified) {
+                                        it.withOwnMute(update.muteUntil, nowEpochSeconds())
+                                    } else {
+                                        it.copy(muteOverride = false)
+                                    }
+                                }
+                            }
+                        }
+
+                        else -> {
+                            Unit
+                        }
                     }
                 }
                 when (update) {
@@ -226,16 +254,18 @@ internal class ChatsExecutor(
                                 if (previous == null || row.lastMessageId >= previous.lastMessageId) committedRows[row.id] = row
                             }
                             if (committedTimer == null) {
-                                committedTimer = scope.launch {
-                                    delay(75)
-                                    listPublicationMutex.withLock {
-                                        committedTimer = null
-                                        flushCommittedLocked()
+                                committedTimer =
+                                    scope.launch {
+                                        delay(75)
+                                        listPublicationMutex.withLock {
+                                            committedTimer = null
+                                            flushCommittedLocked()
+                                        }
                                     }
-                                }
                             }
                         }
                     }
+
                     is MtprotoUpdate.SyncState -> {
                         protocolSyncing.value = update.isSyncing
                         publishSyncing()
@@ -346,15 +376,18 @@ internal class ChatsExecutor(
                         if (update.projectedInChatList) {
                             val named = withSenderName(update.message)
                             val sender = named.senderName
-                            if (!sender.isNullOrBlank()) listPublicationMutex.withLock {
-                                val pending = committedRows[named.id.chatId]
-                                if (pending?.lastMessageId == named.id.id) {
-                                    committedRows[named.id.chatId] = pending.copy(lastMessageSenderName = sender)
-                                } else if (pending == null) {
-                                    val current = listedChat(named.id.chatId)
-                                    if (current?.lastMessageId == named.id.id && current.lastMessageSenderName != sender) {
-                                        val rows = allListed().map { if (it.id == current.id) it.copy(lastMessageSenderName = sender) else it }
-                                        republishListedLocked(rows, fromCache = state().fromCache, keep = paintKeep())
+                            if (!sender.isNullOrBlank()) {
+                                listPublicationMutex.withLock {
+                                    val pending = committedRows[named.id.chatId]
+                                    if (pending?.lastMessageId == named.id.id) {
+                                        committedRows[named.id.chatId] = pending.copy(lastMessageSenderName = sender)
+                                    } else if (pending == null) {
+                                        val current = listedChat(named.id.chatId)
+                                        if (current?.lastMessageId == named.id.id && current.lastMessageSenderName != sender) {
+                                            val rows =
+                                                allListed().map { if (it.id == current.id) it.copy(lastMessageSenderName = sender) else it }
+                                            republishListedLocked(rows, fromCache = state().fromCache, keep = paintKeep())
+                                        }
                                     }
                                 }
                             }
@@ -527,6 +560,17 @@ internal class ChatsExecutor(
                 if (state().query.isNotBlank()) loadMoreSearch() else loadMore()
             }
 
+            is ChatsStore.Intent.FolderBadgeListVisible -> {
+                if (badgeListVisible != intent.visible) {
+                    badgeListVisible = intent.visible
+                    if (!intent.visible) {
+                        cancelBadgeTraversal()
+                    } else if (!badgeComplete && badgeCache != null) {
+                        restartBadgeTraversal()
+                    }
+                }
+            }
+
             is ChatsStore.Intent.FolderBadgeFiltersChanged -> {
                 val filters = intent.folders.filter { it.id != 0 && it.id != ARCHIVE_FOLDER_ID }
                 if (filters != badgeFilters) {
@@ -535,49 +579,47 @@ internal class ChatsExecutor(
                     badgeFilters = filters
                     if (filters.isEmpty() || warmup?.usesIoDispatcher != true) {
                         badgeCatalogJob?.cancel()
-                        badgeTraversalJob?.cancel()
-                        badgeGeneration++
+                        cancelBadgeTraversal()
                         badgeCache = null
                         badgeRows.clear()
-                        badgeDeltas.clear()
-                        badgePendingUpdates.clear()
                         badgeComplete = false
                         dispatch(Msg.FolderBadgeCatalog(emptyList(), null))
                         updateReadStateIds()
                     } else if (!wasActive) {
                         dispatch(Msg.FolderBadgeCatalog(emptyList(), false))
-                        badgeCatalogJob = scope.launch {
-                            warmup
-                                .observeChatCatalog()
-                                .map { rows -> rows.associateBy { it.id } }
-                                .distinctUntilChanged()
-                                .flowOn(ioContext)
-                                .collect { next ->
-                                    listPublicationMutex.withLock { flushCommittedLocked() }
-                                    val previous = badgeCache
-                                    badgeCache = next
-                                    if (previous == null) {
-                                        badgeRows.putAll(next)
-                                        publishBadgeCatalog()
-                                        restartBadgeTraversal()
-                                    } else {
-                                        var changed = false
-                                        for (id in previous.keys + next.keys) {
-                                            val old = previous[id]
-                                            val new = next[id]
-                                            if (old == null || new == null || !sameBadgeFields(old, new)) {
-                                                changed = true
-                                                if (badgeTraversalJob?.isActive == true) {
-                                                    badgeDeltas[id] = new
-                                                    badgePendingUpdates.remove(id)
+                        badgeCatalogJob =
+                            scope.launch {
+                                warmup
+                                    .observeChatCatalog()
+                                    .map { rows -> rows.associateBy { it.id } }
+                                    .distinctUntilChanged()
+                                    .flowOn(ioContext)
+                                    .collect { next ->
+                                        listPublicationMutex.withLock { flushCommittedLocked() }
+                                        val previous = badgeCache
+                                        badgeCache = next
+                                        if (previous == null) {
+                                            badgeRows.putAll(next)
+                                            publishBadgeCatalog()
+                                            restartBadgeTraversal()
+                                        } else {
+                                            var changed = false
+                                            for (id in previous.keys + next.keys) {
+                                                val old = previous[id]
+                                                val new = next[id]
+                                                if (old == null || new == null || !sameBadgeFields(old, new)) {
+                                                    changed = true
+                                                    if (badgeTraversalJob?.isActive == true) {
+                                                        badgeDeltas[id] = new
+                                                        badgePendingUpdates.remove(id)
+                                                    }
+                                                    if (new == null) badgeRows.remove(id) else badgeRows[id] = new
                                                 }
-                                                if (new == null) badgeRows.remove(id) else badgeRows[id] = new
                                             }
+                                            if (changed) publishBadgeCatalog()
                                         }
-                                        if (changed) publishBadgeCatalog()
                                     }
-                                }
-                        }
+                            }
                     } else if (badgeExplicitPeers(filters) != previousExplicit || badgeExplicitPeers(filters).any { it !in badgeRows }) {
                         restartBadgeTraversal()
                     }
@@ -650,93 +692,114 @@ internal class ChatsExecutor(
         }
     }
 
-    private fun restartBadgeTraversal() {
-        if (badgeFilters.isEmpty() || warmup?.usesIoDispatcher != true) return
-        val generation = ++badgeGeneration
+    private fun cancelBadgeTraversal() {
+        badgeGeneration++
         badgeTraversalJob?.cancel()
-        badgeComplete = false
+        badgeTraversalJob = null
         badgeDeltas.clear()
         badgePendingUpdates.clear()
-        publishBadgeCatalog()
-        val filters = badgeFilters
-        badgeTraversalJob = scope.launch {
-            delay(300)
-            try {
-                val rows = LinkedHashMap<PeerId, Chat>()
-                for (folderId in listOf(MAIN_FOLDER_WIRE_ID, ARCHIVE_FOLDER_WIRE_ID)) {
-                    var offset = DialogOffset(0, 0, 0L)
-                    val seen = mutableSetOf(offset)
-                    while (true) {
-                        coroutineContext.ensureActive()
-                        protocolSyncing.first { !it }
-                        yield()
-                        val result = retryBadgeRequest("dialogs") {
-                            client.loadDialogCatalogPage(folderId, offset.date, offset.id, offset.peerId)
-                        }
-                        if (generation != badgeGeneration || result !is Outcome.Ok) return@launch
-                        val page = result.value
-                        for (chat in page.chats) rows[chat.id] = chat
-                        if (page.terminal == true) break
-                        val next = page.nextOffset ?: run {
-                            AppLog.warn("chats", "badge catalog incomplete: slice without cursor folder=$folderId")
-                            return@launch
-                        }
-                        if (!seen.add(next)) {
-                            AppLog.warn("chats", "badge catalog incomplete: repeated cursor folder=$folderId")
-                            return@launch
-                        }
-                        offset = next
-                    }
-                }
-                val explicit = badgeExplicitPeers(filters)
-                val missing = explicit - rows.keys
-                for (ids in missing.toList().chunked(100)) {
-                    protocolSyncing.first { !it }
-                    yield()
-                    val result = retryBadgeRequest("explicit peers") { client.getFolderDialogs(ids) }
-                    if (generation != badgeGeneration || result !is Outcome.Ok) return@launch
-                    for (chat in result.value) if (chat.id in ids) rows[chat.id] = chat
-                    if (!rows.keys.containsAll(ids)) {
-                        AppLog.warn("chats", "badge catalog incomplete: explicit peers unresolved count=${ids.count { it !in rows }}")
-                        return@launch
-                    }
-                }
-                if (generation == badgeGeneration) {
-                    for ((id, row) in badgeDeltas) {
-                        if (row == null) rows.remove(id) else rows[id] = row
-                    }
-                    for ((id, updates) in badgePendingUpdates) {
-                        val row = rows[id] ?: continue
-                        rows[id] = updates.fold(row) { current, update -> update(current) }
-                    }
-                    badgeRows.clear()
-                    badgeRows.putAll(rows)
-                    badgeDeltas.clear()
-                    badgePendingUpdates.clear()
-                    badgeComplete = true
-                    publishBadgeCatalog()
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                AppLog.warn("chats", "badge catalog loading failed")
-            }
-        }
     }
 
-    private suspend fun <T> retryBadgeRequest(label: String, request: suspend () -> Outcome<T>): Outcome<T> {
+    private fun restartBadgeTraversal() {
+        if (badgeFilters.isEmpty() || warmup?.usesIoDispatcher != true) return
+        cancelBadgeTraversal()
+        badgeComplete = false
+        publishBadgeCatalog()
+        if (!badgeListVisible) return
+        val generation = badgeGeneration
+        val filters = badgeFilters
+        badgeTraversalJob =
+            scope.launch {
+                delay(300)
+                try {
+                    val rows = LinkedHashMap<PeerId, Chat>()
+                    for (folderId in listOf(MAIN_FOLDER_WIRE_ID, ARCHIVE_FOLDER_WIRE_ID)) {
+                        var offset = DialogOffset(0, 0, 0L)
+                        val seen = mutableSetOf(offset)
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            protocolSyncing.first { !it }
+                            yield()
+                            val result =
+                                retryBadgeRequest("dialogs") {
+                                    client.loadDialogCatalogPage(folderId, offset.date, offset.id, offset.peerId)
+                                }
+                            if (generation != badgeGeneration || result !is Outcome.Ok) return@launch
+                            val page = result.value
+                            for (chat in page.chats) rows[chat.id] = chat
+                            if (page.terminal == true) break
+                            val next =
+                                page.nextOffset ?: run {
+                                    AppLog.warn("chats", "badge catalog incomplete: slice without cursor folder=$folderId")
+                                    return@launch
+                                }
+                            if (!seen.add(next)) {
+                                AppLog.warn("chats", "badge catalog incomplete: repeated cursor folder=$folderId")
+                                return@launch
+                            }
+                            offset = next
+                        }
+                    }
+                    val explicit = badgeExplicitPeers(filters)
+                    val missing = explicit - rows.keys
+                    for (ids in missing.toList().chunked(100)) {
+                        protocolSyncing.first { !it }
+                        yield()
+                        val result = retryBadgeRequest("explicit peers") { client.getFolderDialogs(ids) }
+                        if (generation != badgeGeneration || result !is Outcome.Ok) return@launch
+                        for (chat in result.value) if (chat.id in ids) rows[chat.id] = chat
+                        if (!rows.keys.containsAll(ids)) {
+                            AppLog.warn("chats", "badge catalog incomplete: explicit peers unresolved count=${ids.count { it !in rows }}")
+                            return@launch
+                        }
+                    }
+                    if (generation == badgeGeneration) {
+                        for ((id, row) in badgeDeltas) {
+                            if (row == null) rows.remove(id) else rows[id] = row
+                        }
+                        for ((id, updates) in badgePendingUpdates) {
+                            val row = rows[id] ?: continue
+                            rows[id] = updates.fold(row) { current, update -> update(current) }
+                        }
+                        badgeRows.clear()
+                        badgeRows.putAll(rows)
+                        badgeDeltas.clear()
+                        badgePendingUpdates.clear()
+                        badgeComplete = true
+                        publishBadgeCatalog()
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    AppLog.warn("chats", "badge catalog loading failed")
+                }
+            }
+    }
+
+    private suspend fun <T> retryBadgeRequest(
+        label: String,
+        request: suspend () -> Outcome<T>,
+    ): Outcome<T> {
         var attempts = 0
         while (true) {
             val result = request()
             if (result !is Outcome.Err) return result
             val error = result.telegramError
             val retryAfter = error.retryAfterSeconds
-            val wait = when {
-                error.kind == TelegramError.Kind.Network -> 1.seconds
-                error.kind == TelegramError.Kind.Flood && retryAfter != null && retryAfter in 1..60 ->
-                    retryAfter.seconds
-                else -> null
-            }
+            val wait =
+                when {
+                    error.kind == TelegramError.Kind.Network -> {
+                        1.seconds
+                    }
+
+                    error.kind == TelegramError.Kind.Flood && retryAfter != null && retryAfter in 1..60 -> {
+                        retryAfter.seconds
+                    }
+
+                    else -> {
+                        null
+                    }
+                }
             if (++attempts >= 3 || wait == null) {
                 AppLog.warn("chats", "badge catalog $label failed ${error.logLine()}")
                 return result
@@ -750,7 +813,10 @@ internal class ChatsExecutor(
         updateReadStateIds()
     }
 
-    private fun badgeUpdate(id: PeerId, transform: (Chat) -> Chat) {
+    private fun badgeUpdate(
+        id: PeerId,
+        transform: (Chat) -> Chat,
+    ) {
         if (badgeTraversalJob?.isActive == true) {
             badgePendingUpdates.getOrPut(id) { mutableListOf() }.add(transform)
         }
@@ -764,7 +830,10 @@ internal class ChatsExecutor(
     private fun badgeExplicitPeers(filters: List<Folder>): Set<PeerId> =
         filters.flatMapTo(mutableSetOf()) { (it.chatIds + it.pinnedChatIds) - it.excludeChatIds.toSet() }
 
-    private fun sameBadgeFields(old: Chat, new: Chat): Boolean =
+    private fun sameBadgeFields(
+        old: Chat,
+        new: Chat,
+    ): Boolean =
         old.readInboxMaxId == new.readInboxMaxId &&
             old.unreadCount == new.unreadCount && old.unreadMark == new.unreadMark &&
             old.unreadMentionsCount == new.unreadMentionsCount && old.unreadReactionsCount == new.unreadReactionsCount &&
@@ -1360,9 +1429,7 @@ internal class ChatsExecutor(
         }
     }
 
-    private suspend fun hydrateExplicitFolderDialogs(
-        targets: Map<PeerId, CompletableDeferred<Chat?>>,
-    ) {
+    private suspend fun hydrateExplicitFolderDialogs(targets: Map<PeerId, CompletableDeferred<Chat?>>) {
         val pending = targets.keys.toMutableSet()
         try {
             for (chunk in targets.keys.toList().chunked(100)) {
@@ -1735,7 +1802,11 @@ internal class ChatsExecutor(
             if (!named) {
                 ""
             } else {
-                state().chats.firstOrNull { it.id == userId }?.title?.takeIf { it.isNotBlank() }
+                state()
+                    .chats
+                    .firstOrNull { it.id == userId }
+                    ?.title
+                    ?.takeIf { it.isNotBlank() }
                     ?: existing?.name?.takeIf { it.isNotBlank() }
                     ?: typingSenderNames[userId.value]
             }
@@ -1840,9 +1911,10 @@ internal class ChatsExecutor(
             }
             publishBadgeCatalog()
         }
-        val merged = withContext(ioContext) {
-            (listed.filterNot { it.id in byId } + rows).filter(Chat::isShownInChatList).distinctBy { it.id }
-        }
+        val merged =
+            withContext(ioContext) {
+                (listed.filterNot { it.id in byId } + rows).filter(Chat::isShownInChatList).distinctBy { it.id }
+            }
         republishListedLocked(merged, fromCache = false, keep = paintKeep(), hidden = rows.filterNot { it.isShownInChatList() })
         if (startedAt != null) {
             PerfLog.mark("chats:committed_merge", PerfLog.nowMs() - startedAt, "rows=${listed.size} updated_chats=${pending.size}")
@@ -1850,12 +1922,13 @@ internal class ChatsExecutor(
     }
 
     private fun updateReadStateIds() {
-        val ids = buildSet {
-            state().chats.forEach { add(it.id.value) }
-            cachedTail.forEach { add(it.id.value) }
-            state().folderActivation?.cachedMembers?.forEach { add(it.id.value) }
-            badgeRows.keys.forEach { add(it.value) }
-        }
+        val ids =
+            buildSet {
+                state().chats.forEach { add(it.id.value) }
+                cachedTail.forEach { add(it.id.value) }
+                state().folderActivation?.cachedMembers?.forEach { add(it.id.value) }
+                badgeRows.keys.forEach { add(it.value) }
+            }
         if (ids != readStateIds.value.second) readStateIds.value = (readStateIds.value.first + 1) to ids
     }
 
@@ -1942,26 +2015,28 @@ internal class ChatsExecutor(
                     batch.forEach { attemptedTitleRecovery += it.id }
                     val resolved =
                         coroutineScope {
-                            batch.map { chat ->
-                                async {
-                                    val cached =
-                                        sessionStore?.let { store ->
-                                            withContext(ioContext) { store.readProfile(chat.id.value) }
-                                        }
-                                    val profile =
-                                        cached?.takeUnless { isPlaceholderPeerTitle(it.title, it.id.value) }
-                                            ?: semaphore.withPermit {
-                                                when (val result = client.getProfileInBackground(chat.id)) {
-                                                    is Outcome.Ok -> result.value
-                                                    is Outcome.Err -> null
-                                                }
+                            batch
+                                .map { chat ->
+                                    async {
+                                        val cached =
+                                            sessionStore?.let { store ->
+                                                withContext(ioContext) { store.readProfile(chat.id.value) }
                                             }
-                                            ?: return@async null
-                                    if (isPlaceholderPeerTitle(profile.title, chat.id.value)) return@async null
-                                    sessionStore?.upsertProfile(profile)
-                                    chat.id to profile
-                                }
-                            }.awaitAll().filterNotNull()
+                                        val profile =
+                                            cached?.takeUnless { isPlaceholderPeerTitle(it.title, it.id.value) }
+                                                ?: semaphore.withPermit {
+                                                    when (val result = client.getProfileInBackground(chat.id)) {
+                                                        is Outcome.Ok -> result.value
+                                                        is Outcome.Err -> null
+                                                    }
+                                                }
+                                                ?: return@async null
+                                        if (isPlaceholderPeerTitle(profile.title, chat.id.value)) return@async null
+                                        sessionStore?.upsertProfile(profile)
+                                        chat.id to profile
+                                    }
+                                }.awaitAll()
+                                .filterNotNull()
                         }
                     if (resolved.isEmpty()) continue
                     val updated =

@@ -40,9 +40,10 @@ class ChatsComponent(
     private val onSwitchAccount: (Long) -> Unit = {},
     private val onAddAccount: () -> Unit = {},
 ) : ComponentContext by componentContext {
-    private val store = instanceKeeper.getStore {
-        ChatsStoreFactory(storeFactory, client, warmup, sessionStore, notifications).create()
-    }
+    private val store =
+        instanceKeeper.getStore {
+            ChatsStoreFactory(storeFactory, client, warmup, sessionStore, notifications).create()
+        }
 
     val state: StateFlow<ChatsStore.State> = store.stateFlow
 
@@ -76,12 +77,17 @@ class ChatsComponent(
 
     fun onFolderBadgeFiltersChanged(folders: List<Folder>) = store.accept(ChatsStore.Intent.FolderBadgeFiltersChanged(folders))
 
+    internal fun setFolderBadgeListVisible(visible: Boolean) = store.accept(ChatsStore.Intent.FolderBadgeListVisible(visible))
+
     fun onFolderUnderfilled(
         folderId: Int,
         remainingPages: Int,
     ) = store.accept(ChatsStore.Intent.FolderUnderfilled(folderId, remainingPages))
 
-    fun onChatPress(id: PeerId, pressed: Boolean) {
+    fun onChatPress(
+        id: PeerId,
+        pressed: Boolean,
+    ) {
         val chat = state.value.chat(id)
         if (!pressed || (chat != null && !chat.isForum && !chat.left && chat.canView)) {
             onWarmChat(id, pressed)

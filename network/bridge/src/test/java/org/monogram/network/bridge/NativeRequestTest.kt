@@ -6,6 +6,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
@@ -37,12 +38,16 @@ class NativeRequestTest {
 
         override fun createRequestControl(): Long = ++next
 
-        override fun bindRequestControl(id: Long): Long = current.also {
-            current = id
-            if (id != 0L) bound.add(id)
-        }
+        override fun bindRequestControl(id: Long): Long =
+            current.also {
+                current = id
+                if (id != 0L) bound.add(id)
+            }
 
-        override fun promoteRequestControl(id: Long, dispatchClass: Int) {
+        override fun promoteRequestControl(
+            id: Long,
+            dispatchClass: Int,
+        ) {
             promotions += id to dispatchClass
         }
 
@@ -139,6 +144,86 @@ class NativeRequestTest {
         }
 
     @Test
+    fun drainAndAcknowledgementDoNotWaitForSixteenBackgroundRequests() =
+        runTest {
+            val native = Controls()
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val background =
+                List(16) {
+                    launch {
+                        nativeRequest(native, dispatcher, DispatchClass.BACKGROUND_READ) { delay(1_000) }
+                    }
+                }
+            runCurrent()
+            assertEquals(16, native.bound.size)
+            val interactive =
+                async {
+                    nativeRequest(native, dispatcher, DispatchClass.INTERACTIVE_READ) { testScheduler.currentTime }
+                }
+            val durable =
+                async {
+                    val drain =
+                        nativeRequest(native, dispatcher, DispatchClass.BACKGROUND_READ, updateDrain = true) {
+                            testScheduler.currentTime
+                        }
+                    val ack =
+                        nativeRequest(native, dispatcher, DispatchClass.BACKGROUND_READ, updateDrain = true) {
+                            testScheduler.currentTime
+                        }
+                    drain to ack
+                }
+            assertEquals(0L, interactive.await())
+            val (drain, ack) = durable.await()
+            assertEquals("drain admission wait in virtual ms", 0L, drain)
+            assertEquals("ack admission wait in virtual ms", 0L, ack - drain)
+            assertTrue(background.all { it.isActive })
+        }
+
+    @Test
+    fun aReservedDrainSlotAndQueuedPrioritySurviveOverallSaturation() =
+        runTest {
+            val native = Controls()
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val holders =
+                List(23) {
+                    launch {
+                        nativeRequest(native, dispatcher, DispatchClass.INTERACTIVE_READ) { awaitCancellation() }
+                    }
+                }
+            val order = mutableListOf<String>()
+            val queuedBackground =
+                launch {
+                    nativeRequest(native, dispatcher, DispatchClass.BACKGROUND_READ) { order += "background" }
+                }
+            runCurrent()
+            assertTrue(order.isEmpty())
+            val firstDrain =
+                launch {
+                    nativeRequest(native, dispatcher, DispatchClass.BACKGROUND_READ, updateDrain = true) {
+                        order += "reserved drain"
+                        awaitCancellation()
+                    }
+                }
+            runCurrent()
+            assertEquals(listOf("reserved drain"), order)
+            val queuedDrain =
+                launch {
+                    nativeRequest(native, dispatcher, DispatchClass.BACKGROUND_READ, updateDrain = true) { order += "drain" }
+                }
+            val queuedInteractive =
+                launch {
+                    nativeRequest(native, dispatcher, DispatchClass.INTERACTIVE_READ) { order += "interactive" }
+                }
+            runCurrent()
+            assertTrue(queuedBackground.isActive && queuedDrain.isActive && queuedInteractive.isActive)
+            holders.first().cancel()
+            runCurrent()
+            assertEquals(listOf("reserved drain", "interactive", "drain", "background"), order)
+            firstDrain.cancel()
+            holders.forEach { it.cancel() }
+        }
+
+    @Test
     fun queuedHistoryDoesNotWaitForBackgroundSlotAfterPromotion() =
         runTest {
             val native = Controls()
@@ -190,16 +275,17 @@ class NativeRequestTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
             val priority = HistoryReadPriority()
             val finish = CompletableDeferred<Unit>()
-            val read = launch(priority) {
-                nativeRequest(native, dispatcher, DispatchClass.BACKGROUND_READ, awaitWorkerOnCancellation = true) {
-                    assertEquals(DispatchClass.BACKGROUND_READ, native.dispatchClasses.last())
-                    try {
-                        awaitCancellation()
-                    } finally {
-                        withContext(NonCancellable) { finish.await() }
+            val read =
+                launch(priority) {
+                    nativeRequest(native, dispatcher, DispatchClass.BACKGROUND_READ, awaitWorkerOnCancellation = true) {
+                        assertEquals(DispatchClass.BACKGROUND_READ, native.dispatchClasses.last())
+                        try {
+                            awaitCancellation()
+                        } finally {
+                            withContext(NonCancellable) { finish.await() }
+                        }
                     }
                 }
-            }
             runCurrent()
             val id = native.bound.single()
             priority.promote(native)

@@ -217,6 +217,51 @@ class DcTxtBootstrapTest {
         assertEquals(false, DcTxtBootstrap.sidecarFresh(0L, now, DcTxtBootstrap.DOH_TTL_MS))
     }
 
+    @Test
+    fun persistedNegativeCacheSurvivesProcessRestartAndClearsOnSuccess() {
+        val sessionDir = temp.newFolder("persisted-backoff")
+        val sessionPath = sessionDir.resolve("session").path
+        var monoNow = 0L
+        var wallNow = 1_700_000_000_000L
+        val attempts = AtomicInteger(0)
+        var succeed = false
+        val payload = """{"Status":0,"Answer":[{"data":"okA"},{"data":"okB"}]}"""
+
+        fun refresh() =
+            DcTxtBootstrap.refreshSidecar(
+                sessionPath,
+                clock = { monoNow },
+                wallClock = { wallNow },
+            ) { url ->
+                attempts.incrementAndGet()
+                if (!succeed) throw java.io.IOException("offline")
+                object : FakeHttpConnection(url) {
+                    override fun getResponseCode(): Int = 200
+
+                    override fun getInputStream(): InputStream = ByteArrayInputStream(payload.toByteArray())
+                }
+            }
+
+        refresh()
+        assertEquals(2, attempts.get())
+        assertTrue(sessionDir.resolve("dc_txt.backoff").isFile)
+
+        // Simulate a cold restart with fresh in-memory state before the backoff expires.
+        DcTxtBootstrap.clearInMemoryBackoffForTest()
+        monoNow = 1_000L
+        wallNow += DcTxtBootstrap.DOH_FAILURE_TTL_MS - 1L
+        refresh()
+        assertEquals(2, attempts.get())
+
+        // Once the persisted TTL elapses, a retry runs and clears dc_txt.backoff on success.
+        wallNow += 1L
+        succeed = true
+        refresh()
+        assertTrue(attempts.get() in 3..4)
+        assertFalse(sessionDir.resolve("dc_txt.backoff").exists())
+        assertEquals("okA\nokB", sessionDir.resolve("dc_txt.parts").readText())
+    }
+
     private open class FakeHttpConnection(
         url: String,
     ) : HttpURLConnection(URL(url)) {

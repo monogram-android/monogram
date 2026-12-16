@@ -38,15 +38,22 @@ class AccountRuntimeManager(
     suspend fun setUpdatesForeground(foreground: Boolean) =
         mutex.withLock {
             updatesForeground = foreground
-            runtimes.values.forEach { it.client.setUpdatesForeground(foreground) }
+            applyUpdatesForegroundLocked()
         }
 
     suspend fun wakeUpdatesOnReconnect() =
         mutex.withLock {
-            runtimes.forEach { (userId, runtime) ->
-                if (userId !in failedTeardowns) runtime.client.wakeUpdates()
+            targetReconnectWakeUserIds(runtimes.keys, failedTeardowns, activeUserId).forEach { userId ->
+                runtimes[userId]?.client?.wakeUpdates()
             }
         }
+
+    private fun applyUpdatesForegroundLocked() {
+        val currentActive = activeUserId
+        runtimes.forEach { (userId, runtime) ->
+            runtime.client.setUpdatesForeground(isAccountForeground(updatesForeground, currentActive, userId))
+        }
+    }
 
     @Volatile
     private var activeGeneration = 0L
@@ -98,12 +105,12 @@ class AccountRuntimeManager(
         mutex.withLock {
             checkTeardown(account.userId)
             runtimes[account.userId]?.takeIf { it.client !== client }?.let(::closeRuntime)
-            client.setUpdatesForeground(updatesForeground)
             runtimes[account.userId] = AccountRuntime(account, database, sessionStore, warmup, client)
             if (registry.activeUserId == account.userId) {
                 activeUserId = account.userId
                 activeGeneration++
             }
+            applyUpdatesForegroundLocked()
         }
     }
 
@@ -117,14 +124,16 @@ class AccountRuntimeManager(
                 activeUserId = userId
                 activeGeneration++
             }
+            applyUpdatesForegroundLocked()
             runtime
         }
 
     suspend fun startAll(readyUserIds: Set<Long>) =
         coroutineScope {
+            val targetIds = startupConnectUserIds(readyUserIds, activeUserId ?: registry.activeUserId).toSet()
             registry
                 .all()
-                .filter { it.userId in readyUserIds }
+                .filter { it.userId in targetIds }
                 .map { account ->
                     async {
                         try {
@@ -145,13 +154,6 @@ class AccountRuntimeManager(
                         }
                     }
                 }.awaitAll()
-        }
-
-    suspend fun hibernateAll() =
-        mutex.withLock {
-            runtimes.values
-                .filter { it.account.userId !in failedTeardowns }
-                .forEach { it.client.hibernate() }
         }
 
     suspend fun requireAvailable(userId: Long) = mutex.withLock { checkTeardown(userId) }
@@ -181,6 +183,7 @@ class AccountRuntimeManager(
             activeUserId = registry.all().firstOrNull { it.userId != userId }?.userId
             activeUserId?.let(registry::setActive)
             activeGeneration++
+            applyUpdatesForegroundLocked()
         }
         if (removeStorage) {
             if (account?.databaseName == "monogram.db") {
@@ -271,10 +274,37 @@ class AccountRuntimeManager(
                 initConnection = initConnection,
                 providerAccountId = account.userId,
             )
-        client.setUpdatesForeground(updatesForeground)
+        client.setUpdatesForeground(isAccountForeground(updatesForeground, activeUserId, account.userId))
         return AccountRuntime(account, database, session, warmup, client)
     }
 }
+
+internal fun isAccountForeground(
+    appForeground: Boolean,
+    activeUserId: Long?,
+    userId: Long,
+): Boolean = appForeground && (activeUserId == null || activeUserId == userId)
+
+internal fun targetReconnectWakeUserIds(
+    runtimeUserIds: Collection<Long>,
+    failedTeardowns: Set<Long>,
+    activeUserId: Long?,
+): List<Long> =
+    if (activeUserId != null) {
+        if (activeUserId in runtimeUserIds && activeUserId !in failedTeardowns) listOf(activeUserId) else emptyList()
+    } else {
+        runtimeUserIds.filter { it !in failedTeardowns }
+    }
+
+internal fun startupConnectUserIds(
+    readyUserIds: Set<Long>,
+    activeUserId: Long?,
+): List<Long> =
+    if (activeUserId != null) {
+        if (activeUserId in readyUserIds) listOf(activeUserId) else emptyList()
+    } else {
+        readyUserIds.toList()
+    }
 
 internal fun requireVacantAccountStorage(
     filesDir: File,

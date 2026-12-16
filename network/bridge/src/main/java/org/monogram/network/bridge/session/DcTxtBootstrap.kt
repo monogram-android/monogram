@@ -35,6 +35,10 @@ internal object DcTxtBootstrap {
             Thread(runnable, "monogram-doh").apply { isDaemon = true }
         }
 
+    internal fun clearInMemoryBackoffForTest() {
+        synchronized(retryAfterMs) { retryAfterMs.clear() }
+    }
+
     fun refreshSidecar(sessionPath: String) =
         refreshSidecar(sessionPath) {
             URL(it).openConnection() as HttpURLConnection
@@ -44,34 +48,56 @@ internal object DcTxtBootstrap {
         sessionPath: String,
         clock: MonotonicClock = NanoTimeClock,
         deadlineMs: Long = DOH_DEADLINE_MS,
+        wallClock: () -> Long = System::currentTimeMillis,
         openConnection: (String) -> HttpURLConnection,
     ) {
         val dir = File(sessionPath).parent ?: "."
         val file = File(dir, "dc_txt.parts")
+        val backoffFile = File(dir, "dc_txt.backoff")
         val key = file.absoluteFile
         val lock = fileLocks.computeIfAbsent(key) { ReentrantLock() }
         lock.lockInterruptibly()
         try {
-            val now = System.currentTimeMillis()
-            if (sidecarFresh(file.lastModified(), now, DOH_TTL_MS) && file.isFile) {
+            val wallNow = wallClock()
+            if (sidecarFresh(file.lastModified(), wallNow, DOH_TTL_MS) && file.isFile) {
                 AppLog.api("dns txt", "parts=cached sidecar=${file.name}")
                 return
             }
             val nowMs = clock.elapsedMs()
-            synchronized(retryAfterMs) {
-                retryAfterMs.values.removeAll { deadline -> nowMs >= deadline }
-                if (key in retryAfterMs) return
+            val knownInMemory = synchronized(retryAfterMs) {
+                retryAfterMs.entries.removeAll { (entryKey, deadline) -> entryKey != key && nowMs >= deadline }
+                val existing = retryAfterMs[key]
+                if (existing != null) {
+                    if (nowMs < existing) return
+                    retryAfterMs.remove(key)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!knownInMemory) {
+                val persistedUntil = runCatching { backoffFile.readText().trim().toLongOrNull() }.getOrNull()
+                if (persistedUntil != null && persistedUntil > wallNow && persistedUntil - wallNow <= DOH_FAILURE_TTL_MS) {
+                    return
+                }
             }
             val parts = resolveParts(deadlineMs, openConnection)
             if (parts == null) {
+                val retryAtMs = clock.elapsedMs() + DOH_FAILURE_TTL_MS
+                val retryUntilWallMs = wallClock() + DOH_FAILURE_TTL_MS
+                if (Thread.interrupted()) throw InterruptedException()
                 synchronized(retryAfterMs) {
-                    val retryAtMs = clock.elapsedMs() + DOH_FAILURE_TTL_MS
-                    if (Thread.interrupted()) throw InterruptedException()
                     retryAfterMs[key] = retryAtMs
+                }
+                runCatching {
+                    backoffFile.parentFile?.mkdirs()
+                    backoffFile.writeText(retryUntilWallMs.toString())
                 }
                 return
             }
             if (Thread.interrupted()) throw InterruptedException()
+            synchronized(retryAfterMs) { retryAfterMs.remove(key) }
+            runCatching { backoffFile.delete() }
             runCatching {
                 file.parentFile?.mkdirs()
                 file.writeText(parts.take(2).joinToString("\n"))

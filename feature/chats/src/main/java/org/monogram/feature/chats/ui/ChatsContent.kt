@@ -74,6 +74,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -114,12 +115,12 @@ import org.monogram.core.ui.rememberCacheGeneration
 import org.monogram.core.ui.rememberEnsuredFile
 import org.monogram.core.ui.rememberStrippedPreview
 import org.monogram.feature.chats.ChatsComponent
+import org.monogram.feature.chats.FolderBadgeCounter
 import org.monogram.feature.chats.FolderListScroll
 import org.monogram.feature.chats.R
 import org.monogram.feature.chats.archivePreviewTitles
 import org.monogram.feature.chats.clampFolderScroll
 import org.monogram.feature.chats.defaultFolderId
-import org.monogram.feature.chats.FolderBadgeCounter
 import org.monogram.feature.chats.folderChipItems
 import org.monogram.feature.chats.folderScrollKey
 import org.monogram.feature.chats.folderUnreadBadge
@@ -149,20 +150,31 @@ fun ChatsContent(
     selectionBottomBar: @Composable () -> Unit = {},
 ) {
     val state = collectWhenActive(component.state, listActive)
-    val folderSnapshot = remember(folders) {
-        folders.map { folder ->
-            folder.copy(
-                chatIds = folder.chatIds.toList(),
-                pinnedChatIds = folder.pinnedChatIds.toList(),
-                excludeChatIds = folder.excludeChatIds.toList(),
-            )
+    val folderSnapshot =
+        remember(folders) {
+            folders.map { folder ->
+                folder.copy(
+                    chatIds = folder.chatIds.toList(),
+                    pinnedChatIds = folder.pinnedChatIds.toList(),
+                    excludeChatIds = folder.excludeChatIds.toList(),
+                )
+            }
+        }
+    if (listActive && !selectingRecipient) {
+        LifecycleStartEffect(component) {
+            component.setFolderBadgeListVisible(true)
+            onStopOrDispose { component.setFolderBadgeListVisible(false) }
         }
     }
-    LaunchedEffect(component, folderSnapshot, listActive, selectingRecipient) {
-        if (listActive && !selectingRecipient) component.onFolderBadgeFiltersChanged(folderSnapshot)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(component, lifecycle, folderSnapshot, listActive, selectingRecipient) {
+        if (listActive && !selectingRecipient) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                component.onFolderBadgeFiltersChanged(folderSnapshot)
+            }
+        }
     }
     val applicationContext = LocalContext.current.applicationContext
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(component, applicationContext, lifecycle, listActive, selectingRecipient) {
         if (listActive && !selectingRecipient) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {

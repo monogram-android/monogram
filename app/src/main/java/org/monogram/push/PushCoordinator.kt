@@ -351,7 +351,7 @@ class PushCoordinator(
                                 )
                             }
                             mediaLookups.remove(key)
-                            NotificationPresenter.orderedForAccount(accountUserId) { notificationAccount ->
+                            NotificationPresenter.orderedForChat(update.message.id.chatId.value, accountUserId) { notificationAccount ->
                                 NotificationPresenter.editMessage(
                                     context,
                                     update.message.id.chatId.value,
@@ -366,7 +366,7 @@ class PushCoordinator(
 
                         is MtprotoUpdate.ReadInbox -> {
                             val chatId = update.chatId.value
-                            NotificationPresenter.orderedForAccount(accountUserId) { notificationAccount ->
+                            NotificationPresenter.orderedForChat(chatId, accountUserId) { notificationAccount ->
                                 val remaining = NotificationPresenter.dropMessages(
                                     context,
                                     chatId,
@@ -381,7 +381,7 @@ class PushCoordinator(
 
                         is MtprotoUpdate.ReadHistoryConfirmed -> {
                             val chatId = update.chatId.value
-                            NotificationPresenter.orderedForAccount(accountUserId) { notificationAccount ->
+                            NotificationPresenter.orderedForChat(chatId, accountUserId) { notificationAccount ->
                                 val remaining = NotificationPresenter.dropMessages(
                                     context,
                                     chatId,
@@ -406,7 +406,7 @@ class PushCoordinator(
                                     )
                                 }
                             } else {
-                                NotificationPresenter.orderedForAccount(accountUserId) { notificationAccount ->
+                                NotificationPresenter.orderedForChat(deletedChat.value, accountUserId) { notificationAccount ->
                                     val remaining = NotificationPresenter.dropMessages(
                                         context,
                                         deletedChat.value,
@@ -596,7 +596,7 @@ class PushCoordinator(
         val account = accountUserId
         val bubbles = store.bubblesEnabled
         val badge = store.badgeSettings()
-        NotificationPresenter.enqueue {
+        NotificationPresenter.enqueueForChat(chatId, account) {
             if (!NotificationPresenter.suppressVisibleBubble(context, chatId, bubbles, account)) {
                 NotificationPresenter.cancel(context, chatId, badge, account)
                 clearTrackedNotification(chatId)
@@ -661,7 +661,7 @@ class PushCoordinator(
     private suspend fun dismissChat(chatId: Long) {
         val account = accountUserId
         val badge = store.badgeSettings()
-        NotificationPresenter.ordered { NotificationPresenter.cancel(context, chatId, badge, account) }
+        NotificationPresenter.orderedForChat(chatId, account) { NotificationPresenter.cancel(context, chatId, badge, it) }
         clearTrackedNotification(chatId)
         if (store.lastShownChatId == chatId) store.lastShownChatId = 0L
     }
@@ -1169,7 +1169,7 @@ class PushCoordinator(
                     if (ids.isEmpty()) {
                         dismissChat(chatId)
                     } else {
-                        NotificationPresenter.orderedForAccount(accountUserId) { notificationAccount ->
+                        NotificationPresenter.orderedForChat(chatId, accountUserId) { notificationAccount ->
                             val remaining = NotificationPresenter.dropMessages(
                                 context,
                                 chatId,
@@ -1187,7 +1187,7 @@ class PushCoordinator(
 
             PushAction.ReadHistory, PushAction.ReadReaction -> {
                 payload.chatId?.let { chatId ->
-                    NotificationPresenter.orderedForAccount(accountUserId) { notificationAccount ->
+                    NotificationPresenter.orderedForChat(chatId, accountUserId) { notificationAccount ->
                         val remaining = NotificationPresenter.dropMessages(
                             context,
                             chatId,
@@ -1305,7 +1305,7 @@ class PushCoordinator(
                         val dismissedChat = intent.getLongExtra(NotificationPresenter.EXTRA_CHAT_ID, 0L)
                         val through = intent.getIntExtra(NotificationPresenter.EXTRA_MESSAGE_ID, 0)
                         if (dismissedChat != 0L) {
-                            NotificationPresenter.orderedForAccount(accountUserId) { notificationAccount ->
+                            NotificationPresenter.orderedForChat(dismissedChat, accountUserId) { notificationAccount ->
                                 val remaining = NotificationPresenter.dropMessages(
                                     context,
                                     dismissedChat,
@@ -1480,13 +1480,13 @@ class PushCoordinator(
         val account = accountUserId
         val cache = notificationCache
         if (cache == null || !NotificationReadGuard.appliesTo(payload)) {
-            return NotificationPresenter.ordered {
-                if (accountUserId != account) return@ordered false
-                post(account)
+            return NotificationPresenter.orderedForPayload(payload, account) { notificationAccount ->
+                if (accountUserId != notificationAccount) return@orderedForPayload false
+                post(notificationAccount)
                 true
             }
         }
-        return NotificationReadGuard.withAccount(cache) {
+        return NotificationReadGuard.withUnreadCheck(cache) {
             val alreadyRead =
                 try {
                     NotificationReadGuard.isRead(
@@ -1504,9 +1504,9 @@ class PushCoordinator(
             if (alreadyRead) {
                 false
             } else {
-                NotificationPresenter.ordered {
-                    if (accountUserId != account) return@ordered false
-                    post(account)
+                NotificationPresenter.orderedForPayload(payload, account) { notificationAccount ->
+                    if (accountUserId != notificationAccount) return@orderedForPayload false
+                    post(notificationAccount)
                     true
                 }
             }
@@ -1761,7 +1761,7 @@ class PushCoordinator(
                         )
                     if (!decision.show || !decision.sound) continue
                     // Re-alerts the collapsed chat batch; stops when it left the shade.
-                    if (!NotificationPresenter.ordered { NotificationPresenter.realert(context, chatId, accountUserId) }) return@launch
+                    if (!NotificationPresenter.orderedForChat(chatId, accountUserId) { NotificationPresenter.realert(context, chatId, it) }) return@launch
                 }
             }
     }
@@ -1846,7 +1846,7 @@ class PushCoordinator(
         val badge = store.badgeSettings()
         val bubbles = store.bubblesEnabled
         if (topicId == null && knownChat(chatId)?.isForum == true) return
-        NotificationPresenter.enqueue {
+        NotificationPresenter.enqueueForChat(chatId, account) {
             if (topicId != null) {
                 val remaining = NotificationPresenter.dropMessages(context, chatId, emptySet(), Int.MAX_VALUE, badge, topicId, accountUserId = account)
                 if (!remaining) clearTrackedNotification(chatId)

@@ -153,6 +153,57 @@ class StartupSequenceTest {
             assertEquals(1, unavailable)
         }
 
+    @Test(timeout = 5_000L)
+    fun targetedPushDoesNotWaitForUnrelatedAccountPreparation() =
+        runBlocking {
+            val readiness = StartupPushReadiness()
+            val releaseActive = CompletableDeferred<Unit>()
+            val releaseUnrelated = CompletableDeferred<Unit>()
+            val attempted = mutableListOf<Long>()
+            val preparation =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    prepareStartupAccounts(
+                        accounts = listOf(1L, 2L, 3L).map(::account),
+                        activeUserId = 1L,
+                        onUnavailable = {},
+                        preferredUserId = { readiness.preferredOwner },
+                    ) { account ->
+                        attempted += account.userId
+                        when (account.userId) {
+                            1L -> releaseActive.await()
+                            2L -> releaseUnrelated.await()
+                        }
+                        readiness.markOwnerReady(account.userId)
+                    }.also { readiness.complete() }
+                }
+            val targeted = async(start = CoroutineStart.UNDISPATCHED) { readiness.await(3L) }
+            val wake = async(start = CoroutineStart.UNDISPATCHED) { readiness.await() }
+            try {
+                assertEquals(listOf(1L), attempted)
+                releaseActive.complete(Unit)
+                targeted.await()
+                assertEquals(listOf(1L, 3L, 2L), attempted)
+                assertFalse(wake.isCompleted)
+                releaseUnrelated.complete(Unit)
+                assertEquals(setOf(1L, 3L, 2L), preparation.await())
+                wake.await()
+            } finally {
+                releaseActive.complete(Unit)
+                releaseUnrelated.complete(Unit)
+            }
+        }
+
+    @Test(timeout = 5_000L)
+    fun unavailableTargetFallsBackToFullPushReadiness() =
+        runBlocking {
+            val readiness = StartupPushReadiness()
+            val target = async(start = CoroutineStart.UNDISPATCHED) { readiness.await(3L) }
+            readiness.markOwnerReady(2L)
+            assertFalse(target.isCompleted)
+            readiness.complete()
+            target.await()
+        }
+
     @Test
     fun activeAccountFailureAndCancellationPropagate() =
         runBlocking {
@@ -183,20 +234,25 @@ class StartupSequenceTest {
                     onError = { errors++ },
                 ) { account ->
                     when (account.userId) {
-                        1L ->
+                        1L -> {
                             AccountMenuMetadata(
                                 authorized = true,
                                 profile = Profile(PeerId(1L), "user", "Alice", avatarCacheKey = "av-1"),
                                 mediaRepository = null,
                             )
+                        }
 
-                        2L -> throw IllegalStateException("metadata unavailable")
-                        else ->
+                        2L -> {
+                            throw IllegalStateException("metadata unavailable")
+                        }
+
+                        else -> {
                             AccountMenuMetadata(
                                 authorized = false,
                                 profile = null,
                                 mediaRepository = null,
                             )
+                        }
                     }
                 }
             assertEquals(1, errors)

@@ -3,6 +3,7 @@ package org.monogram.push
 import android.content.Intent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -66,6 +67,16 @@ class AccountPushRouterTest {
         assertEquals(1, second.wakes)
     }
 
+    @Test
+    fun onlyAuthenticatedOwnedNotificationsSupplyStartupHint() {
+        assertEquals(22L, startupPushOwner("cipher") { Outcome.Ok(payload(22L)) })
+        assertNull(startupPushOwner("cipher") { Outcome.Ok(payload(0L)) })
+        assertNull(startupPushOwner("cipher") { Outcome.Err("invalid authentication") })
+        assertNull(startupPushOwner("cipher") { Outcome.Ok(payload(22L).replace("MESSAGE_TEXT", "MESSAGE_DELETED")) })
+        assertNull(startupPushOwner("cipher") { Outcome.Ok("""{"user_id":22,"loc_key":"WAKE"}""") })
+        assertNull(startupPushOwner(" ") { error("wake should not decrypt") })
+    }
+
     private fun payload(userId: Long) =
         """{"loc_key":"MESSAGE_TEXT","loc_args":["Ada","hello"],"user_id":"$userId","custom":{"msg_id":"3","channel_id":"9"}}"""
 
@@ -82,29 +93,45 @@ class AccountPushRouterTest {
         val delivered = mutableListOf<String>()
         val deliveredIngress = mutableListOf<FcmIngressTiming?>()
         var decryptResult: Outcome<String> = Outcome.Err("not encrypted")
+
         override fun setForeground(value: Boolean) {
             foregroundState = value
         }
 
         override suspend fun unregisterPush() = Unit
+
         override fun stop() = Unit
-        override fun onFcmToken(token: String, onComplete: (() -> Unit)?) {
+
+        override fun onFcmToken(
+            token: String,
+            onComplete: (() -> Unit)?,
+        ) {
             onComplete?.invoke()
         }
 
-        override fun handleFcm(payload: String?, onComplete: (() -> Unit)?) {
+        override fun handleFcm(
+            payload: String?,
+            onComplete: (() -> Unit)?,
+        ) {
             if (payload == null) wakes++
             onComplete?.invoke()
         }
 
         override fun decryptFcmPayload(cipher: String): Outcome<String> = decryptResult
 
-        override fun handleDecryptedFcmPayload(json: String, ingress: FcmIngressTiming?, onComplete: (() -> Unit)?) {
+        override fun handleDecryptedFcmPayload(
+            json: String,
+            ingress: FcmIngressTiming?,
+            onComplete: (() -> Unit)?,
+        ) {
             delivered += json
             deliveredIngress += ingress
             onComplete?.invoke()
         }
 
-        override fun handleNotificationAction(intent: Intent, done: () -> Unit) = done()
+        override fun handleNotificationAction(
+            intent: Intent,
+            done: () -> Unit,
+        ) = done()
     }
 }

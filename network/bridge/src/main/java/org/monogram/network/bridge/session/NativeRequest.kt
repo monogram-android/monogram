@@ -46,8 +46,79 @@ internal class NativeRequestTag(
 }
 
 private val taggedRequests = ConcurrentHashMap<String, Long>()
-private val nativeSlots = Semaphore(24)
+private val nativeSlots = NativeAdmission()
 private val backgroundNativeSlots = Semaphore(16)
+
+private enum class AdmissionPriority { INTERACTIVE, DRAIN, BACKGROUND }
+
+private class NativeAdmission {
+    private class Ticket(
+        val priority: AdmissionPriority,
+        val historyPriority: HistoryReadPriority?,
+    ) {
+        val ready = CompletableDeferred<Unit>()
+        var granted = false
+    }
+
+    private val lock = Any()
+    private val queues = Array(AdmissionPriority.entries.size) { ArrayDeque<Ticket>() }
+    private var inUse = 0
+    private var ordinaryInUse = 0
+
+    suspend fun <T> withPermit(
+        priority: AdmissionPriority,
+        historyPriority: HistoryReadPriority?,
+        block: suspend () -> T,
+    ): T {
+        val ticket = Ticket(priority, historyPriority)
+        synchronized(lock) {
+            queues[priority.ordinal].addLast(ticket)
+            grantNext()
+        }?.ready?.complete(Unit)
+        try {
+            ticket.ready.await()
+            return block()
+        } finally {
+            synchronized(lock) {
+                if (ticket.granted) {
+                    inUse--
+                    if (priority != AdmissionPriority.DRAIN) ordinaryInUse--
+                } else {
+                    queues[priority.ordinal].remove(ticket)
+                }
+                grantNext()
+            }?.ready?.complete(Unit)
+        }
+    }
+
+    private fun grantNext(): Ticket? {
+        if (inUse >= MAX_REQUESTS) return null
+        for (priority in AdmissionPriority.entries) {
+            // Keep one slot available to the update pump even if interactive and background work fill the others.
+            if (priority != AdmissionPriority.DRAIN && ordinaryInUse >= MAX_REQUESTS - 1) continue
+            val queue = queues[priority.ordinal]
+            val ticket =
+                queue.removeFirstOrNull()
+                    ?: (if (priority == AdmissionPriority.INTERACTIVE) removePromotedHistory() else null)
+                    ?: continue
+            ticket.granted = true
+            inUse++
+            if (priority != AdmissionPriority.DRAIN) ordinaryInUse++
+            return ticket
+        }
+        return null
+    }
+
+    private fun removePromotedHistory(): Ticket? {
+        val queued = queues[AdmissionPriority.BACKGROUND.ordinal]
+        val index = queued.indexOfFirst { it.historyPriority?.dispatchClass == DispatchClass.INTERACTIVE_READ }
+        return if (index >= 0) queued.removeAt(index) else null
+    }
+
+    private companion object {
+        const val MAX_REQUESTS = 24
+    }
+}
 
 internal fun promoteTaggedRequest(
     native: MtprotoNative,
@@ -159,6 +230,7 @@ internal suspend fun <T> nativeRequest(
     dispatcher: CoroutineDispatcher,
     dispatchClass: Int,
     awaitWorkerOnCancellation: Boolean = false,
+    updateDrain: Boolean = false,
     block: suspend () -> T,
 ): T {
     val startedAt = if (PerfLog.isEnabled()) System.nanoTime() else 0L
@@ -176,19 +248,35 @@ internal suspend fun <T> nativeRequest(
             if (tag != null) taggedRequests[tag] = id
             historyPriority?.attach(id)
             val result = AtomicReference<Result<T>?>(null)
-            val waitsForBackgroundSlot =
+            val backgroundDispatch =
                 when (historyPriority?.dispatchClass ?: dispatchClass) {
                     DispatchClass.BACKGROUND_READ, DispatchClass.BACKGROUND_MEDIA, DispatchClass.ORDINARY_MEDIA -> true
                     else -> false
                 }
+            val waitsForBackgroundSlot = backgroundDispatch && !updateDrain
+
+            fun priority() =
+                when {
+                    updateDrain -> {
+                        AdmissionPriority.DRAIN
+                    }
+
+                    waitsForBackgroundSlot && historyPriority?.dispatchClass != DispatchClass.INTERACTIVE_READ -> {
+                        AdmissionPriority.BACKGROUND
+                    }
+
+                    else -> {
+                        AdmissionPriority.INTERACTIVE
+                    }
+                }
             val admissionDispatcher =
-                if (waitsForBackgroundSlot) context[ContinuationInterceptor] ?: EmptyCoroutineContext else dispatcher
+                if (backgroundDispatch) context[ContinuationInterceptor] ?: EmptyCoroutineContext else dispatcher
             val worker =
                 CoroutineScope(
                     admissionDispatcher + PerfLog.OpTrace(opId),
                 ).launch(start = CoroutineStart.LAZY) {
                     suspend fun execute() =
-                        nativeSlots.withPermit {
+                        nativeSlots.withPermit(priority(), historyPriority) {
                             if (startedAt != 0L) admittedAt.set(System.nanoTime())
                             withContext(dispatcher + NativeRequestContext(native, id, dispatchClass, historyPriority)) {
                                 if (startedAt != 0L) serviceStartedAt.set(System.nanoTime())

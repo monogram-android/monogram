@@ -209,6 +209,75 @@ class NetcodePerfHarnessTest {
     }
 
     @Test
+    fun measureLiveRecoveryWithHistory() = runBlocking<Unit> {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        assumeTrue("requires a coordinated offline backlog", InstrumentationRegistry.getArguments().getString("liveRecoveryWithHistory") == "true")
+        assertEquals("run on the existing owner profile", 0, Process.myUid() / 100_000)
+        assertTrue("set log.tag.monogram.perf to INFO", !PerfLog.isEnabled() && Log.isLoggable(tag, Log.INFO))
+        val app = instrumentation.targetContext.applicationContext as MonogramApp
+        assertTrue("startup services", app.awaitPushReadyBlocking())
+        val client = app.client
+        val self = withTimeout(60_000L) { checked("get self", client.getProfile(PeerId(0L))) }
+        check(self.isSelf && app.accountRegistry.all().size == 1)
+        val fixture = app.warmup.chats().single { it.title.equals("Monogram Tests", ignoreCase = true) && it.id.value < 0 && !it.left }
+        val initial = withTimeout(30_000L) { checked("warm history", client.getHistory(fixture.id, 5)) }
+        check(initial.isNotEmpty())
+        val activity = instrumentation.startActivitySync(
+            Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as MainActivity
+        try {
+            check(defaultNetworkAvailable(app).first())
+            uniffi.monogram_mtproto.perfSetEnabled(true)
+            Log.i(tag, "HARNESS recovery_ready")
+            withTimeout(60_000L) { defaultNetworkAvailable(app).first { !it } }
+            uniffi.monogram_mtproto.perfSnapshot(true)
+            Log.i(tag, "HARNESS recovery_offline")
+            withTimeout(180_000L) { defaultNetworkAvailable(app).first { it } }
+            val start = SystemClock.elapsedRealtime()
+            Log.i(tag, "HARNESS recovery_online")
+            var attempted = 0
+            var succeeded = 0
+            while (SystemClock.elapsedRealtime() - start < 30_000L && attempted < 55) {
+                attempted++
+                if (withTimeoutOrNull(8_000L) { client.getHistory(fixture.id, 5) } is Outcome.Ok) succeeded++
+                delay(350L)
+            }
+            check(succeeded > 0 && app.client === client)
+            val snapshot = org.json.JSONObject(uniffi.monogram_mtproto.perfSnapshot(true))
+            val elapsed = SystemClock.elapsedRealtime() - start
+            Log.i(tag, "HARNESS recovery_reads attempts=$attempted ok=$succeeded elapsed_ms=$elapsed")
+            val fingerprint = setOf(
+                "updates.difference", "updates.channel_diff", "rpc:getDifference", "rpc:getChannelDifference",
+                "rpc:getHistory", "gate_wait.main.read", "updates.journal.persist",
+            )
+            val ops = snapshot.getJSONArray("ops")
+            repeat(ops.length()) { index ->
+                val op = ops.getJSONObject(index)
+                val name = op.getString("op")
+                if (name in fingerprint || name.startsWith("updates.global_gap.") || name.startsWith("updates.recovery.")) {
+                    Log.i(tag, "HARNESS recovery_op name=$name count=${op.getLong("count")} sum_us=${op.getLong("sum_us")}")
+                    val samples = op.getJSONArray("samples")
+                    repeat(samples.length()) { sample ->
+                        val row = samples.getJSONObject(sample)
+                        Log.i(tag, "HARNESS recovery_sample name=$name at_us=${row.getLong("at_us")} us=${row.getLong("us")}")
+                    }
+                }
+            }
+            val counters = snapshot.getJSONArray("counters")
+            repeat(counters.length()) { index ->
+                val counter = counters.getJSONArray(index)
+                val name = counter.getString(0)
+                if (name.startsWith("updates.global_gap.") || name == "updates.journal.acknowledged") {
+                    Log.i(tag, "HARNESS recovery_counter name=$name count=${counter.getLong(1)}")
+                }
+            }
+        } finally {
+            uniffi.monogram_mtproto.perfSetEnabled(PerfLog.isEnabled())
+            withContext(NonCancellable + Dispatchers.Main) { activity.finish() }
+        }
+    }
+
+    @Test
     fun measureIdleUpdates() = runBlocking<Unit> {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val arguments = InstrumentationRegistry.getArguments()
@@ -335,6 +404,75 @@ class NetcodePerfHarnessTest {
             }
         }
     }
+
+    @Test
+    fun measureIncomingBurstFsync() =
+        runBlocking<Unit> {
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+            val arguments = InstrumentationRegistry.getArguments()
+            assumeTrue("requires a coordinated incoming burst", arguments.getString("liveIncomingBurstFsync") == "true")
+            assertEquals("run on the existing owner profile", 0, Process.myUid() / 100_000)
+            assertTrue(
+                "set log.tag.monogram.perf to INFO so automatic dumps do not reset the sample windows",
+                !PerfLog.isEnabled() && Log.isLoggable(tag, Log.INFO),
+            )
+            val windows = arguments.getString("burstFsyncWindows")?.toInt() ?: 24
+            require(windows in 6..120)
+            val app = instrumentation.targetContext.applicationContext as MonogramApp
+            assertTrue("startup services", app.awaitReadyBlocking())
+            val client = app.client
+            val self = withTimeout(60_000L) { checked("get self", client.getProfile(PeerId(0L))) }
+            assertTrue("one signed-in receiver required for attribution", self.isSelf && app.accountRegistry.all().size == 1)
+            val session = requireNotNull(app.accountRegistry.get(self.id.value)?.sessionPath)
+            val beforeBytes = withContext(Dispatchers.IO) { session.length() }
+            assertTrue("session file must exist", beforeBytes > 0)
+            val activity =
+                instrumentation.startActivitySync(
+                    Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                ) as MainActivity
+            val samples =
+                listOf("session_save.fsync", "session_save.journal_sync.fsync", "session_save.worker.fsync")
+                    .associateWith { mutableListOf<Long>() }
+            try {
+                uniffi.monogram_mtproto.perfSetEnabled(true)
+                uniffi.monogram_mtproto.perfSnapshot(true)
+                val start = SystemClock.elapsedRealtime()
+                Log
+                    .i(
+                        tag,
+                        "HARNESS burst_fsync_ready window_ms=${windows * 5_000} session_bytes=$beforeBytes premium=${self.isPremium} abi=${android.os.Build.SUPPORTED_ABIS.first()}",
+                    )
+                repeat(windows) {
+                    delay(5_000)
+                    assertTrue(
+                        "foreground receiver changed during measurement",
+                        app.client === client &&
+                            withContext(Dispatchers.Main) { activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) },
+                    )
+                    assertTrue("automatic perf dumps would invalidate the measurement", !PerfLog.isEnabled())
+                    val ops = org.json.JSONObject(uniffi.monogram_mtproto.perfSnapshot(true)).getJSONArray("ops")
+                    for (index in 0 until ops.length()) {
+                        val op = ops.getJSONObject(index)
+                        val name = op.getString("op")
+                        val times = samples[name] ?: continue
+                        val rows = op.getJSONArray("samples")
+                        assertEquals("retained samples for $name", op.getLong("count"), rows.length().toLong())
+                        repeat(rows.length()) { row -> times.add(rows.getJSONObject(row).getLong("us")) }
+                    }
+                }
+                val afterBytes = withContext(Dispatchers.IO) { session.length() }
+                Log.i(tag, "HARNESS burst_fsync_end elapsed_ms=${SystemClock.elapsedRealtime() - start} session_bytes=$afterBytes")
+                for ((name, times) in samples) {
+                    val sorted = times.sorted()
+                    val p95 = sorted.getOrNull((95 * sorted.size + 99) / 100 - 1)
+                    Log.i(tag, "HARNESS burst_fsync op=$name count=${sorted.size} p95_us=${p95 ?: "unavailable"}")
+                }
+                assertTrue("no session flushes recorded", samples.getValue("session_save.fsync").isNotEmpty())
+            } finally {
+                uniffi.monogram_mtproto.perfSetEnabled(PerfLog.isEnabled())
+                withContext(NonCancellable + Dispatchers.Main) { activity.finish() }
+            }
+        }
 
     @Test
     fun measureDownloadPartDepth() = runBlocking<Unit> {

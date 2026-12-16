@@ -177,7 +177,17 @@ data class DownloadState(
     val autoplayVideos: Boolean = true,
     val activeNetwork: AutoDownloadNetwork = AutoDownloadNetwork.Wifi,
 ) {
-    val effectiveLanes: Int get() = if (premium) 4 else 2
+    /**
+     * Tier-managed concurrent download lanes (`2` Free, `4` Premium).
+     *
+     * User-configurable lane overrides were removed so admission honors account tier caps enforced
+     * per account by native `TransferPolicy`, pending Free-account flood-wait A/B verification.
+     */
+    val effectiveLanes: Int get() = effectiveLanesFor(premium)
+
+    /** Returns the tier-managed download lane cap for an individual account's premium status. */
+    fun effectiveLanesFor(isPremium: Boolean): Int = if (isPremium) 4 else 2
+
     val parts: Int get() = 8
     val concurrency: DownloadConcurrency
         get() = DownloadConcurrency(lanes = effectiveLanes, parts = parts)

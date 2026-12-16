@@ -15,6 +15,7 @@ import android.graphics.Shader
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.util.AtomicFile
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -39,11 +40,11 @@ import org.monogram.core.common.push.NotificationLedger
 import org.monogram.core.common.push.NotificationLocalStore
 import org.monogram.core.common.push.NotificationMessage
 import org.monogram.core.common.push.PeerNotificationMode
+import org.monogram.core.common.push.PushChannelKind
 import org.monogram.core.common.push.PushPayload
 import org.monogram.core.common.push.bubbleFromShortcut
 import org.monogram.core.common.push.callNotice
 import org.monogram.core.common.push.conversationStyle
-import org.monogram.core.common.push.decideNotification
 import org.monogram.core.common.push.evictedShareChatIds
 import org.monogram.core.common.push.mayPostNotifications
 import org.monogram.core.common.push.notificationHttpUrl
@@ -53,15 +54,22 @@ import org.monogram.core.common.push.shadeText
 import org.monogram.core.common.push.shouldAttachBubble
 import org.monogram.core.common.push.shouldAutoExpandBubble
 import org.monogram.core.common.push.shouldRetryPostWithoutBubble
+import java.io.DataInputStream
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.UUID
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
@@ -70,6 +78,25 @@ internal fun isLegacyNotification(
     child: Boolean,
     legacySummary: Boolean,
 ): Boolean = owner <= 0L && (child || legacySummary)
+
+internal class DeferredNotificationTiming {
+    private val arrivals = ArrayDeque<Pair<Int, () -> Unit>>()
+
+    fun update(messageIds: Set<Int>, arrivalId: Int, onPosted: (() -> Unit)?) {
+        arrivals.removeAll { (messageId, _) -> messageId !in messageIds }
+        if (arrivalId <= 0 || arrivalId !in messageIds || onPosted == null) return
+        // Repeated deliveries can share one row, so they also need a bound of their own.
+        if (arrivals.size == NotificationLedger.MAX_PENDING) arrivals.removeFirst()
+        arrivals.addLast(arrivalId to onPosted)
+    }
+
+    fun onEnqueued(messageIds: Set<Int>) {
+        // The payload's rows may be a subset of the unread ledger, including with previews hidden.
+        val represented = arrivals.filter { (messageId, _) -> messageId in messageIds }
+        arrivals.clear()
+        represented.forEach { (_, onPosted) -> runCatching(onPosted) }
+    }
+}
 
 object NotificationPresenter {
     const val ACTION_OPEN_CHAT = "org.monogram.push.OPEN_CHAT"
@@ -111,17 +138,50 @@ object NotificationPresenter {
     private const val HIDDEN_MESSAGE_ID = -1
 
     private const val EXTRA_CHILD = "org.monogram.push.child"
-    private val summariesPosted = mutableSetOf<Long?>()
     private const val EXTRA_UNREAD_COUNT = "org.monogram.push.unread_count"
     private const val EXTRA_REVISION = "org.monogram.push.revision"
     private const val EXTRA_INSTANCE = "org.monogram.push.instance"
     private const val EXTRA_CHANNEL_KIND = "org.monogram.push.channel_kind"
+    private const val EXTRA_POLICY_INPUTS = "org.monogram.push.policy_inputs"
+    private const val EXTRA_SHOW_IDENTITY = "org.monogram.push.show_identity"
     private const val MAX_PRESENTATIONS = 50
     private const val MAX_PRESENTATION_BYTES = 262_144
+    private const val PRESENTATION_RETENTION_MS = 24 * 60 * 60 * 1_000L
+    private const val MAX_DEFERRED_POST_ATTEMPTS = 3
     private val pendingPosts = mutableMapOf<Int, Pair<Notification, Long>>()
     private val lastPostAt = mutableMapOf<Int, Long>()
     private val lastQuietVisual = mutableMapOf<Int, Pair<Int, Pair<String?, String?>>>()
-    private val deferredPosts = mutableMapOf<Int, Runnable>()
+    internal class DeferredPolicy(
+        val isCurrent: () -> Boolean,
+        val decide: (PushPayload) -> NotificationDecision?,
+        val requestRecovery: () -> Unit,
+    )
+
+    private val deferredPolicies = ConcurrentHashMap<Long, DeferredPolicy>()
+    private data class PresentationRef(
+        val account: Long,
+        val chat: Long,
+        val instance: String,
+        val revision: Long,
+        val savedAt: Long,
+    )
+
+    private data class SavedPresentation(val ref: PresentationRef, val data: JSONObject)
+
+    private abstract class DeferredPost(var ref: PresentationRef) : Runnable
+
+    private class TimedPresentation(var candidate: Notification) {
+        val arrivals = DeferredNotificationTiming()
+        var onExactPost: (() -> Unit)? = null
+
+        fun matches(notification: Notification, instance: String? = notification.extras.getString(EXTRA_INSTANCE)): Boolean =
+            candidate.extras.getLong(EXTRA_ACCOUNT_USER_ID) == notification.extras.getLong(EXTRA_ACCOUNT_USER_ID) &&
+                candidate.extras.getLong(EXTRA_CHAT_ID) == notification.extras.getLong(EXTRA_CHAT_ID) &&
+                candidate.extras.getString(EXTRA_INSTANCE) == instance
+    }
+
+    private val timedPresentations = linkedMapOf<Int, TimedPresentation>()
+    private val deferredPosts = mutableMapOf<Int, DeferredPost>()
     private val deferredSummaries = mutableMapOf<Long?, Runnable>()
     private val summaryBadges = mutableMapOf<Long?, BadgeSettings>()
     private val enqueueTimes = ArrayDeque<Long>()
@@ -136,6 +196,16 @@ object NotificationPresenter {
     internal fun enqueue(block: () -> Unit) {
         presentationWorker.execute(block)
     }
+
+    internal fun bindDeferredPolicy(account: Long, policy: DeferredPolicy) {
+        deferredPolicies[account] = policy
+    }
+
+    internal fun unbindDeferredPolicy(account: Long, policy: DeferredPolicy) {
+        deferredPolicies.remove(account, policy)
+    }
+
+    private fun deferredPolicy(account: Long?): DeferredPolicy? = account?.let(deferredPolicies::get)
 
     internal suspend fun <T> orderedForAccount(account: Long, block: (Long) -> T): T =
         ordered { block(account) }
@@ -159,8 +229,33 @@ object NotificationPresenter {
         return result.await().getOrThrow()
     }
 
-    private fun discardDeferredPost(id: Int) {
+    private fun discardDeferredPost(id: Int, keepTiming: Boolean = false) {
         deferredPosts.remove(id)?.let { postHandler.removeCallbacks(it) }
+        if (!keepTiming) timedPresentations.remove(id)
+    }
+
+    private fun trackPresentation(
+        id: Int,
+        notification: Notification,
+        arrivalId: Int = 0,
+        onPosted: (() -> Unit)? = null,
+        previous: Notification = notification,
+    ) {
+        val timing = timedPresentations.remove(id)?.takeIf { it.matches(notification, previous.extras.getString(EXTRA_INSTANCE)) }
+            ?: if (onPosted != null) TimedPresentation(notification) else return
+        timing.candidate = notification
+        // A quiet visual repaint (or an ID-less payload) only has timing for its exact submission.
+        timing.onExactPost = onPosted.takeIf { arrivalId <= 0 }
+        timing.arrivals.update(timingMessageIds(notification), arrivalId, onPosted)
+        if (timedPresentations.size == MAX_PRESENTATIONS) timedPresentations.remove(timedPresentations.keys.first())
+        timedPresentations[id] = timing
+    }
+
+    private fun forgetPresentationTiming(id: Int, ref: PresentationRef) {
+        val candidate = timedPresentations[id]?.candidate?.extras ?: return
+        if (candidate.getLong(EXTRA_ACCOUNT_USER_ID) == ref.account && candidate.getLong(EXTRA_CHAT_ID) == ref.chat &&
+            candidate.getString(EXTRA_INSTANCE) == ref.instance && candidate.getLong(EXTRA_REVISION) == ref.revision
+        ) timedPresentations.remove(id)
     }
 
     private fun postNotification(
@@ -179,6 +274,22 @@ object NotificationPresenter {
             "summary=${notification.flags and Notification.FLAG_GROUP_SUMMARY != 0} window_count=${enqueueTimes.size}")
     }
 
+    private fun timingMessageIds(notification: Notification): Set<Int> =
+        batchMessages(notification).map { it.messageId }.filter { it > 0 }.takeLast(NotificationBatch.MAX_MESSAGES).toSet()
+
+    private fun postPresentation(context: Context, id: Int, notification: Notification): Result<Unit> =
+        postNotification(context, id, notification).onSuccess { runCatching { completePresentationTiming(id, notification) } }
+
+    private fun completePresentationTiming(id: Int, notification: Notification) {
+        val timing = timedPresentations[id] ?: return
+        if (!timing.matches(notification) || notification.extras.getLong(EXTRA_REVISION) <
+            timing.candidate.extras.getLong(EXTRA_REVISION)
+        ) return
+        timedPresentations.remove(id)
+        timing.arrivals.onEnqueued(timingMessageIds(notification))
+        if (notification === timing.candidate) timing.onExactPost?.let { runCatching(it) }
+    }
+
     private fun updateDelay(slots: Int = 1): Long {
         val now = android.os.SystemClock.elapsedRealtime()
         while (enqueueTimes.isNotEmpty() && now - enqueueTimes.first() >= 1_000) enqueueTimes.removeFirst()
@@ -193,25 +304,79 @@ object NotificationPresenter {
             .mapNotNull { it.name.removeSuffix(".bak").removeSuffix(".new").removeSuffix(".json").toIntOrNull() }
             .distinct()
 
-    private fun readPresentation(context: Context, id: Int): JSONObject? = runCatching {
-        presentationFile(context, id).openRead().use { stream ->
-            check(stream.channel.size() <= MAX_PRESENTATION_BYTES)
-            JSONObject(stream.bufferedReader().readText()).also { check(it.getInt("version") == 1) }
+    private fun readPresentationBytes(file: AtomicFile): ByteArray? = file.openRead().use { stream ->
+        val size = stream.channel.size()
+        if (size > MAX_PRESENTATION_BYTES) return@use null
+        val bytes = ByteArray(size.toInt())
+        DataInputStream(stream).readFully(bytes)
+        bytes.takeIf { stream.read() == -1 }
+    }
+
+    private fun readPresentation(
+        context: Context,
+        id: Int,
+        expected: PresentationRef? = null,
+    ): SavedPresentation? {
+        val file = presentationFile(context, id)
+        val base = file.baseFile
+        val saved = try {
+            readPresentationBytes(file)?.let { bytes ->
+                val data = JSONObject(bytes.toString(Charsets.UTF_8))
+                val savedAt = when (data.getInt("version")) {
+                    // Read the mtime after AtomicFile has restored any legacy backup.
+                    1 -> base.lastModified()
+                    2 -> when (val timestamp = data.opt("saved_at")) {
+                        is Int -> timestamp.toLong()
+                        is Long -> timestamp
+                        else -> return@let null
+                    }
+                    else -> return@let null
+                }
+                val ref = PresentationRef(
+                    data.getLong("account"), data.getLong("chat"), data.getString("instance"),
+                    data.getLong("revision"), savedAt,
+                )
+                SavedPresentation(ref, data)
+            }
+        } catch (_: FileNotFoundException) {
+            if (expected == null && !base.exists() && !File("${base.path}.bak").exists()) file.delete()
+            return null
+        } catch (_: IOException) {
+            return null
+        } catch (_: JSONException) {
+            null
         }
-    }.getOrNull()
+        // A delayed callback may only prune the record it was scheduled for.
+        if (expected != null && saved?.ref != expected) return null
+        val now = System.currentTimeMillis()
+        if (saved == null || saved.ref.savedAt <= 0L || saved.ref.savedAt > now ||
+            now - saved.ref.savedAt >= PRESENTATION_RETENTION_MS ||
+            saved.ref.chat == 0L || saved.ref.revision <= 0L || saved.ref.instance.isEmpty() ||
+            notificationId(saved.ref.chat, saved.ref.account.takeUnless { it == 0L }) != id ||
+            saved.data.optJSONArray("messages") == null
+        ) {
+            file.delete()
+            return null
+        }
+        return saved
+    }
 
     private fun savePresentation(
         context: Context,
         id: Int,
         notification: Notification,
         ledger: NotificationLedger,
-    ): Boolean {
+        rewrite: PresentationRef? = null,
+    ): PresentationRef? {
         val started = org.monogram.core.common.PerfLog.nowMs()
         val saved = runCatching {
             val file = presentationFile(context, id)
             val directory = file.baseFile.parentFile!!
             check(directory.isDirectory || directory.mkdirs())
-            check(file.baseFile.exists() || presentationIds(context).size < MAX_PRESENTATIONS)
+            if (!file.baseFile.exists() && presentationIds(context).size >= MAX_PRESENTATIONS) {
+                presentationIds(context).take(MAX_PRESENTATIONS).forEach { readPresentation(context, it) }
+                check(presentationIds(context).size < MAX_PRESENTATIONS)
+            }
             val messages = JSONArray()
             batchMessages(notification).takeLast(NotificationBatch.MAX_MESSAGES).forEach { message ->
                 messages.put(JSONObject().apply {
@@ -228,137 +393,238 @@ object NotificationPresenter {
                 })
             }
             val data = JSONObject().apply {
-                put("version", 1)
+                put("version", 2)
                 put("account", notification.extras.getLong(EXTRA_ACCOUNT_USER_ID))
                 put("chat", notification.extras.getLong(EXTRA_CHAT_ID))
                 put("instance", notification.extras.getString(EXTRA_INSTANCE))
                 put("kind", notification.extras.getString(EXTRA_CHANNEL_KIND))
                 put("revision", notification.extras.getLong(EXTRA_REVISION))
                 put("preview", notification.extras.getBoolean("org.monogram.push.preview", true))
+                put("show_identity", notification.extras.getBoolean(EXTRA_SHOW_IDENTITY, true))
                 put("title", notification.extras.getCharSequence(NotificationCompat.EXTRA_TITLE)?.toString()?.take(256))
                 put("conversation", NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)?.conversationTitle?.toString()?.take(256))
                 put("number", notification.number)
                 put("count", notification.extras.getInt(EXTRA_UNREAD_COUNT))
                 put("ledger", ledger.encode())
                 put("messages", messages)
-            }.toString().toByteArray(Charsets.UTF_8)
-            check(data.size <= MAX_PRESENTATION_BYTES)
+            }
+            if (rewrite != null) check(readPresentation(context, id, rewrite) != null)
+            val savedAt = rewrite?.savedAt ?: System.currentTimeMillis()
+            val bytes = data.put("saved_at", savedAt).toString().toByteArray(Charsets.UTF_8)
+            check(bytes.size <= MAX_PRESENTATION_BYTES)
             val stream = file.startWrite()
             try {
-                stream.write(data)
+                stream.write(bytes)
                 file.finishWrite(stream)
             } catch (failure: Exception) {
                 file.failWrite(stream)
                 throw failure
             }
-        }.isSuccess
+            // AtomicFile can log a commit failure without throwing. Verify what readers can see.
+            check(readPresentationBytes(file)?.contentEquals(bytes) == true)
+            PresentationRef(
+                data.getLong("account"), data.getLong("chat"), data.getString("instance"),
+                data.getLong("revision"), savedAt,
+            )
+        }.getOrNull()
         org.monogram.core.common.PerfLog.mark("notification:presentation_commit",
-            org.monogram.core.common.PerfLog.nowMs() - started, "success=$saved")
+            org.monogram.core.common.PerfLog.nowMs() - started, "success=${saved != null}")
         return saved
     }
 
-    @Synchronized
-    internal fun recoverDeferredPosts(context: Context, account: Long, isAuthorized: () -> Boolean) {
-        if (!isAuthorized() || !recoveredAccounts.add(account)) return
-        val manager = NotificationManagerCompat.from(context)
-        val active = manager.activeNotifications.associateBy { it.id }
-        presentationIds(context).take(MAX_PRESENTATIONS).forEach { id ->
-                if (id in deferredPosts) return@forEach
-                val file = presentationFile(context, id)
-                val data = readPresentation(context, id)
-                val post = active[id]?.notification
-                if (data != null && data.optLong("account") != account) return@forEach
-                val chat = data?.optLong("chat") ?: 0L
-                if (data == null || post == null || chat == 0L || notificationId(chat, account) != id ||
-                    post.extras.getLong(EXTRA_ACCOUNT_USER_ID, 0L) != account ||
-                    post.extras.getString(EXTRA_INSTANCE) != data.optString("instance") ||
-                    !post.extras.getBoolean(EXTRA_CHILD)
-                ) {
-                    file.delete()
-                    return@forEach
-                }
-                val local = NotificationLocalStore(context, account)
-                val seed = parsePushPayload("""{"loc_key":"MESSAGE_TEXT","loc_args":[]}""").copy(
-                    chatId = chat,
-                    channelKind = runCatching {
-                        org.monogram.core.common.push.PushChannelKind.valueOf(data.getString("kind"))
-                    }.getOrElse { when {
-                        chat > 0 -> org.monogram.core.common.push.PushChannelKind.Private
-                        chat <= -org.monogram.core.models.CHANNEL_PEER_OFFSET -> org.monogram.core.common.push.PushChannelKind.Channel
-                        else -> org.monogram.core.common.push.PushChannelKind.Group
-                    } },
-                )
-                val defaults = local.notifyDefaults
-                val peerSettings = local.notifyExceptions
-                    ?.lastOrNull { it.chatId.value == chat && it.topicId == null }
-                    ?.let { mapOf(chat to it.settings) }
-                    .orEmpty()
-                val policy = local.policy(
-                    defaults?.users ?: org.monogram.core.models.NotifySettings(),
-                    defaults?.chats ?: org.monogram.core.models.NotifySettings(),
-                    defaults?.broadcasts ?: org.monogram.core.models.NotifySettings(),
-                    peerSettings, emptySet(),
-                ).copy(topicExceptions = local.notifyExceptions.orEmpty().mapNotNull { exception ->
-                    exception.topicId?.let { (exception.chatId.value to it) to exception.settings }
-                }.toMap())
-                val now = (System.currentTimeMillis() / 1000).toInt()
-                val decision = decideNotification(seed, policy, now, false)
-                val channel = if (Build.VERSION.SDK_INT >= 26) post.channelId else NotificationChannels.OTHER
-                if (!decision.show || !channelEnabled(context, channel)) {
-                    file.delete()
-                    return@forEach
-                }
-                val current = local.notificationLedger(chat)
-                var ledger = current
-                NotificationLedger.decode(data.optString("ledger")).pending.forEach { (messageId, topic) ->
-                    if (ledger.accepts(messageId)) ledger = ledger.append(messageId, topic)
-                }
-                if (ledger != current) local.saveNotificationLedger(chat, ledger)
-                if (post.extras.getLong(EXTRA_REVISION) >= data.optLong("revision")) {
-                    file.delete()
-                    return@forEach
-                }
-                val rows = data.optJSONArray("messages") ?: JSONArray()
-                val preview = decision.preview && data.optBoolean("preview") && post.extras.getBoolean("org.monogram.push.preview", true) &&
-                    (0 until minOf(rows.length(), NotificationBatch.MAX_MESSAGES)).all { index ->
-                        val topic = rows.optJSONObject(index)?.optInt("topic")?.takeIf { it > 0 }
-                        decideNotification(seed.copy(topicId = topic), policy, now, false).preview
+    internal suspend fun recoverDeferredPosts(
+        context: Context,
+        account: Long,
+        isAuthorized: () -> Boolean,
+        prepareDecision: suspend (Long) -> ((PushPayload) -> NotificationDecision?),
+    ) {
+        var claimed = false
+        try {
+            val candidates = ordered {
+                synchronized(this@NotificationPresenter) {
+                    if (!isAuthorized() || !recoveredAccounts.add(account)) return@synchronized emptyList()
+                    claimed = true
+                    presentationIds(context).take(MAX_PRESENTATIONS).mapNotNull { id ->
+                        val ref = readPresentation(context, id)?.ref ?: return@mapNotNull null
+                        if (ref.account != account) return@mapNotNull null
+                        id to ref
                     }
-                val messages = (0 until minOf(rows.length(), NotificationBatch.MAX_MESSAGES)).mapNotNull { index ->
-                    val row = rows.optJSONObject(index) ?: return@mapNotNull null
-                    val messageId = row.optInt("id")
-                    if (messageId > 0 && messageId !in ledger.pending) return@mapNotNull null
-                    NotificationMessage(messageId,
-                        if (preview) row.optString("text") else context.getString(R.string.push_hidden_body),
-                        row.optLong("time"), outgoing = row.optBoolean("outgoing"),
-                        senderName = if (preview && row.has("sender")) row.optString("sender") else null,
-                        senderKey = if (preview && row.has("sender_key")) row.optString("sender_key") else null,
-                        topicId = row.optInt("topic").takeIf { it > 0 },
-                        pictureUri = if (preview && row.has("picture")) row.optString("picture") else null,
-                        pictureMimeType = row.optString("mime", "image/jpeg"), edited = row.optBoolean("edited"))
                 }
-                if (messages.isEmpty()) {
-                    file.delete()
-                    return@forEach
+            }.toMutableList()
+            val local = NotificationLocalStore(context, account)
+            // Each post gets one more pass to confirm the revision, including silent Android quota drops.
+            repeat(MAX_DEFERRED_POST_ATTEMPTS + 1) { attempt ->
+                if (candidates.isEmpty() || !isAuthorized()) return
+                delay(1_000)
+                val iterator = candidates.iterator()
+                while (iterator.hasNext()) {
+                    if (!isAuthorized()) return
+                    val (id, ref) = iterator.next()
+                    val confirmed = ordered {
+                        recoverDeferredPost(context, id, ref, local, isAuthorized, decide = null)
+                    }
+                    if (confirmed) iterator.remove()
+                    if (confirmed || attempt == MAX_DEFERRED_POST_ATTEMPTS) continue
+                    val wait = ordered { synchronized(this@NotificationPresenter) { updateDelay() } }
+                    if (wait > 0L) delay(wait)
+                    val decide = try {
+                        prepareDecision(ref.chat)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        org.monogram.core.common.AppLog.warn("notify", "recovery settings unavailable")
+                        continue
+                    }
+                    val complete = ordered {
+                        recoverDeferredPost(context, id, ref, local, isAuthorized, decide)
+                    }
+                    if (complete) iterator.remove()
                 }
-                val title = if (preview) data.optString("title") else context.getString(R.string.push_hidden_title)
-                val count = maxOf(messages.size, ledger.pending.size)
-                val replacement = builderFor(context, id, channel, title, chat,
-                    senderPerson(title, NotificationConversation.peerPersonKey(chat), null), messages,
-                    count = if (data.optInt("number") == 0) 0 else if (data.optInt("number") == 1 && data.optInt("count") > 1) 1 else count,
-                    shortcutId = shortcutId(chat, account), largeIcon = if (preview) post.getLargeIcon() else null,
-                    pictureUri = null, pictureBitmap = null,
-                    conversationTitle = if (preview && data.has("conversation")) data.optString("conversation") else null,
-                    messageSenderName = null, allowReply = true, silent = true, onlyAlertOnce = true,
-                    maxId = 0, category = NotificationCompat.CATEGORY_MESSAGE, stayUntilOpened = false,
-                    unreadCount = count, accountUserId = account, instance = post.extras.getString(EXTRA_INSTANCE),
-                ).apply {
-                    extras.putBoolean("org.monogram.push.preview", preview)
-                    extras.putString(EXTRA_CHANNEL_KIND, seed.channelKind.name)
-                }.build()
-                deferPost(context, id, replacement, local.badgeSettings(), account, isAuthorized = isAuthorized)
             }
+        } finally {
+            if (claimed) synchronized(this@NotificationPresenter) { recoveredAccounts.remove(account) }
+        }
     }
+
+    @Synchronized
+    private fun recoverDeferredPost(
+        context: Context,
+        id: Int,
+        ref: PresentationRef,
+        local: NotificationLocalStore,
+        isAuthorized: () -> Boolean,
+        decide: ((PushPayload) -> NotificationDecision?)?,
+    ): Boolean {
+        if (!isAuthorized() || id in deferredPosts) return true
+        val data = readPresentation(context, id, ref)?.data ?: return true
+        val (account, chat, instance, revision) = ref
+        val manager = NotificationManagerCompat.from(context)
+        fun activePost(): Notification? = manager.activeNotifications.firstOrNull { it.id == id }?.notification?.takeIf {
+            it.extras.getLong(EXTRA_ACCOUNT_USER_ID) == account &&
+                it.extras.getLong(EXTRA_CHAT_ID) == chat &&
+                it.extras.getString(EXTRA_INSTANCE) == instance &&
+                it.extras.getBoolean(EXTRA_CHILD)
+        }
+        val file = presentationFile(context, id)
+        val post = activePost()
+        if (post == null || post.extras.getLong(EXTRA_REVISION) > revision) {
+            file.delete()
+            return true
+        }
+        val postedRevision = post.extras.getLong(EXTRA_REVISION)
+        val channel = if (Build.VERSION.SDK_INT >= 26) post.channelId else NotificationChannels.OTHER
+        if (!local.notificationsEnabled || !notificationsEnabled(context) || !channelEnabled(context, channel)) {
+            file.delete()
+            return true
+        }
+        if (postedRevision < revision && (decide == null || updateDelay() > 0)) return false
+        val current = local.notificationLedger(chat)
+        var ledger = current
+        NotificationLedger.decode(data.optString("ledger")).pending.forEach { (messageId, topic) ->
+            if (messageId !in ledger.pending && ledger.accepts(messageId)) ledger = ledger.append(messageId, topic)
+        }
+        fun persistLedger() {
+            if (ledger != current || local.notificationLedgerNeedsRetry(chat)) local.saveNotificationLedger(chat, ledger)
+        }
+        if (postedRevision == revision) {
+            if (readPresentation(context, id, ref) == null) return true
+            persistLedger()
+            if (local.notificationLedgerNeedsRetry(chat)) return false
+            file.delete()
+            scheduleSummary(context, local.badgeSettings(), account)
+            return true
+        }
+        checkNotNull(decide)
+        val seed = deferredSeed(chat, data.optString("kind"))
+        val rows = data.optJSONArray("messages") ?: JSONArray()
+        val presentable = (0 until minOf(rows.length(), NotificationBatch.MAX_MESSAGES)).mapNotNull { index ->
+            val row = rows.optJSONObject(index) ?: return@mapNotNull null
+            val messageId = row.optInt("id")
+            if (messageId > 0 && messageId !in ledger.pending) return@mapNotNull null
+            val topic = row.optInt("topic").takeIf { it > 0 } ?: ledger.pending[messageId]
+            row to topic
+        }
+        if (presentable.isEmpty()) {
+            file.delete()
+            return true
+        }
+        val topics = (presentable.map { it.second } + ledger.pending.values).distinct()
+        val decisions = topics.associateWith { decide(seed.copy(topicId = it)) ?: return false }
+        val eligibleTopics = decisions.filterValues { it.show }
+        val eligible = presentable.filter { (_, topic) -> topic in eligibleTopics }
+        if (!isAuthorized()) return true
+        if (pendingPosts[id]?.first?.extras?.getLong(EXTRA_REVISION) == revision) pendingPosts.remove(id)
+        if (eligible.isEmpty()) {
+            if (readPresentation(context, id, ref) != null) file.delete()
+            return true
+        }
+        val preview = data.optBoolean("preview") && post.extras.getBoolean("org.monogram.push.preview", true) &&
+            eligibleTopics.values.all { it.preview }
+        val showIdentity = preview && data.optBoolean("show_identity", true) && eligible.size == presentable.size
+        val messages = eligible.map { (row, topic) ->
+            NotificationMessage(
+                row.optInt("id"),
+                if (preview) row.optString("text") else context.getString(R.string.push_hidden_body),
+                row.optLong("time"),
+                outgoing = row.optBoolean("outgoing"),
+                senderName = if (showIdentity && row.has("sender")) row.optString("sender") else null,
+                senderKey = if (showIdentity && row.has("sender_key")) row.optString("sender_key") else null,
+                topicId = topic,
+                pictureUri = if (preview && row.has("picture")) row.optString("picture") else null,
+                pictureMimeType = row.optString("mime", "image/jpeg"),
+                edited = row.optBoolean("edited"),
+            )
+        }
+        val title = if (showIdentity) data.optString("title") else context.getString(R.string.push_hidden_title)
+        val count = maxOf(messages.size, ledger.pending.values.count { it in eligibleTopics })
+        val replacement = builderFor(
+            context, id, channel, title, chat,
+            senderPerson(title, NotificationConversation.peerPersonKey(chat), null), messages,
+            count = if (data.optInt("number") == 0) 0 else if (data.optInt("number") == 1 && data.optInt("count") > 1) 1 else count,
+            shortcutId = if (showIdentity) shortcutId(chat, account) else null,
+            largeIcon = if (showIdentity) post.getLargeIcon() else null,
+            pictureUri = null, pictureBitmap = null,
+            conversationTitle = if (showIdentity && data.has("conversation")) data.optString("conversation") else null,
+            messageSenderName = null, allowReply = true, silent = true, onlyAlertOnce = true,
+            maxId = 0, category = NotificationCompat.CATEGORY_MESSAGE, stayUntilOpened = false,
+            unreadCount = count, accountUserId = account, instance = instance,
+        ).apply {
+            extras.putBoolean("org.monogram.push.preview", preview)
+            extras.putBoolean(EXTRA_SHOW_IDENTITY, showIdentity)
+            extras.putString(EXTRA_CHANNEL_KIND, seed.channelKind.name)
+            extras.putLong(EXTRA_REVISION, revision)
+        }.build()
+        if (readPresentation(context, id, ref) == null) return true
+        persistLedger()
+        if (activePost()?.extras?.getLong(EXTRA_REVISION) != postedRevision) return false
+        if (!isAuthorized()) return true
+        if (!local.notificationsEnabled || !notificationsEnabled(context) || !channelEnabled(context, channel)) {
+            file.delete()
+            return true
+        }
+        if (decisions.any { (topic, decision) ->
+                val latest = decide(seed.copy(topicId = topic))
+                latest == null || latest.show != decision.show || (preview && latest.show && !latest.preview)
+            }
+        ) return false
+        if (readPresentation(context, id, ref) == null) return true
+        if (!isAuthorized()) return true
+        if (activePost()?.extras?.getLong(EXTRA_REVISION) != postedRevision) return false
+        if (postPresentation(context, id, replacement).isFailure) {
+            org.monogram.core.common.AppLog.warn("notify", "recovery post failed; presentation retained")
+        }
+        return false
+    }
+
+    private fun deferredSeed(chat: Long, kind: String?): PushPayload =
+        parsePushPayload("""{"loc_key":"MESSAGE_TEXT","loc_args":[]}""").copy(
+            chatId = chat,
+            channelKind = PushChannelKind.entries.firstOrNull { it.name == kind } ?: when {
+                chat > 0 -> PushChannelKind.Private
+                chat <= -org.monogram.core.models.CHANNEL_PEER_OFFSET -> PushChannelKind.Channel
+                else -> PushChannelKind.Group
+            },
+        )
 
     private fun deferPost(
         context: Context,
@@ -366,17 +632,35 @@ object NotificationPresenter {
         notification: Notification,
         badge: BadgeSettings,
         accountUserId: Long?,
-        onPosted: (() -> Unit)? = null,
         ledger: NotificationLedger = NotificationLocalStore(context, accountUserId)
             .notificationLedger(notification.extras.getLong(EXTRA_CHAT_ID)),
-        retryAttempt: Int = 0,
-        isAuthorized: () -> Boolean = { true },
+        arrivalId: Int = 0,
+        onPosted: (() -> Unit)? = null,
     ): Boolean {
-        if (!savePresentation(context, id, notification, ledger)) return false
+        val policy = deferredPolicy(accountUserId)
+        val ref = savePresentation(context, id, notification, ledger) ?: return false
+        trackPresentation(id, notification, arrivalId, onPosted)
+        queueDeferredPost(context, id, notification, ref, badge, accountUserId, retryAttempt = 0, queuedPolicy = policy)
+        return true
+    }
+
+    private fun queueDeferredPost(
+        context: Context,
+        id: Int,
+        notification: Notification,
+        ref: PresentationRef,
+        badge: BadgeSettings,
+        accountUserId: Long?,
+        retryAttempt: Int,
+        queuedPolicy: DeferredPolicy?,
+    ) {
         pendingPosts[id] = notification to android.os.SystemClock.elapsedRealtime()
-        if (id in deferredPosts) return true
+        deferredPosts[id]?.let {
+            it.ref = ref
+            return
+        }
         val app = context.applicationContext
-        val flush = object : Runnable {
+        val flush = object : DeferredPost(ref) {
             override fun run() = enqueue {
                 synchronized(this@NotificationPresenter) {
                     if (deferredPosts[id] !== this) return@synchronized
@@ -386,61 +670,185 @@ object NotificationPresenter {
                         return@synchronized
                     }
                     deferredPosts.remove(id)
-                    val latest = pendingPosts[id]?.first ?: return@synchronized
-                    val manager = NotificationManagerCompat.from(app)
-                    if (!isAuthorized() || !NotificationLocalStore(app, accountUserId).notificationsEnabled ||
-                        !notificationsEnabled(app) ||
-                        !channelEnabled(app, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) latest.channelId else NotificationChannels.OTHER) ||
-                        manager.activeNotifications.none {
-                            it.id == id && it.notification.extras.getString(EXTRA_INSTANCE) == latest.extras.getString(EXTRA_INSTANCE)
-                        }
-                    ) {
-                        pendingPosts.remove(id)
-                        presentationFile(app, id).delete()
+                    val latest = pendingPosts.remove(id)?.first
+                    val policy = deferredPolicy(accountUserId) ?: queuedPolicy
+                    if (latest == null || policy?.isCurrent?.invoke() == false || readPresentation(app, id, this.ref) == null) {
+                        forgetPresentationTiming(id, this.ref)
                         return@synchronized
                     }
-                    if (postNotification(app, id, latest).isSuccess) {
-                        pendingPosts[id] = latest to android.os.SystemClock.elapsedRealtime()
-                        onPosted?.invoke()
-                        scheduleSummary(app, badge, accountUserId)
-                        confirmPresentation(app, id, latest, badge, accountUserId, retryAttempt, isAuthorized)
+                    val local = NotificationLocalStore(app, accountUserId)
+                    val manager = NotificationManagerCompat.from(app)
+                    val channel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) latest.channelId else NotificationChannels.OTHER
+                    fun canReplace() = local.notificationsEnabled && notificationsEnabled(app) && channelEnabled(app, channel) &&
+                        manager.activeNotifications.any {
+                            it.id == id && it.notification.extras.getString(EXTRA_INSTANCE) == latest.extras.getString(EXTRA_INSTANCE) &&
+                                it.notification.extras.getLong(EXTRA_REVISION) <= latest.extras.getLong(EXTRA_REVISION)
+                        }
+                    if (!canReplace()) {
+                        presentationFile(app, id).delete()
+                        forgetPresentationTiming(id, this.ref)
+                        return@synchronized
+                    }
+                    val replacement = if (policy == null) latest else {
+                        revalidateDeferredPost(app, id, latest, channel, accountUserId, local, policy, this.ref, canReplace = ::canReplace)
+                            ?: return@synchronized
+                    }
+                    if (readPresentation(app, id, this.ref) == null || policy?.isCurrent?.invoke() == false || !canReplace()) {
+                        forgetPresentationTiming(id, this.ref)
+                        return@synchronized
+                    }
+                    val posted = postPresentation(app, id, replacement).isSuccess
+                    if (posted) {
+                        pendingPosts[id] = replacement to android.os.SystemClock.elapsedRealtime()
+                        if (latest.extras.getBoolean("org.monogram.push.preview", true) &&
+                            !replacement.extras.getBoolean("org.monogram.push.preview", true)
+                        ) redactSummary(app, accountUserId)
                     } else {
                         org.monogram.core.common.AppLog.warn("notify", "deferred post failed; presentation retained")
                     }
+                    confirmPresentation(app, id, replacement, this.ref, badge, accountUserId, retryAttempt, policy)
+                    if (posted) scheduleSummary(app, badge, accountUserId)
                 }
             }
         }
         deferredPosts[id] = flush
         postHandler.postDelayed(flush, 1_000)
-        return true
+    }
+
+    private fun revalidateDeferredPost(
+        context: Context,
+        id: Int,
+        post: Notification,
+        channel: String,
+        account: Long?,
+        local: NotificationLocalStore,
+        policy: DeferredPolicy,
+        presentation: PresentationRef? = null,
+        canReplace: () -> Boolean,
+    ): Notification? {
+        val chat = post.extras.getLong(EXTRA_CHAT_ID)
+        val ledger = local.notificationLedger(chat)
+        val original = batchMessages(post)
+        val messages = original.filter { it.messageId <= 0 || it.messageId in ledger.pending }
+        val seed = deferredSeed(chat, post.extras.getString(EXTRA_CHANNEL_KIND))
+        val inputs = post.extras.getBundle(EXTRA_POLICY_INPUTS)
+        fun policyInput(key: String, topic: Int?): PushPayload {
+            val input = inputs?.getBundle(key)
+            return seed.copy(
+                topicId = topic,
+                locKey = input?.getString("locKey") ?: seed.locKey,
+                mention = input?.getBoolean("mention") == true,
+                channelKind = PushChannelKind.entries.firstOrNull { it.name == input?.getString("kind") } ?: seed.channelKind,
+            )
+        }
+        val rowInputs = messages.associateWith { policyInput(it.policyKey(), it.topicId ?: ledger.pending[it.messageId]) }
+        val ledgerInputs = ledger.pending.map { (messageId, topic) -> policyInput(messageId.toString(), topic) }
+        val decisions = (rowInputs.values + ledgerInputs).toSet().associateWith { input ->
+            policy.decide(input) ?: run {
+                policy.requestRecovery()
+                return null
+            }
+        }
+        val eligible = decisions.values.filter { it.show }
+        val kept = messages.filter { decisions.getValue(rowInputs.getValue(it)).show }
+        fun policyStillApplies(preview: Boolean): Boolean = decisions.all { (input, decision) ->
+            val latest = policy.decide(input)
+            latest != null && latest.show == decision.show && (!preview || !latest.show || latest.preview)
+        }
+        if (kept.isEmpty()) {
+            if (policyStillApplies(preview = false)) {
+                if (policy.isCurrent() && (presentation == null || readPresentation(context, id, presentation) != null)) {
+                    presentationFile(context, id).delete()
+                    presentation?.let { forgetPresentationTiming(id, it) }
+                }
+            } else {
+                policy.requestRecovery()
+            }
+            return null
+        }
+        val hadPreview = post.extras.getBoolean("org.monogram.push.preview", true)
+        val preview = hadPreview && eligible.all { it.preview }
+        val count = maxOf(kept.size, ledgerInputs.count { decisions.getValue(it).show })
+        val number = if (post.number == 0 || eligible.none { it.badge }) 0 else NotificationBadgePlan.number(count, local.badgeSettings())
+        if (kept.size == original.size && preview == hadPreview &&
+            count == post.extras.getInt(EXTRA_UNREAD_COUNT) && number == post.number
+        ) {
+            if (policyStillApplies(preview)) return post
+            policy.requestRecovery()
+            return null
+        }
+
+        // The queued title and person can come from a row removed by the current policy.
+        val showIdentity = preview && post.extras.getBoolean(EXTRA_SHOW_IDENTITY, true) && kept.size == original.size
+        val title = if (showIdentity) {
+            post.extras.getCharSequence(NotificationCompat.EXTRA_TITLE)?.toString().orEmpty()
+        } else {
+            accountQualifiedNotificationTitle(context.getString(R.string.push_hidden_title), accountLabel(context, account), accountCount(context))
+        }
+        val shown = if (showIdentity) kept else kept.map { message ->
+            message.copy(
+                text = if (preview) message.text else context.getString(R.string.push_hidden_body),
+                senderName = null, senderKey = null, pictureUri = if (preview) message.pictureUri else null,
+            )
+        }
+        val replacement = builderFor(
+            context, id, channel, title, chat, senderPerson(title, NotificationConversation.peerPersonKey(chat), null),
+            shown, count = number,
+            shortcutId = if (showIdentity && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) post.shortcutId else null,
+            largeIcon = if (showIdentity) post.getLargeIcon() else null, pictureUri = null, pictureBitmap = null,
+            conversationTitle = if (showIdentity) NotificationCompat.MessagingStyle
+                .extractMessagingStyleFromNotification(post)?.conversationTitle?.toString() else null,
+            messageSenderName = null, allowReply = chat != 0L, silent = true, onlyAlertOnce = true,
+            maxId = 0, category = NotificationCompat.CATEGORY_MESSAGE, stayUntilOpened = false,
+            unreadCount = count, accountUserId = account, instance = post.extras.getString(EXTRA_INSTANCE),
+        ).apply {
+            extras.putBoolean("org.monogram.push.preview", preview)
+            extras.putBoolean(EXTRA_SHOW_IDENTITY, showIdentity)
+            extras.putString(EXTRA_CHANNEL_KIND, seed.channelKind.name)
+            extras.putLong(EXTRA_REVISION, post.extras.getLong(EXTRA_REVISION))
+            extras.putBundle(EXTRA_POLICY_INPUTS, inputs)
+        }.build()
+        if (presentation != null && savePresentation(context, id, replacement, ledger, rewrite = presentation) == null) {
+            policy.requestRecovery()
+            return null
+        }
+        if (!canReplace()) return null
+        if (!policyStillApplies(preview)) {
+            policy.requestRecovery()
+            return null
+        }
+        return replacement
     }
 
     private fun confirmPresentation(
         context: Context,
         id: Int,
         notification: Notification,
+        ref: PresentationRef,
         badge: BadgeSettings,
         accountUserId: Long?,
         retryAttempt: Int = 0,
-        isAuthorized: () -> Boolean = { true },
+        policy: DeferredPolicy? = deferredPolicy(accountUserId),
     ) {
         postHandler.postDelayed({ enqueue {
             synchronized(this@NotificationPresenter) {
                 if (id in deferredPosts) return@synchronized
                 val file = presentationFile(context, id)
-                val saved = readPresentation(context, id)
-                    ?: return@synchronized
-                if (saved.optLong("revision") != notification.extras.getLong(EXTRA_REVISION)) return@synchronized
+                if (readPresentation(context, id, ref) == null) {
+                    forgetPresentationTiming(id, ref)
+                    return@synchronized
+                }
                 val active = NotificationManagerCompat.from(context).activeNotifications.firstOrNull { it.id == id }?.notification
                 if (active == null || active.extras.getString(EXTRA_INSTANCE) != notification.extras.getString(EXTRA_INSTANCE) ||
                     active.extras.getLong(EXTRA_REVISION) >= notification.extras.getLong(EXTRA_REVISION)
                 ) {
                     file.delete()
-                } else if (retryAttempt < 2) {
+                    forgetPresentationTiming(id, ref)
+                } else if (retryAttempt + 1 < MAX_DEFERRED_POST_ATTEMPTS) {
                     org.monogram.core.common.PerfLog.mark("notification:deferred_retry", 0)
-                    // Retain the journal until Android confirms this revision, including silent quota drops.
-                    deferPost(context, id, notification, badge, accountUserId, retryAttempt = retryAttempt + 1, isAuthorized = isAuthorized)
+                    queueDeferredPost(context, id, notification, ref, badge, accountUserId, retryAttempt + 1, policy)
                 } else {
+                    forgetPresentationTiming(id, ref)
                     org.monogram.core.common.AppLog.warn("notify", "deferred post unconfirmed; presentation retained")
                 }
             }
@@ -468,9 +876,17 @@ object NotificationPresenter {
         postHandler.postDelayed(refresh, delay)
     }
 
-    private fun invalidateSummary(context: Context, accountUserId: Long?) {
-        NotificationManagerCompat.from(context).cancel(summaryId(accountUserId))
-        summariesPosted.remove(accountUserId)
+    private fun redactSummary(context: Context, accountUserId: Long?) {
+        val id = summaryId(accountUserId)
+        val summary = NotificationManagerCompat.from(context).activeNotifications
+            .firstOrNull { it.id == id && it.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0 }
+            ?.notification ?: return
+        val channel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) summary.channelId else NotificationChannels.OTHER
+        val redacted = summaryBuilder(context, channel, accountUserId)
+            .setContentText(summary.extras.getCharSequence(NotificationCompat.EXTRA_TEXT))
+            .setNumber(summary.number)
+            .build()
+        postNotification(context, id, redacted)
     }
 
     @Synchronized
@@ -496,7 +912,6 @@ object NotificationPresenter {
                 lastAlertAt.remove(it.id)
             }
             removeShareShortcuts(context, NotificationLocalStore(context).shareChatIds)
-            summariesPosted.remove(null)
             prefs.edit().putBoolean("account_scoped_shade", true).commit()
         } catch (_: Exception) {
             org.monogram.core.common.AppLog
@@ -729,6 +1144,24 @@ object NotificationPresenter {
             )
         builder.extras.putBoolean("org.monogram.push.preview", preview)
         builder.extras.putString(EXTRA_CHANNEL_KIND, decision.channelKind.name)
+        if (deferredPolicy(accountUserId) != null) {
+            builder.extras.putBundle(EXTRA_POLICY_INPUTS, Bundle().apply {
+                shown.forEach { message ->
+                    val key = message.policyKey()
+                    val matchesIncoming = message.messageId == incoming.messageId &&
+                        (message.messageId > 0 || message.timestamp == incoming.timestamp)
+                    if (matchesIncoming) {
+                        putBundle(key, Bundle().apply {
+                            putString("locKey", payload.locKey)
+                            putBoolean("mention", payload.mention)
+                            putString("kind", decision.channelKind.name)
+                        })
+                    } else {
+                        active?.policyInputs?.getBundle(key)?.let { putBundle(key, it) }
+                    }
+                }
+            })
+        }
         val bubbleShortcut =
             shortcutId?.takeIf {
                 bubbleFromShortcut(Build.VERSION.SDK_INT, it) && shortcutPublished && bubbleIcon != null
@@ -742,35 +1175,47 @@ object NotificationPresenter {
                 ),
             )
         }
-        if (!preview && active?.preview == true) invalidateSummary(context, accountUserId)
+        val hideSummaryPreview = !preview && active?.preview == true
+        val arrivalId = if (quiet) 0 else messageId
         if (chatId != 0L && active?.instance != null && !call.call && preview == active.preview &&
             (id in deferredPosts || lastPostAt[id]?.let { android.os.SystemClock.elapsedRealtime() - it < 1_000 } == true)
         ) {
-            if (deferPost(context, id, builder.setSilent(true).setOnlyAlertOnce(true).build(), badge, accountUserId, onPosted, ledger)) {
+            if (deferPost(context, id, builder.setSilent(true).setOnlyAlertOnce(true).build(), badge, accountUserId, ledger, arrivalId, onPosted)) {
                 if (quietVisual != null) lastQuietVisual[id] = quietVisual else lastQuietVisual.remove(id)
                 if (!quiet && (ledger != storedLedger || local.notificationLedgerNeedsRetry(chatId))) local.saveNotificationLedger(chatId, ledger)
                 return
             }
+            // Keep the saved revision's flush when its proposed replacement could not be journaled.
+            if (id in deferredPosts) return
         }
         if (style.countsAsNewAlert && !payload.silent && (decision.sound || mode?.sound == false)) {
             lastAlertAt[id] = now
         }
         var notification = builder.build()
-        discardDeferredPost(id)
-        val retained = presentationFile(context, id).baseFile.exists() && savePresentation(context, id, notification, ledger)
-        if (!retained) presentationFile(context, id).delete()
-        var posted = postNotification(context, id, notification)
+        discardDeferredPost(id, keepTiming = true)
+        val hadPresentation = presentationFile(context, id).baseFile.exists()
+        val retained = if (hadPresentation) savePresentation(context, id, notification, ledger) else null
+        val trackTiming = retained != null || id in timedPresentations
+        if (trackTiming) trackPresentation(id, notification, arrivalId, onPosted)
+        var posted = postPresentation(context, id, notification)
         if (shouldRetryPostWithoutBubble(bubbleShortcut != null, posted.isFailure)) {
             notification = builder.setBubbleMetadata(null).build()
-            posted = postNotification(context, id, notification)
+            if (trackTiming) trackPresentation(id, notification, onPosted = onPosted.takeIf { arrivalId <= 0 })
+            posted = postPresentation(context, id, notification)
+        }
+        if (hideSummaryPreview) redactSummary(context, accountUserId)
+        if (retained != null) {
+            confirmPresentation(context, id, notification, retained, badge, accountUserId)
+        } else {
+            if (posted.isFailure) timedPresentations.remove(id)
+            if (hadPresentation) deferredPolicy(accountUserId)?.requestRecovery?.invoke()
         }
         if (posted.isFailure) {
             org.monogram.core.common.AppLog
                 .warn("notify", "post failed")
         } else {
-            onPosted?.invoke()
+            if (!trackTiming) onPosted?.let { runCatching(it) }
             pendingPosts[id] = notification to android.os.SystemClock.elapsedRealtime()
-            if (retained) confirmPresentation(context, id, notification, badge, accountUserId)
             if (quietVisual != null) lastQuietVisual[id] = quietVisual else lastQuietVisual.remove(id)
             if (chatId != 0L && !quiet && (ledger != storedLedger || local.notificationLedgerNeedsRetry(chatId))) local.saveNotificationLedger(chatId, ledger)
             scheduleSummary(context, badge, accountUserId)
@@ -873,12 +1318,15 @@ object NotificationPresenter {
     ) {
         val local = NotificationLocalStore(context, accountUserId)
         if (accountUserId == null) recoveredAccounts.clear() else recoveredAccounts.remove(accountUserId)
+        timedPresentations.values.removeAll {
+            accountUserId == null || it.candidate.extras.getLong(EXTRA_ACCOUNT_USER_ID) == accountUserId
+        }
         deferredSummaries.keys.toList().filter { accountUserId == null || it == accountUserId }.forEach { owner ->
             deferredSummaries.remove(owner)?.let { postHandler.removeCallbacks(it) }
             summaryBadges.remove(owner)
         }
         presentationIds(context).forEach { id ->
-                val owner = readPresentation(context, id)?.optLong("account")
+                val owner = readPresentation(context, id)?.ref?.account
                 if (accountUserId == null || owner == accountUserId) {
                     discardDeferredPost(id)
                     pendingPosts.remove(id)
@@ -887,13 +1335,11 @@ object NotificationPresenter {
             }
         val chatIds = local.notificationChatIds().toList()
         if (accountUserId == null) {
-            deferredPosts.keys.toList().forEach(::discardDeferredPost)
+            deferredPosts.keys.toList().forEach { discardDeferredPost(it) }
             lastPostAt.clear()
             lastQuietVisual.clear()
             pendingPosts.clear()
-            summariesPosted.clear()
         } else {
-            summariesPosted.remove(accountUserId)
             chatIds.forEach { chatId ->
                 discardDeferredPost(notificationId(chatId, accountUserId))
                 lastPostAt.remove(notificationId(chatId, accountUserId))
@@ -958,7 +1404,6 @@ object NotificationPresenter {
         val dismissed = previousLedger.dismiss()
         if (dismissed != previousLedger) local.saveNotificationLedger(chatId, dismissed)
         NotificationManagerCompat.from(context).cancel(notificationId(chatId, accountUserId))
-        invalidateSummary(context, accountUserId)
         scheduleSummary(context, badge, accountUserId)
     }
 
@@ -1048,7 +1493,7 @@ object NotificationPresenter {
                         local.badgeSettings(),
                     ),
                 unreadCount = post.extras.getInt(EXTRA_UNREAD_COUNT, messages.size),
-                shortcutId = if (chatId != 0L) shortcutId(chatId, accountUserId) else null,
+                shortcutId = if (chatId != 0L && post.extras.getBoolean(EXTRA_SHOW_IDENTITY, true)) shortcutId(chatId, accountUserId) else null,
                 largeIcon = icon,
                 pictureUri = null,
                 pictureBitmap = null,
@@ -1073,6 +1518,8 @@ object NotificationPresenter {
             post.extras.getBoolean("org.monogram.push.preview", true),
         )
         builder.extras.putString(EXTRA_CHANNEL_KIND, post.extras.getString(EXTRA_CHANNEL_KIND))
+        builder.extras.putBundle(EXTRA_POLICY_INPUTS, post.extras.getBundle(EXTRA_POLICY_INPUTS))
+        builder.extras.putBoolean(EXTRA_SHOW_IDENTITY, post.extras.getBoolean(EXTRA_SHOW_IDENTITY, true))
         if (!(
                 Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || ContextCompat.checkSelfPermission(
                     context,
@@ -1084,8 +1531,8 @@ object NotificationPresenter {
         }
         val replacement = builder.build()
         if (!channelEnabled(context, replacement.channelId)) return false
-        discardDeferredPost(id)
-        return postNotification(context, id, replacement).isSuccess.also { success ->
+        discardDeferredPost(id, keepTiming = true)
+        return postPresentation(context, id, replacement).isSuccess.also { success ->
             if (success) pendingPosts[id] = replacement to android.os.SystemClock.elapsedRealtime()
         }
     }
@@ -1326,6 +1773,7 @@ object NotificationPresenter {
         val count: Int,
         val preview: Boolean,
         val instance: String?,
+        val policyInputs: Bundle?,
     )
 
     private fun activeNotification(
@@ -1370,8 +1818,11 @@ object NotificationPresenter {
             active.extras.getInt(EXTRA_UNREAD_COUNT, active.number.coerceAtLeast(0)),
             active.extras.getBoolean("org.monogram.push.preview", true),
             active.extras.getString(EXTRA_INSTANCE),
+            active.extras.getBundle(EXTRA_POLICY_INPUTS),
         )
     }
+
+    private fun NotificationMessage.policyKey(): String = if (messageId > 0) messageId.toString() else "time:$timestamp"
 
     private fun batchMessages(notification: Notification): List<NotificationMessage> {
         val style =
@@ -1439,6 +1890,9 @@ object NotificationPresenter {
         val summaryId = summaryId(accountUserId)
         val groupKey = groupKey(accountUserId)
         val snapshot = manager.activeNotifications
+        val activeSummary = snapshot.firstOrNull {
+            it.id == summaryId && it.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0
+        }?.notification
         val active =
             snapshot.filter { active ->
                 val owner =
@@ -1472,32 +1926,42 @@ object NotificationPresenter {
                             )
                     ) && notification.flags and Notification.FLAG_GROUP_SUMMARY == 0
             }.sortedByDescending { it.third }
-        val regroup = children.filter { it.second.group != groupKey && it.first !in deferredPosts }
-        val needed = if (children.size < 2) children.size else minOf(regroup.size, 3) + 1
-        val delay = updateDelay(needed)
-        if (delay > 0) {
-            scheduleSummary(context, badge, accountUserId, delay)
+        if (children.size < 2) {
+            if (activeSummary == null) return
+            val child = children.singleOrNull()
+            if (child == null) {
+                manager.cancel(summaryId)
+                return
+            }
+            val visibleChild = snapshot.firstOrNull { it.id == child.first }?.notification
+            if (visibleChild != null && visibleChild.group != activeSummary.group && child.second.group != activeSummary.group) {
+                manager.cancel(summaryId)
+                return
+            }
+            if (child.first in deferredPosts || visibleChild == null) {
+                scheduleSummary(context, badge, accountUserId)
+                return
+            }
+            val delay = updateDelay()
+            if (delay > 0) {
+                scheduleSummary(context, badge, accountUserId, delay)
+                return
+            }
+            val detached = Notification.Builder.recoverBuilder(context, child.second)
+                .setGroup(null)
+                .setOnlyAlertOnce(true)
+                .build()
+            if (postNotification(context, child.first, detached).isSuccess) {
+                pendingPosts[child.first] = detached to android.os.SystemClock.elapsedRealtime()
+            }
+            // A summary cancellation cascades to its children. Android can silently drop the detach update.
+            scheduleSummary(context, badge, accountUserId)
             return
         }
-        if (children.size < 2) {
-            val hadSummary =
-                summariesPosted.remove(accountUserId) || active.any { it.id == summaryId }
-            if (hadSummary) {
-                manager.cancel(summaryId)
-                children.singleOrNull()?.let { child ->
-                    if (child.first in deferredPosts) return@let
-                    val detached =
-                        NotificationCompat
-                            .Builder(context, child.second)
-                            .setGroup(null)
-                            .setSilent(true)
-                            .setOnlyAlertOnce(true)
-                            .build()
-                    if (postNotification(context, child.first, detached).isSuccess && child.first !in deferredPosts) {
-                        pendingPosts[child.first] = detached to android.os.SystemClock.elapsedRealtime()
-                    }
-                }
-            }
+        val regroup = children.filter { it.second.group != groupKey && it.first !in deferredPosts }
+        val delay = updateDelay(minOf(regroup.size, 3) + 1)
+        if (delay > 0) {
+            scheduleSummary(context, badge, accountUserId, delay)
             return
         }
         // Group-only repaints must not acknowledge a newer content revision that Android dropped.
@@ -1519,8 +1983,7 @@ object NotificationPresenter {
         }
         val channel =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                active.firstOrNull { it.id == summaryId }?.notification?.channelId
-                    ?: children.first().second.channelId
+                activeSummary?.channelId ?: children.first().second.channelId
             } else {
                 NotificationChannels.OTHER
             }
@@ -1532,13 +1995,19 @@ object NotificationPresenter {
                 )
             }
         val lines = NotificationCompat.InboxStyle()
-        children.take(MAX_SUMMARY_LINES).forEach { child ->
+        children.take(MAX_SUMMARY_LINES).forEach { (id, notification, _) ->
+            if (notification.extras.getBoolean("org.monogram.push.preview", true) &&
+                pendingPosts[id]?.first?.extras?.getBoolean("org.monogram.push.preview", true) == false
+            ) {
+                lines.addLine(context.getString(R.string.push_hidden_body))
+                return@forEach
+            }
             val title =
-                child.second.extras
+                notification.extras
                     .getCharSequence(NotificationCompat.EXTRA_TITLE)
                     ?.toString()
             val text =
-                child.second.extras
+                notification.extras
                     .getCharSequence(NotificationCompat.EXTRA_TEXT)
                     ?.toString()
             val line =
@@ -1556,44 +2025,35 @@ object NotificationPresenter {
                 ),
             )
         }
-        val summary =
-            NotificationCompat
-                .Builder(context, channel)
-                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-                .setSmallIcon(R.drawable.ic_notification)
-                .setColor(NOTIFICATION_COLOR)
-                .setContentTitle(context.getString(R.string.app_name))
-                .setContentText(
-                    context.resources.getQuantityString(
-                        R.plurals.push_new_messages,
-                        total,
-                        total,
-                    ),
-                ).setStyle(lines)
-                .setNumber(NotificationBadgePlan.number(total, badge))
-                .setGroup(groupKey)
-                .setGroupSummary(true)
-                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
-                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-                .setAutoCancel(true)
-                .apply {
-                    accountUserId?.let { extras.putLong(EXTRA_ACCOUNT_USER_ID, it) }
-                }.setOnlyAlertOnce(true)
-                .setSilent(true)
-                .setContentIntent(pendingActivity(context, summaryId, openAppIntent(context)))
-                .build()
+        val summary = summaryBuilder(context, channel, accountUserId)
+            .setContentText(context.resources.getQuantityString(R.plurals.push_new_messages, total, total))
+            .setStyle(lines)
+            .setNumber(NotificationBadgePlan.number(total, badge))
+            .build()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || ContextCompat.checkSelfPermission(
                 context,
                 android.Manifest.permission.POST_NOTIFICATIONS,
             ) == android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
-            if (postNotification(context, summaryId, summary).isSuccess) {
-                summariesPosted.add(
-                    accountUserId,
-                )
-            }
+            postNotification(context, summaryId, summary)
         }
     }
+
+    private fun summaryBuilder(context: Context, channel: String, accountUserId: Long?): NotificationCompat.Builder =
+        NotificationCompat.Builder(context, channel)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(NOTIFICATION_COLOR)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setGroup(groupKey(accountUserId))
+            .setGroupSummary(true)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .apply { accountUserId?.let { extras.putLong(EXTRA_ACCOUNT_USER_ID, it) } }
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setContentIntent(pendingActivity(context, summaryId(accountUserId), openAppIntent(context)))
 
     private fun openLinkAction(
         context: Context,
@@ -1829,6 +2289,7 @@ object NotificationPresenter {
         badge: BadgeSettings,
         topicId: Int? = null,
         accountUserId: Long? = null,
+        dismissed: Boolean = false,
     ): Boolean {
         val id = notificationId(chatId, accountUserId)
         val post = activeNotification(context, id)
@@ -1885,6 +2346,8 @@ object NotificationPresenter {
                 true
             }
         } else {
+            val replaceDismissed = dismissed && id in deferredPosts &&
+                NotificationManagerCompat.from(context).activeNotifications.none { it.id == id }
             repost(
                 context,
                 chatId,
@@ -1894,6 +2357,7 @@ object NotificationPresenter {
                 onlyAlertOnce = true,
                 badge = badge,
                 accountUserId = accountUserId,
+                replaceDismissed = replaceDismissed,
             )
             true
         }
@@ -1909,6 +2373,7 @@ object NotificationPresenter {
         accountUserId: Long? = null,
         badge: BadgeSettings = NotificationLocalStore(context, accountUserId).badgeSettings(),
         immediate: Boolean = false,
+        replaceDismissed: Boolean = false,
     ) {
         val local = NotificationLocalStore(context, accountUserId)
         if (messages.isEmpty() || !local.notificationsEnabled || !notificationsEnabled(context)) return
@@ -1939,7 +2404,7 @@ object NotificationPresenter {
                 messages = messages,
                 count = NotificationBadgePlan.number(unreadCount, badge),
                 unreadCount = unreadCount,
-                shortcutId = if (chatId != 0L) shortcutId(chatId, accountUserId) else null,
+                shortcutId = if (chatId != 0L && post.extras.getBoolean(EXTRA_SHOW_IDENTITY, true)) shortcutId(chatId, accountUserId) else null,
                 largeIcon = icon,
                 pictureUri = null,
                 pictureBitmap = null,
@@ -1957,7 +2422,7 @@ object NotificationPresenter {
                 category = NotificationCompat.CATEGORY_MESSAGE,
                 stayUntilOpened = false,
                 accountUserId = accountUserId,
-                instance = post.extras.getString(EXTRA_INSTANCE),
+                instance = if (replaceDismissed) null else post.extras.getString(EXTRA_INSTANCE),
             )
 
         if (!mayPostNotifications(
@@ -1983,6 +2448,8 @@ object NotificationPresenter {
             post.extras.getBoolean("org.monogram.push.preview", true),
         )
         builder.extras.putString(EXTRA_CHANNEL_KIND, post.extras.getString(EXTRA_CHANNEL_KIND))
+        builder.extras.putBundle(EXTRA_POLICY_INPUTS, post.extras.getBundle(EXTRA_POLICY_INPUTS))
+        builder.extras.putBoolean(EXTRA_SHOW_IDENTITY, post.extras.getBoolean(EXTRA_SHOW_IDENTITY, true))
         if (Build.VERSION.SDK_INT >= 30) {
             post.bubbleMetadata?.shortcutId?.let {
                 builder.setBubbleMetadata(
@@ -1994,18 +2461,40 @@ object NotificationPresenter {
                 )
             }
         }
-        val replacement = builder.build()
-        invalidateSummary(context, accountUserId)
-        if (immediate) discardDeferredPost(id)
+        var replacement = builder.build()
+        if (immediate || replaceDismissed) discardDeferredPost(id, keepTiming = true)
+        if (replaceDismissed) {
+            pendingPosts.remove(id)
+            val policy = deferredPolicy(accountUserId)
+            if (policy != null) {
+                val channel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) post.channelId else NotificationChannels.OTHER
+                fun canPost() = policy.isCurrent() && local.notificationsEnabled && notificationsEnabled(context) &&
+                    channelEnabled(context, channel) && NotificationManagerCompat.from(context).activeNotifications.none { it.id == id }
+                if (!canPost()) return
+                replacement = revalidateDeferredPost(
+                    context, id, replacement, channel, accountUserId, local, policy,
+                    canReplace = ::canPost,
+                ) ?: return
+                if (!canPost()) return
+            }
+        }
         if (id in deferredPosts && deferPost(context, id, replacement, badge, accountUserId)) {
             return
         }
+        discardDeferredPost(id, keepTiming = true)
+        val hadPresentation = presentationFile(context, id).baseFile.exists()
         val retained = savePresentation(context, id, replacement, local.notificationLedger(chatId))
-        if (!retained) presentationFile(context, id).delete()
-        if (postNotification(context, id, replacement).isSuccess) {
+        trackPresentation(id, replacement, previous = post)
+        if (postPresentation(context, id, replacement).isSuccess) {
             pendingPosts[id] = replacement to android.os.SystemClock.elapsedRealtime()
-            if (retained) confirmPresentation(context, id, replacement, badge, accountUserId)
             scheduleSummary(context, badge, accountUserId)
+        } else if (retained == null) {
+            timedPresentations.remove(id)
+        }
+        if (retained != null) {
+            confirmPresentation(context, id, replacement, retained, badge, accountUserId)
+        } else if (hadPresentation && !replaceDismissed) {
+            deferredPolicy(accountUserId)?.requestRecovery?.invoke()
         }
     }
 
@@ -2160,6 +2649,8 @@ object NotificationPresenter {
             id xor 4,
             Intent(context, NotificationActionReceiver::class.java)
                 .setAction(ACTION_DISMISS)
+                // A deferred replacement must not update the visible notification's dismissal watermark.
+                .setData(Uri.parse("monogram-dismiss://notification/$id/$maxId"))
                 .putExtra(EXTRA_CHAT_ID, chatId)
                 .putExtra(EXTRA_MESSAGE_ID, maxId)
                 .putExtra(EXTRA_ACCOUNT_USER_ID, accountUserId ?: 0L),

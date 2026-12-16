@@ -80,6 +80,7 @@ import org.monogram.network.http.TelegramInlineThumbPeek
 import org.monogram.network.http.TelegramMediaFetcher
 import org.monogram.network.http.TelegramPeerInlineThumbPeek
 import org.monogram.push.AccountPushRouter
+import org.monogram.push.FcmIngressTiming
 import org.monogram.push.NotificationPresenter
 import org.monogram.push.PushCoordinator
 import org.monogram.push.SharedPushSecret
@@ -700,9 +701,10 @@ class MonogramApp : Application() {
 
     fun handleFcm(
         payload: String?,
+        ingress: FcmIngressTiming? = null,
         onComplete: (() -> Unit)? = null,
     ) {
-        pushRouter.handleFcm(payload, onComplete)
+        pushRouter.handleFcm(payload, ingress, onComplete)
     }
 
     fun awaitReadyBlocking(timeoutMs: Long = 20_000L): Boolean =

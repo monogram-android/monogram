@@ -25,6 +25,7 @@ import org.monogram.network.bridge.session.DispatchClass
 import org.monogram.network.bridge.session.SessionCore
 import org.monogram.network.bridge.session.dispatchClassName
 import org.monogram.network.bridge.session.nativeRequest
+import org.monogram.network.bridge.updates.UpdateWakeSignal.Trigger
 import uniffi.monogram_mtproto.UpdateBatchDto
 import uniffi.monogram_mtproto.UpdateDrainDto
 import uniffi.monogram_mtproto.UpdateEventDto
@@ -139,10 +140,11 @@ internal class UpdatesPump(
             }
             inFlight.set(false)
             if (wake) {
-                core.updatesWake.trySend(Unit)
+                core.updatesWake.offer(Trigger.METADATA_REFRESH_FINISHED)
             }
         }
         while (true) {
+            core.updatesWake.reportIfDue()
             val activeHandle = core.activeHandleOrZero()
             if (activeHandle == 0L || core.sessionDead || core.connectedHandle != activeHandle || core.updatesStartedHandle != activeHandle) {
                 if (activeHandle != 0L && !core.sessionDead && core.connectedHandle == activeHandle && core.updatesStartRetryHandle == activeHandle) {
@@ -746,7 +748,7 @@ internal class UpdatesPump(
     override fun installDurableUpdateSink(sink: DurableUpdateSink) {
         core.durableSink = sink
         core.replayPending.set(true)
-        core.updatesWake.trySend(Unit)
+        core.updatesWake.offer(Trigger.DURABLE_SINK_INSTALLED)
     }
 
     override fun updates(): Flow<MtprotoUpdate> =

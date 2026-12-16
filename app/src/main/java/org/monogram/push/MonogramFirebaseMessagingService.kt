@@ -3,7 +3,6 @@ package org.monogram.push
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import org.monogram.MonogramApp
-import org.monogram.core.common.AppLog
 import org.monogram.core.common.PerfLog
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -23,15 +22,15 @@ class MonogramFirebaseMessagingService : FirebaseMessagingService() {
 
     private fun routeMessage(message: RemoteMessage?) {
         val app = application as? MonogramApp ?: return
+        val ingress = FcmIngressTiming.start()
         val started = PerfLog.nowMs()
         PerfLog.event(if (message == null) "push:fcm_deleted" else "push:fcm_received")
         val ready = app.awaitPushReadyBlocking()
+        ingress?.mark("ready_wait", if (ready) "result=ready" else "result=not_ready")
         PerfLog.mark("push:ready_wait", PerfLog.nowMs() - started, "ready=$ready")
         if (!ready) return
-        val data = message?.data
-        if (data != null) AppLog.api("fcm", "data keys=${data.keys.joinToString()}")
         val latch = CountDownLatch(1)
-        app.handleFcm(data?.get("p")) { latch.countDown() }
+        app.handleFcm(message?.data?.get("p"), ingress) { latch.countDown() }
         latch.await(20, TimeUnit.SECONDS)
     }
 }

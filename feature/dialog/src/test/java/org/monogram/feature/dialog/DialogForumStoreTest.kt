@@ -38,6 +38,7 @@ import org.monogram.core.database.draftMetaKey
 import org.monogram.core.markup.FakeMarkupParser
 import org.monogram.core.models.AuthState
 import org.monogram.core.models.Chat
+import org.monogram.core.models.ChatAccess
 import org.monogram.core.models.CloudDraft
 import org.monogram.core.models.CloudDraftState
 import org.monogram.core.models.ContactsSearch
@@ -650,9 +651,10 @@ class DialogForumStoreTest {
                     title = "Forum",
                     isGroup = true,
                     isForum = true,
+                    accessKnown = true,
                     canManageTopics = true,
                 )
-            val client = FakeClient()
+            val client = FakeClient().apply { profileAccess = null }
             val store =
                 DialogStoreFactory(
                     DefaultStoreFactory(),
@@ -1691,6 +1693,7 @@ class DialogForumStoreTest {
                     markupContext = dispatcher,
                 ).create()
             try {
+                advanceUntilIdle()
                 store.accept(DialogStore.Intent.DraftChanged("a"))
                 store.accept(DialogStore.Intent.DraftChanged("ab"))
                 assertEquals("ab", store.state.draft)
@@ -2932,6 +2935,7 @@ class DialogForumStoreTest {
                     markupContext = dispatcher,
                 ).create()
             try {
+                advanceUntilIdle()
                 store.accept(DialogStore.Intent.DraftChanged("@gif cats"))
                 testScheduler.runCurrent()
                 assertEquals(null, client.lastInlineQuery)
@@ -2976,6 +2980,7 @@ class DialogForumStoreTest {
                     markupContext = dispatcher,
                 ).create()
             try {
+                advanceUntilIdle()
                 store.accept(DialogStore.Intent.DraftChanged("@pic hi"))
                 advanceTimeBy(300)
                 advanceUntilIdle()
@@ -3020,6 +3025,7 @@ class DialogForumStoreTest {
                     markupContext = dispatcher,
                 ).create()
             try {
+                advanceUntilIdle()
                 store.accept(DialogStore.Intent.DraftChanged("@gif cats"))
                 advanceTimeBy(300)
                 advanceUntilIdle()
@@ -3064,6 +3070,7 @@ class DialogForumStoreTest {
                     markupContext = dispatcher,
                 ).create()
             try {
+                advanceUntilIdle()
                 store.accept(DialogStore.Intent.DraftChanged("@gif cats"))
                 advanceTimeBy(300)
                 advanceUntilIdle()
@@ -3106,6 +3113,7 @@ class DialogForumStoreTest {
                     markupContext = dispatcher,
                 ).create()
             try {
+                advanceUntilIdle()
                 store.accept(DialogStore.Intent.DraftChanged("@pic"))
                 testScheduler.runCurrent()
                 assertEquals(null, store.state.inlineQuery)
@@ -3139,6 +3147,7 @@ class DialogForumStoreTest {
                     markupContext = dispatcher,
                 ).create()
             try {
+                advanceUntilIdle()
                 store.accept(DialogStore.Intent.DraftChanged("@user query"))
                 advanceTimeBy(300)
                 advanceUntilIdle()
@@ -3272,6 +3281,7 @@ class DialogForumStoreTest {
                     markupContext = dispatcher,
                 ).create()
             try {
+                advanceUntilIdle()
                 store.accept(DialogStore.Intent.DraftChanged("@gif cats"))
                 advanceTimeBy(300)
                 advanceUntilIdle()
@@ -4376,7 +4386,11 @@ class DialogForumStoreTest {
         runTest {
             val dispatcher = UnconfinedTestDispatcher(testScheduler)
             val gate = CompletableDeferred<Unit>()
-            val client = FakeClient().apply { sendGate = gate }
+            val client =
+                FakeClient().apply {
+                    sendGate = gate
+                    profileAccess = null
+                }
             val store =
                 DialogStoreFactory(
                     DefaultStoreFactory(),
@@ -7409,6 +7423,7 @@ class DialogForumStoreTest {
                         )
                     notifyOk = true
                     profileKindOverride = "channel"
+                    profileAccess = null
                 }
             val store =
                 DialogStoreFactory(
@@ -7459,11 +7474,15 @@ class DialogForumStoreTest {
                     title = "News",
                     isChannel = true,
                     left = true,
+                    accessKnown = true,
+                    canSendPlain = false,
+                    canSendPhotos = false,
                 )
             val client =
                 FakeClient().apply {
                     joinOk = true
                     profileKindOverride = "channel"
+                    profileAccess = null
                 }
             val store =
                 DialogStoreFactory(
@@ -7513,6 +7532,7 @@ class DialogForumStoreTest {
                             "chats" to NotifySettings(),
                         )
                     profileKindOverride = "channel"
+                    profileAccess = null
                 }
             val store =
                 DialogStoreFactory(
@@ -9174,6 +9194,17 @@ class DialogForumStoreTest {
             }
 
         var profileKindOverride: String? = null
+        var profileAccess: ChatAccess? =
+            ChatAccess(
+                left = false,
+                canView = true,
+                canSendPlain = true,
+                canSendPhotos = true,
+                canSendPolls = false,
+                canForward = true,
+                canDeleteOthers = false,
+                canManageTopics = false,
+            )
 
         override suspend fun getNotifySettings(
             peerKind: String,
@@ -9200,6 +9231,7 @@ class DialogForumStoreTest {
                     title = profileUsername ?: "Group Name",
                     username = profileUsername,
                     isBot = profileUsername != null,
+                    chatAccess = profileAccess,
                 ),
             )
         }

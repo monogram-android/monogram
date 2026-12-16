@@ -1,6 +1,7 @@
 package org.monogram.network.bridge
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -70,8 +71,8 @@ class DcTxtBootstrapTest {
     fun parallelResolutionDoesNotBlockOnHangingProvider() {
         val sessionDir = temp.newFolder("parallel-fast")
         val sessionPath = sessionDir.resolve("session").path
+        val slowStarted = CountDownLatch(1)
         val slowReleased = CountDownLatch(1)
-        val slowDisconnected = AtomicBoolean(false)
         val payload =
             """{"Status":0,"Answer":[{"data":"partA"},{"data":"partB"}]}"""
 
@@ -80,18 +81,21 @@ class DcTxtBootstrapTest {
             if (url.contains("dns.google")) {
                 object : FakeHttpConnection(url) {
                     override fun getResponseCode(): Int {
+                        slowStarted.countDown()
                         slowReleased.await(5, TimeUnit.SECONDS)
                         throw java.io.IOException("aborted")
                     }
 
                     override fun disconnect() {
-                        slowDisconnected.set(true)
                         slowReleased.countDown()
                     }
                 }
             } else {
                 object : FakeHttpConnection(url) {
-                    override fun getResponseCode(): Int = 200
+                    override fun getResponseCode(): Int {
+                        check(slowStarted.await(5, TimeUnit.SECONDS))
+                        return 200
+                    }
 
                     override fun getInputStream(): InputStream =
                         ByteArrayInputStream(payload.toByteArray())
@@ -100,7 +104,7 @@ class DcTxtBootstrapTest {
         }
         val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
         assertTrue("expected fast parallel fallback, took ${elapsedMs}ms", elapsedMs < 2_000L)
-        assertTrue(slowDisconnected.get())
+        assertTrue(slowReleased.await(5, TimeUnit.SECONDS))
         assertEquals("partA\npartB", sessionDir.resolve("dc_txt.parts").readText())
     }
 
@@ -110,11 +114,12 @@ class DcTxtBootstrapTest {
         val sessionPath = sessionDir.resolve("session").path
         var now = 0L
         val calls = AtomicInteger(0)
-        val disconnects = AtomicInteger(0)
+        val disconnected = CountDownLatch(2)
 
-        DcTxtBootstrap.refreshSidecar(sessionPath, clock = { now }, deadlineMs = 80L) { url ->
+        DcTxtBootstrap.refreshSidecar(sessionPath, clock = { now }, deadlineMs = 500L) { url ->
             calls.incrementAndGet()
             val latch = CountDownLatch(1)
+            val disconnectedOnce = AtomicBoolean(false)
             object : FakeHttpConnection(url) {
                 override fun getResponseCode(): Int {
                     latch.await(5, TimeUnit.SECONDS)
@@ -122,16 +127,17 @@ class DcTxtBootstrapTest {
                 }
 
                 override fun disconnect() {
-                    disconnects.incrementAndGet()
+                    if (disconnectedOnce.compareAndSet(false, true)) disconnected.countDown()
                     latch.countDown()
                 }
             }
         }
         assertEquals(2, calls.get())
-        assertTrue(disconnects.get() >= 2)
+        assertTrue(disconnected.await(5, TimeUnit.SECONDS))
+        assertFalse(sessionDir.resolve("dc_txt.parts").exists())
 
         now = DcTxtBootstrap.DOH_FAILURE_TTL_MS - 1
-        DcTxtBootstrap.refreshSidecar(sessionPath, clock = { now }, deadlineMs = 80L) { url ->
+        DcTxtBootstrap.refreshSidecar(sessionPath, clock = { now }, deadlineMs = 500L) { url ->
             calls.incrementAndGet()
             FakeHttpConnection(url)
         }

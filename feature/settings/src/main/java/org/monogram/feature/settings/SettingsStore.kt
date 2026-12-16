@@ -6,6 +6,7 @@ import com.arkivanov.mvikotlin.core.store.Store
 import com.arkivanov.mvikotlin.core.store.StoreFactory
 import com.arkivanov.mvikotlin.extensions.coroutines.CoroutineExecutor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,6 +74,7 @@ internal class SettingsStoreFactory(
     private val clearKindCache: (String) -> Long = { kind ->
         mediaRepository?.clearKindCache(kind) ?: 0L
     },
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     fun create(): SettingsStore = object : SettingsStore,
         Store<SettingsStore.Intent, SettingsStore.State, SettingsStore.Label> by storeFactory.create(
@@ -163,11 +165,11 @@ internal class SettingsStoreFactory(
 
         private fun refreshCache() {
             scope.launch {
-                val bytes = withContext(Dispatchers.IO) { mediaRepository?.cacheSizeBytes() ?: 0L }
+                val bytes = withContext(ioDispatcher) { mediaRepository?.cacheSizeBytes() ?: 0L }
                 val byKind =
-                    withContext(Dispatchers.IO) { mediaRepository?.cacheByKind().orEmpty() }
+                    withContext(ioDispatcher) { mediaRepository?.cacheByKind().orEmpty() }
                 val byChat =
-                    withContext(Dispatchers.IO) { mediaRepository?.cacheByChat().orEmpty() }
+                    withContext(ioDispatcher) { mediaRepository?.cacheByChat().orEmpty() }
                 dispatch(Msg.CacheBytes(bytes))
                 dispatch(Msg.CacheByKind(byKind))
                 dispatch(Msg.CacheChats(cacheChatRows(byChat, warmup?.chats().orEmpty())))
@@ -176,7 +178,7 @@ internal class SettingsStoreFactory(
 
         private fun clearCache() {
             scope.launch {
-                val freed = withContext(Dispatchers.IO) {
+                val freed = withContext(ioDispatcher) {
                     val bytes = mediaRepository?.clearCache() ?: 0L
                     ImageCache.clear(mediaRepository?.cacheRoot)
                     bytes
@@ -207,7 +209,7 @@ internal class SettingsStoreFactory(
                 }
                 warmup?.clearAccountCache()
                 sessionStore?.clearSession()
-                withContext(Dispatchers.IO) {
+                withContext(ioDispatcher) {
                     mediaRepository?.clearCache()
                     ImageCache.clear(mediaRepository?.cacheRoot)
                 }

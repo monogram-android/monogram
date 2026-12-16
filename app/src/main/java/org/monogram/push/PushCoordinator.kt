@@ -25,6 +25,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -36,10 +37,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
+import org.monogram.BuildConfig
 import org.monogram.core.common.AppLog
 import org.monogram.core.common.Outcome
 import org.monogram.core.common.push.IncomingPush
 import org.monogram.core.common.push.NO_PUSH_STATUS
+import org.monogram.core.common.push.NotificationDecision
 import org.monogram.core.common.push.NotificationLocalStore
 import org.monogram.core.common.push.PUSH_STATUS_CHOOSE_DISTRIBUTOR
 import org.monogram.core.common.push.PUSH_STATUS_DISTRIBUTOR_GONE
@@ -112,30 +115,58 @@ private val VISUAL_MEDIA_KINDS =
         "document",
     )
 
+private val nextNotificationTrace = AtomicLong()
+private const val ROUTED_FCM_SOURCE = "fcm-routed"
+
+class FcmIngressTiming internal constructor(
+    internal val trace: Long,
+    internal val receivedAtMs: Long,
+) {
+    internal fun mark(phase: String, detail: String = "") {
+        logNotificationTiming(trace, ROUTED_FCM_SOURCE, receivedAtMs, phase, detail)
+    }
+
+    companion object {
+        internal fun start(): FcmIngressTiming? {
+            if (!BuildConfig.DEBUG) return null
+            return FcmIngressTiming(nextNotificationTrace.incrementAndGet(), elapsedRealtime()).also {
+                it.mark("received")
+            }
+        }
+    }
+}
+
 private class NotificationTiming(
     private val source: String,
+    private val ingress: FcmIngressTiming? = null,
 ) {
-    private val started = elapsedRealtime()
-    private val trace = nextTrace.incrementAndGet()
+    private val started = ingress?.receivedAtMs ?: elapsedRealtime()
+    private val trace = ingress?.trace ?: nextNotificationTrace.incrementAndGet()
 
     init {
-        mark("received")
+        mark(if (ingress == null) "received" else "coordinator_received")
     }
 
     fun mark(
         phase: String,
         detail: String = "",
     ) {
-        if (org.monogram.BuildConfig.DEBUG) {
-            android.util.Log.i(
-                "MonogramNotifyTiming",
-                "trace=$trace source=$source phase=$phase elapsedMs=${elapsedRealtime() - started} $detail",
-            )
-        }
+        logNotificationTiming(trace, source, started, phase, detail)
     }
 
-    companion object {
-        private val nextTrace = AtomicLong()
+    fun markNotifyReturn() {
+        mark(if (ingress == null) "posted" else "notify_return")
+    }
+}
+
+private fun logNotificationTiming(trace: Long, source: String, started: Long, phase: String, detail: String) {
+    if (!BuildConfig.DEBUG) return
+    // Android clock and logging are unavailable in plain JVM routing tests.
+    runCatching {
+        android.util.Log.i(
+            "MonogramNotifyTiming",
+            "trace=$trace source=$source phase=$phase elapsedMs=${elapsedRealtime() - started} $detail",
+        )
     }
 }
 
@@ -208,6 +239,9 @@ class PushCoordinator(
     @Volatile
     private var accountUserId: Long = 0L
 
+    private val recoveryRequests = Channel<Unit>(Channel.CONFLATED)
+    private var runtimeDeferredPolicy: NotificationPresenter.DeferredPolicy? = null
+
     init {
         // A push can arrive before the settings RPC (or with no network at all): start from the copy
         // the chat list cached, so a muted chat is not notified just because nothing was loaded yet.
@@ -219,6 +253,25 @@ class PushCoordinator(
             broadcasts = cached.broadcasts
         }
         store.notifyExceptions?.let { exceptions = it }
+        scope.launch {
+            for (request in recoveryRequests) {
+                val account = accountUserId
+                if (account <= 0L) continue
+                try {
+                    if (!sessionStore.isAuthorized() || sessionStore.readAuthorizedUserId()?.value != account) continue
+                    NotificationPresenter.recoverDeferredPosts(
+                        context,
+                        account,
+                        isAuthorized = { isCurrentNotificationAccount(account) },
+                        prepareDecision = ::prepareRecoveryDecision,
+                    )
+                } catch (_: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                } catch (_: Exception) {
+                    AppLog.warn("notify", "notification recovery failed")
+                }
+            }
+        }
     }
 
     override fun stop() {
@@ -230,6 +283,7 @@ class PushCoordinator(
         updatesJob?.cancel()
         registrationSessionJob?.cancel()
         scope.cancel()
+        runtimeDeferredPolicy?.let { NotificationPresenter.unbindDeferredPolicy(accountUserId, it) }
     }
 
     fun start() {
@@ -276,6 +330,7 @@ class PushCoordinator(
 
                         is MtprotoUpdate.FoldersChanged -> {
                             updateNotificationFolders(update.folders)
+                            if (accountUserId > 0L) recoveryRequests.trySend(Unit)
                         }
 
                         is MtprotoUpdate.ChatsChanged -> {
@@ -392,18 +447,68 @@ class PushCoordinator(
     override fun setAccountUserId(userId: Long) {
         if (accountUserId == userId) return
         registrationConfirmation.invalidate()
+        val previousAccount = accountUserId
         accountUserId = userId
+        runtimeDeferredPolicy?.let { NotificationPresenter.unbindDeferredPolicy(previousAccount, it) }
+        runtimeDeferredPolicy = null
         if (userId > 0L) {
+            val policy = NotificationPresenter.DeferredPolicy(
+                isCurrent = { isCurrentNotificationAccount(userId) },
+                decide = { decideDeferredNotification(it) },
+                requestRecovery = { recoveryRequests.trySend(Unit) },
+            )
+            runtimeDeferredPolicy = policy
+            NotificationPresenter.bindDeferredPolicy(userId, policy)
             NotificationPresenter.enqueue { NotificationPresenter.clearLegacyNotifications(context) }
-            scope.launch {
-                if (!sessionStore.isAuthorized() || sessionStore.readAuthorizedUserId()?.value != userId) return@launch
-                NotificationPresenter.ordered {
-                    NotificationPresenter.recoverDeferredPosts(context, userId) {
-                        accountUserId == userId && userId in otherAccountUserIds()
-                    }
-                }
-            }
+            recoveryRequests.trySend(Unit)
         }
+    }
+
+    private suspend fun prepareRecoveryDecision(chatId: Long): (PushPayload) -> NotificationDecision? {
+        val peer = PeerId(chatId)
+        val mutedFolders = store.mutedFolders()
+        val cachedFolders = if (mutedFolders.isNotEmpty() && folders.isEmpty() && !notifySettingsLoaded) {
+            notificationCache?.folders().orEmpty()
+        } else {
+            emptyList()
+        }
+        val folderSnapshot = folders.ifEmpty { cachedFolders }
+        if (!store.hasNotifySettingsCache || mutedFolders.any { id -> folderSnapshot.none { it.id == id } }) {
+            ensureNotifySettings()
+        }
+        var cachedChat = knownChat(chatId) ?: notificationCache?.chat(peer)
+        if (cachedChat == null && requiresFolderDialogLookup(peer, folderSnapshot, mutedFolders)) {
+            val result = withTimeoutOrNull(FOLDER_DIALOG_LOOKUP_TIMEOUT_MS) { client.getFolderDialogs(listOf(peer)) }
+            cachedChat = (result as? Outcome.Ok)?.value?.firstOrNull { it.id == peer }
+        }
+        return { payload -> decideDeferredNotification(payload, cachedChat, cachedFolders) }
+    }
+
+    private fun isCurrentNotificationAccount(account: Long): Boolean =
+        account > 0L && accountUserId == account && scope.coroutineContext[Job]?.isActive == true && account in otherAccountUserIds()
+
+    private fun decideDeferredNotification(
+        payload: PushPayload,
+        cachedChat: Chat? = null,
+        cachedFolders: List<Folder> = emptyList(),
+    ): NotificationDecision? {
+        val chatId = payload.chatId ?: return null
+        val peer = PeerId(chatId)
+        val currentMuted = store.mutedFolders()
+        val currentFolders = if (notifySettingsLoaded) folders else folders.ifEmpty { cachedFolders }
+        val chat = knownChat(chatId) ?: cachedChat
+        val muted = currentFolders.any { it.id in currentMuted && it.matchesPeer(peer, chat) }
+        val needsMetadata = !store.hasNotifySettingsCache || currentMuted.any { id -> currentFolders.none { it.id == id } } ||
+            (chat == null && requiresFolderDialogLookup(peer, currentFolders, currentMuted))
+        if (!muted && needsMetadata) return null
+        return decideNotification(
+            payload,
+            policy(if (muted) setOf(chatId) else emptySet(), chat, payload),
+            (System.currentTimeMillis() / 1000L).toInt(),
+            appForeground,
+            openChatId,
+            openTopicId,
+        )
     }
 
     override fun distributors(): List<String> = unifiedPushDistributors()
@@ -449,6 +554,7 @@ class PushCoordinator(
             openChatId?.let { dismissVisibleChat(it) }
             // The app is open and the session is connected: load server mute/preview/folder state.
             ensureNotifySettings()
+            if (account > 0L) recoveryRequests.trySend(Unit)
         }
     }
 
@@ -894,9 +1000,10 @@ class PushCoordinator(
 
     override fun handleDecryptedFcmPayload(
         json: String,
+        ingress: FcmIngressTiming?,
         onComplete: (() -> Unit)?,
     ) {
-        val timing = NotificationTiming("fcm-routed")
+        val timing = NotificationTiming(ROUTED_FCM_SOURCE, ingress)
         scope
             .launch {
                 handlePayload(parsePushPayload(json), wake = true, joinWake = true, timing = timing)
@@ -1206,6 +1313,7 @@ class PushCoordinator(
                                     through.takeIf { it > 0 } ?: Int.MAX_VALUE,
                                     store.badgeSettings(),
                                     accountUserId = notificationAccount,
+                                    dismissed = true,
                                 )
                                 if (!remaining) clearTrackedNotification(dismissedChat)
                             }
@@ -1426,7 +1534,7 @@ class PushCoordinator(
             mode,
             badge,
             accountUserId = account,
-            onPosted = { timing.mark("posted") },
+            onPosted = if (BuildConfig.DEBUG) timing::markNotifyReturn else null,
         )
         timing.mark("show_complete", "durationMs=${elapsedRealtime() - showStarted}")
         if (chatId == 0L || !decision.show) return
@@ -1543,7 +1651,7 @@ class PushCoordinator(
                 quiet = true,
                 pictureFile = picture,
                 accountUserId = account,
-                onPosted = { timing.mark(phase) },
+                onPosted = if (BuildConfig.DEBUG) ({ timing.mark(phase) }) else null,
             )
         }
     }
@@ -1756,8 +1864,9 @@ class PushCoordinator(
         folders = updated
     }
 
-    suspend fun refreshNotifySettings() =
-        notifySettingsMutex.withLock {
+    suspend fun refreshNotifySettings() {
+        val account = accountUserId
+        val loaded = notifySettingsMutex.withLock {
             val (userResult, chatResult, broadcastResult, exceptionResult, folderResult) = coroutineScope {
                 val userCall = async { client.getNotifySettings("users") }
                 val chatCall = async { client.getNotifySettings("chats") }
@@ -1792,7 +1901,10 @@ class PushCoordinator(
                 "notify",
                 "settings loaded folders=${folders.size} exceptions=${exceptions.size} mutedFolders=${store.mutedFolders().size}",
             )
+            notifySettingsLoaded
         }
+        if (loaded && account > 0L && account == accountUserId) recoveryRequests.trySend(Unit)
+    }
 }
 
 internal suspend fun awaitNotificationVisuals(

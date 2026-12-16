@@ -33,6 +33,7 @@ import org.monogram.core.models.Profile
 import org.monogram.feature.dialog.DialogComponent
 import org.monogram.feature.dialog.HISTORY_CACHE_LIMIT
 import org.monogram.feature.dialog.HISTORY_FIRST_LIMIT
+import org.monogram.feature.dialog.HISTORY_PAGE_LIMIT
 import org.monogram.network.bridge.MtprotoClient
 import org.monogram.network.bridge.MtprotoUpdate
 import org.monogram.network.bridge.message.HistoryPage
@@ -79,6 +80,138 @@ class DialogOpenPerfTest {
             }
         }
     }
+
+    @Test
+    fun measureSyntheticOlderRawServerPagination() = runBlocking<Unit> {
+        assumeTrue(
+            "requires an explicit synthetic older pagination run",
+            InstrumentationRegistry.getArguments().getString("dialogOlderRawPaginationPerf") == "true",
+        )
+        val newestDate = System.currentTimeMillis() / 1_000L
+        fun rows(vararg ids: Int) = ids.map { id ->
+            Message(
+                id = MessageId(peer, id),
+                senderId = peer,
+                text = "Synthetic text",
+                outgoing = false,
+                date = newestDate - (239 - id),
+            )
+        }
+
+        val initialRows = rows(239, 238)
+        val pages = listOf(
+            0 to HistoryPage(initialRows, rawCount = HISTORY_FIRST_LIMIT, nextOffsetId = 160),
+            160 to HistoryPage(rows(159, 158), rawCount = HISTORY_PAGE_LIMIT, nextOffsetId = 80),
+            80 to HistoryPage(rows(79, 79, 78), rawCount = 3, nextOffsetId = 78),
+        )
+        val expectedOlderWindows = listOf(listOf(239, 238, 159, 158), listOf(239, 238, 159, 158, 79, 78))
+        val counts = ConcurrentHashMap<String, Int>()
+        val client = olderPaginationClient(pages, counts)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val database = Room.inMemoryDatabaseBuilder(context, MonogramDatabase::class.java).build()
+        try {
+            val warmup = OfflineWarmup(database)
+            val latest = initialRows.first()
+            warmup.upsertChats(
+                listOf(
+                    Chat(
+                        id = peer,
+                        title = title,
+                        lastMessageId = latest.id.id,
+                        lastMessageDate = latest.date,
+                        readInboxMaxId = latest.id.id,
+                    ),
+                ),
+            )
+            withContext(Dispatchers.Main) {
+                val lifecycle = LifecycleRegistry()
+                lifecycle.create()
+                try {
+                    val dialog = DialogComponent(
+                        componentContext = DefaultComponentContext(lifecycle),
+                        storeFactory = DefaultStoreFactory(),
+                        client = client,
+                        warmup = warmup,
+                        sessionStore = null,
+                        mediaRepository = null,
+                        chatId = peer,
+                        isForum = false,
+                        onBack = {},
+                    )
+                    withTimeout(15_000L) {
+                        val opened = dialog.state.first { !it.loading && it.messages.isNotEmpty() }
+                        assertTrue(
+                            "opening did not settle with a continuation",
+                            opened.hasOlder && !opened.loadingOlder && opened.error == null && !opened.fromCache,
+                        )
+                        assertTrue("opening rows differ", opened.messages.map { it.id } == initialRows.map { it.id })
+                        assertEquals("opening history reads", 1, counts["history"] ?: 0)
+
+                        val timings = expectedOlderWindows.mapIndexed { index, ids ->
+                            val previous = dialog.state.value.messages
+                            val started = SystemClock.elapsedRealtimeNanos()
+                            dialog.onLoadOlder()
+                            val settled = dialog.state.first { !it.loadingOlder && (it.messages != previous || it.error != null) }
+                            val elapsedUs = (SystemClock.elapsedRealtimeNanos() - started) / 1_000L
+                            assertTrue("older load failed", settled.error == null)
+                            assertTrue(
+                                "older rows differ after load ${index + 1}",
+                                settled.messages.map { it.id } == ids.map { MessageId(peer, it) },
+                            )
+                            assertEquals("older continuation availability", index < expectedOlderWindows.lastIndex, settled.hasOlder)
+                            assertEquals("history reads after older load ${index + 1}", index + 2, counts["history"] ?: 0)
+                            "older_${index + 1}_us=$elapsedUs"
+                        }
+                        delay(500L)
+                        val observed = counts.toMap()
+                        val historyReads = observed["history"] ?: 0
+                        assertEquals("opening and continuation history reads", pages.size, historyReads)
+                        val rpcCounts = operations.values.joinToString(" ") { "rpc_${it}=${observed[it] ?: 0}" }
+                        Log.i(
+                            PerfLog.TAG,
+                            "DIALOG_OLDER_RAW_PAGINATION_PERF synthetic=true ${timings.joinToString(" ")} " +
+                                "continuation_reads=${historyReads - 1} rpc_total=${observed.values.sum()} $rpcCounts",
+                        )
+                    }
+                } finally {
+                    lifecycle.destroy()
+                }
+            }
+        } finally {
+            database.close()
+        }
+    }
+
+    private fun olderPaginationClient(
+        pages: List<Pair<Int, HistoryPage>>,
+        counts: ConcurrentHashMap<String, Int>,
+    ): MtprotoClient =
+        Proxy.newProxyInstance(MtprotoClient::class.java.classLoader, arrayOf(MtprotoClient::class.java)) { proxy, method, args ->
+            val call = operations[method.name]?.let { counts.merge(it, 1, Int::plus) }
+            when (method.name) {
+                "equals" -> proxy === args?.firstOrNull()
+                "hashCode" -> System.identityHashCode(proxy)
+                "toString" -> "DialogOlderRawPaginationPerfClient"
+                "updates" -> emptyFlow<MtprotoUpdate>()
+                "clearVisibleDialog" -> Unit
+                "getOlderHistoryPage" -> {
+                    val index = requireNotNull(call) - 1
+                    val (expectedOffset, page) = pages.getOrNull(index)
+                        ?: throw AssertionError("unexpected extra history read")
+                    val (requestedPeer, limit, offset) = requireNotNull(args)
+                    val expectedLimit = if (index == 0) HISTORY_FIRST_LIMIT else HISTORY_PAGE_LIMIT
+                    assertTrue(
+                        "history request differs at read ${index + 1}",
+                        requestedPeer == peer && limit == expectedLimit && offset == expectedOffset,
+                    )
+                    Outcome.Ok(page)
+                }
+                "getScheduledHistory", "getPinnedMessages", "getRecentReactions" -> Outcome.Ok(emptyList<Nothing>())
+                "getProfileInBackground" -> Outcome.Ok(Profile(peer, kind = "user", title = title))
+                "getNotifySettings" -> Outcome.Ok(NotifySettings())
+                else -> throw AssertionError("unexpected operation in the synthetic pagination fixture: ${method.name}")
+            }
+        } as MtprotoClient
 
     private suspend fun sample(messages: List<Message>, covered: Boolean): String {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

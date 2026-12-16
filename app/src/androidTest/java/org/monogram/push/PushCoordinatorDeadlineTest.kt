@@ -64,8 +64,7 @@ class PushCoordinatorDeadlineTest {
     ) {
         if (Build.VERSION.SDK_INT >= 33) {
             InstrumentationRegistry.getInstrumentation().uiAutomation
-                .executeShellCommand("pm grant ${context.packageName} android.permission.POST_NOTIFICATIONS")
-                .use { descriptor -> java.io.FileInputStream(descriptor.fileDescriptor).use { it.readBytes() } }
+                .grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
         }
         val prefs = context.getSharedPreferences("monogram_notifications_$account", 0)
         prefs.edit().clear().commit()

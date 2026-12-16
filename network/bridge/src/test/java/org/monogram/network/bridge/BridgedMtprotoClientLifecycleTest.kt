@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.launch
@@ -25,6 +26,7 @@ import org.monogram.core.models.Chat
 import org.monogram.core.models.PeerId
 import org.monogram.mtproto.MtprotoNative
 import org.monogram.network.bridge.message.toModel
+import org.monogram.network.bridge.session.DcTxtBootstrap
 import org.monogram.network.bridge.session.MonotonicClock
 import org.monogram.network.bridge.session.nativeFailureLogLine
 import uniffi.monogram_mtproto.AuthSignedIn
@@ -35,8 +37,13 @@ import uniffi.monogram_mtproto.UpdateBatchDto
 import uniffi.monogram_mtproto.UpdateDrainDto
 import uniffi.monogram_mtproto.UpdateEventDto
 import uniffi.monogram_mtproto.UpdatesStateDto
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.io.path.createTempDirectory
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class BridgedMtprotoClientLifecycleTest {
@@ -697,32 +704,66 @@ class BridgedMtprotoClientLifecycleTest {
         }
 
     @Test
-    fun cancelledSidecarRefreshDoesNotStartNativeConnect() =
+    fun cancelledBootstrapAllowsRetryWhileBothOriginalProvidersAreBlocked() =
         runBlocking {
-            val entered = CountDownLatch(1)
-            val release = CountDownLatch(1)
-            val connects = java.util.concurrent.atomic.AtomicInteger()
+            val sessionDir = createTempDirectory("monogram-bootstrap-cancel").toFile()
+            val sidecar = sessionDir.resolve("dc_txt.parts")
+            val entered = CountDownLatch(2)
+            val release = CompletableFuture<Unit>()
+            val providerCalls = AtomicInteger()
+            val connects = AtomicInteger()
             val native = object : RecordingNative() {
                 override fun connect(handle: Long) {
                     connects.incrementAndGet()
                 }
             }
-            val client = client(native, Dispatchers.IO, refreshDcSidecar = {
-                entered.countDown()
-                check(release.await(5, TimeUnit.SECONDS))
-            })
+            val client =
+                client(
+                    native,
+                    Dispatchers.IO,
+                    sessionPath = sessionDir.resolve("session").path,
+                    refreshDcSidecar = { path ->
+                        DcTxtBootstrap.refreshSidecar(path, deadlineMs = 30_000L) { url ->
+                            val blocked = providerCalls.incrementAndGet() <= 2
+                            object : HttpURLConnection(URL(url)) {
+                                override fun connect() = Unit
+
+                                override fun usingProxy() = false
+
+                                override fun disconnect() {
+                                    if (blocked) release.join()
+                                }
+
+                                override fun getResponseCode(): Int {
+                                    if (blocked) {
+                                        entered.countDown()
+                                        release.join()
+                                    }
+                                    return 200
+                                }
+
+                                override fun getInputStream() =
+                                    """{"Answer":[{"data":"retryA"},{"data":"retryB"}]}""".byteInputStream()
+                            }
+                        }
+                    },
+                )
+            val request = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { client.connect() }
             try {
-                val request = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { client.connect() }
                 assertTrue(entered.await(5, TimeUnit.SECONDS))
-                request.cancel()
-                release.countDown()
-                withTimeout(5_000) { request.join() }
+                withTimeout(5_000) { request.cancelAndJoin() }
                 assertEquals(0, connects.get())
-                assertTrue(client.connect() is Outcome.Ok)
+                assertFalse(sidecar.exists())
+
+                assertTrue(withTimeout(5_000) { client.connect() } is Outcome.Ok)
+                assertTrue(providerCalls.get() > 2)
+                assertEquals("retryA\nretryB", sidecar.readText())
                 assertEquals(1, connects.get())
             } finally {
-                release.countDown()
+                release.complete(Unit)
+                request.cancelAndJoin()
                 client.close()
+                sessionDir.deleteRecursively()
             }
         }
 
@@ -2489,10 +2530,11 @@ class BridgedMtprotoClientLifecycleTest {
         native: MtprotoNative,
         dispatcher: kotlinx.coroutines.CoroutineDispatcher,
         initConnection: ClientInitInfo? = null,
+        sessionPath: String = "build/lifecycle-test.session",
         refreshDcSidecar: (String) -> Unit = {},
     ) = BridgedMtprotoClient(
         credentials = TelegramCredentials(1, "test"),
-        sessionPath = "build/lifecycle-test.session",
+        sessionPath = sessionPath,
         native = native,
         nativeDispatcher = dispatcher,
         refreshDcSidecar = refreshDcSidecar,

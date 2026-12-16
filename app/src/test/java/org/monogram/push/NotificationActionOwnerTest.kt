@@ -23,7 +23,7 @@ class NotificationActionOwnerTest {
         override fun onFcmToken(token: String, onComplete: (() -> Unit)?) = Unit
         override fun handleFcm(payload: String?, onComplete: (() -> Unit)?) = Unit
         override fun decryptFcmPayload(cipher: String): Outcome<String> = Outcome.Err("unused")
-        override fun handleDecryptedFcmPayload(json: String, onComplete: (() -> Unit)?) = Unit
+        override fun handleDecryptedFcmPayload(json: String, ingress: FcmIngressTiming?, onComplete: (() -> Unit)?) = Unit
         override fun handleNotificationAction(intent: Intent, done: () -> Unit) {
             handledCount++
             done()

@@ -2,6 +2,8 @@ package org.monogram
 
 import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
+import android.net.TrafficStats
+import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -13,10 +15,12 @@ import com.arkivanov.essenty.lifecycle.LifecycleRegistry
 import com.arkivanov.essenty.lifecycle.destroy
 import com.arkivanov.essenty.lifecycle.resume
 import com.arkivanov.mvikotlin.main.store.DefaultStoreFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.dropWhile
@@ -338,11 +342,25 @@ class NetcodePerfHarnessTest {
         assumeTrue("requires an explicit media A/B run", arguments.getString("liveDownloadPartDepth") == "true")
         assertTrue("set log.tag.monogram.perf to INFO for a single snapshot per arm", !PerfLog.isEnabled() && Log.isLoggable(tag, Log.INFO))
         val accountId = requireNotNull(arguments.getString("mediaAccountId")?.toLongOrNull()?.takeIf { it > 0L })
-        val messageId = requireNotNull(arguments.getString("mediaMessageId")?.toIntOrNull()?.takeIf { it > 0 })
         val priority = when (arguments.getString("mediaPriority") ?: "visible") {
+            "ordinary" -> MediaPriority.DEFAULT
             "visible" -> MediaPriority.VISIBLE
             "user" -> MediaPriority.USER
-            else -> error("mediaPriority must be visible or user")
+            else -> error("mediaPriority must be ordinary, visible, or user")
+        }
+        val comparison = arguments.getString("mediaComparison") ?: "parts"
+        require(comparison == "parts" || comparison == "lanes") { "mediaComparison must be parts or lanes" }
+        require(comparison != "parts" || priority != MediaPriority.DEFAULT) {
+            "Ordinary has a four-part profile ceiling. Select the lanes comparison for Ordinary."
+        }
+        val messageIds = if (comparison == "lanes") {
+            val ids = requireNotNull(arguments.getString("mediaMessageIds")) {
+                "The lanes comparison requires four comma-separated Saved Messages IDs"
+            }.split(',').map { requireNotNull(it.trim().toIntOrNull()?.takeIf { id -> id > 0 }) }
+            require(ids.size == 4 && ids.distinct().size == 4) { "Provide four distinct fixture messages" }
+            ids
+        } else {
+            listOf(requireNotNull(arguments.getString("mediaMessageId")?.toIntOrNull()?.takeIf { it > 0 }))
         }
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as MonogramApp
         assertTrue("startup services", app.awaitReadyBlocking())
@@ -353,42 +371,104 @@ class NetcodePerfHarnessTest {
             "the active account must match mediaAccountId",
             profile.isSelf && profile.id == peer && app.accountRegistry.activeUserId == accountId,
         )
-        val message = requireNotNull(withTimeout(60_000) { checked("get media fixture", client.getMessage(peer, messageId)) })
-        val mediaKey = requireNotNull(message.mediaCacheKey)
-        val bytes = requireNotNull(message.fileSize?.takeIf { it in 50L * 1024 * 1024..200L * 1024 * 1024 }) {
-            "The Saved Messages fixture must be 50–200 MiB"
+        val fixtures = messageIds.map { messageId ->
+            val message = requireNotNull(withTimeout(60_000) { checked("get media fixture", client.getMessage(peer, messageId)) })
+            val bytes = requireNotNull(message.fileSize?.takeIf { it in 50L * 1024 * 1024..200L * 1024 * 1024 }) {
+                "Each Saved Messages fixture must be 50–200 MiB"
+            }
+            DownloadFixture(messageId, requireNotNull(message.mediaCacheKey), bytes)
         }
+        require(fixtures.distinctBy { it.mediaKey }.size == fixtures.size) { "Use distinct media for the lanes comparison" }
+        val bytes = fixtures.sumOf { it.bytes }
         val originalConcurrency = client.downloadConcurrency()
         check(originalConcurrency.size == 2 && originalConcurrency.all { it > 0 })
-        val (lanes, originalParts) = originalConcurrency
+        val (originalLanes, originalParts) = originalConcurrency
+        val settings = if (comparison == "lanes") {
+            require(profile.isPremium) { "The 2/4 lane comparison requires a Premium account" }
+            listOf(2 to originalParts, 4 to originalParts)
+        } else {
+            listOf(originalLanes to 4, originalLanes to 8)
+        }
         val directory = File(app.cacheDir, "perf-download-depth-${SystemClock.elapsedRealtimeNanos()}")
         check(directory.mkdir())
+        val uid = Process.myUid()
+        val progressRepository = if (comparison == "lanes") app.mediaRepository else null
+        val expectedBytes = fixtures.map { it.bytes }
+        val throughputBySetting = settings.associateWith { mutableListOf<Long>() }
+        val rounds = 5
+        var downloadCallsReturned = true
+        var unconfirmedExit: String? = null
         uniffi.monogram_mtproto.perfSetEnabled(true)
         try {
-            repeat(5) { round ->
-                val depths = if (round % 2 == 0) listOf(4, 8) else listOf(8, 4)
-                for (parts in depths) {
+            repeat(rounds) { round ->
+                val arms = if (round % 2 == 0) settings else settings.asReversed()
+                for ((lanes, parts) in arms) {
                     assertTrue("the active account changed during the run", app.client === client)
                     client.applyDownloadConcurrency(lanes, parts)
                     assertEquals("applied download concurrency", listOf(lanes, parts), client.downloadConcurrency())
-                    val destination = directory.resolve("round-$round-parts-$parts")
-                    uniffi.monogram_mtproto.perfSnapshot(true)
-                    try {
-                        val started = SystemClock.elapsedRealtime()
-                        val result = withTimeoutOrNull(180_000L) {
-                            client.downloadMessageMediaChecked(peer, messageId, destination.absolutePath, mediaKey, MediaFetchKind.Full, priority)
+                    val destinations = fixtures.indices.map { index ->
+                        directory.resolve("round-$round-lanes-$lanes-parts-$parts-file-$index")
+                    }
+                    val progress = progressRepository?.let { repository ->
+                        DownloadArmProgress(destinations).also { arm ->
+                            client.setDownloadProgressListener { path, downloaded, total ->
+                                if (!arm.onProgress(path, downloaded, total)) repository.onNativeProgress(path, downloaded)
+                            }
                         }
+                    }
+                    uniffi.monogram_mtproto.perfSnapshot(true)
+                    coroutineScope {
+                        val rxBefore = TrafficStats.getUidRxBytes(uid)
+                        val txBefore = TrafficStats.getUidTxBytes(uid)
+                        val cpuBefore = Process.getElapsedCpuTime()
+                        val started = SystemClock.elapsedRealtime()
+                        downloadCallsReturned = false
+                        val downloads = fixtures.zip(destinations).map { (fixture, destination) ->
+                            async {
+                                client.downloadMessageMediaChecked(
+                                    peer, fixture.messageId, destination.absolutePath, fixture.mediaKey, MediaFetchKind.Full, priority,
+                                )
+                            }
+                        }
+                        val results = withTimeoutOrNull(180_000L) { downloads.awaitAll() }
+                        downloadCallsReturned = results != null
                         val elapsedMs = (SystemClock.elapsedRealtime() - started).coerceAtLeast(1L)
+                        val cpuMs = Process.getElapsedCpuTime() - cpuBefore
+                        val uidRxBytes = trafficDelta(rxBefore, TrafficStats.getUidRxBytes(uid))
+                        val uidTxBytes = trafficDelta(txBefore, TrafficStats.getUidTxBytes(uid))
                         val snapshot = org.json.JSONObject(uniffi.monogram_mtproto.perfSnapshot(true))
+                        if (results == null) {
+                            // A cancelled bridge waiter can finish while its native worker still owns the staging file.
+                            downloadCallsReturned = withTimeoutOrNull(5_000L) { downloads.awaitAll() } != null
+                            if (!downloadCallsReturned) {
+                                unconfirmedExit = "timeout"
+                                downloads.forEach { it.cancel() }
+                            }
+                        }
                         val ops = snapshot.optJSONArray("ops")
                         fun singleSample(name: String): Long? = ops?.let {
                             (0 until it.length()).asSequence().map(it::getJSONObject)
                                 .firstOrNull { row -> row.getString("op") == name && row.getLong("count") == 1L }
                                 ?.getLong("sum_us")
                         }
-                        val firstWrittenPart = singleSample("media_first_written_part")
-                        val peakRequestedOriginBytes = (result as? Outcome.Ok)?.let {
+                        val allSucceeded = results?.all { it is Outcome.Ok } == true
+                        val actualBytes = if (allSucceeded) destinations.map { it.length() } else null
+                        val valid = actualBytes == expectedBytes
+                        val bytesPerSecond = if (valid) bytes * 1000L / elapsedMs else null
+                        val singleTransfer = valid && fixtures.size == 1
+                        val firstWrittenPart = if (singleTransfer) singleSample("media_first_written_part") else null
+                        val firstDecodedOriginPayload = if (singleTransfer) singleSample("media.origin.first_payload_us") else null
+                        val peakRequestedOriginBytes = if (singleTransfer) {
                             singleSample("media.origin.peak_requested_payload_bytes")
+                        } else null
+                        val peakPendingOriginSockets = if (singleTransfer) {
+                            singleSample("media.origin.peak_managed_sockets_with_pending_get_file")
+                        } else null
+                        val peakObservedIntervals = if (valid) progress?.peakOverlappingIntervals() else null
+                        val observedOverlap = when (peakObservedIntervals) {
+                            null -> "unavailable"
+                            1 -> "non_overlapping"
+                            else -> "overlapping"
                         }
                         val counters = snapshot.optJSONArray("counters")
                         fun eventCount(name: String): Long? = counters?.let {
@@ -402,30 +482,101 @@ class NetcodePerfHarnessTest {
                         // These sparse counters also serve as evidence that this pin observed a media response.
                         val mediaResponses = ((mediaFloodWaits ?: 0L) + (otherMediaResponses ?: 0L)).takeIf { it > 0L }
                         val floodWaitCount = mediaResponses?.let { mediaFloodWaits ?: 0L }
-                        val failure = (result as? Outcome.Err)?.telegramError
-                        val terminalFlood = result?.let { failure?.kind == TelegramError.Kind.Flood }
+                        val errors = results?.filterIsInstance<Outcome.Err>().orEmpty()
+                        val failure = errors.firstOrNull()?.telegramError
+                        val terminalFlood = results?.let { errors.any { it.telegramError.kind == TelegramError.Kind.Flood } }
+                        val result = when {
+                            valid -> "ok"
+                            allSucceeded -> "invalid_byte_count"
+                            results == null -> "timeout"
+                            else -> failure?.kind?.toString() ?: "error"
+                        }
                         Log.i(
                             tag,
-                            "HARNESS download_part_depth pair=${round + 1} parts=$parts lanes=$lanes premium=${profile.isPremium} " +
-                                "priority=$priority bytes=$bytes ms=$elapsedMs bytes_per_second=${bytes * 1000L / elapsedMs} " +
-                                "first_written_part_us=${firstWrittenPart ?: "unavailable"} result=${failure?.kind ?: if (result == null) "timeout" else "ok"} " +
+                            "HARNESS download_part_depth comparison=$comparison pair=${round + 1} parts=$parts lanes=$lanes premium=${profile.isPremium} " +
+                                "priority=$priority files=${fixtures.size} bytes=$bytes ms=$elapsedMs bytes_per_second=${bytesPerSecond ?: "unavailable"} " +
+                                "first_written_part_us=${firstWrittenPart ?: "unavailable"} " +
+                                "first_decoded_origin_payload_us=${firstDecodedOriginPayload ?: "unavailable"} result=$result " +
                                 "retry_after_s=${failure?.retryAfterSeconds ?: "unavailable"} terminal_flood=${terminalFlood ?: "unavailable"} " +
+                                "observed_transfer_intervals=$observedOverlap peak_overlapping_observed_transfer_intervals=${peakObservedIntervals ?: "unavailable"} " +
+                                "traffic_scope=app_uid app_uid_rx_bytes=${uidRxBytes ?: "unavailable"} app_uid_tx_bytes=${uidTxBytes ?: "unavailable"} " +
+                                "cpu_scope=app_process process_cpu_ms=$cpuMs download_calls=${if (downloadCallsReturned) "returned" else "unconfirmed"} " +
                                 "native_scope=process rpc_reconnect_attempts=${reconnectAttempts ?: "unavailable"} " +
                                 "media_pipeline_refills=${pipelineRefills ?: "unavailable"} " +
                                 "media_rpc_responses=${mediaResponses ?: "unavailable"} flood_wait_count=${floodWaitCount ?: "unavailable"} " +
-                                "socket_count=unavailable peak_requested_origin_bytes=${peakRequestedOriginBytes ?: "unavailable"}",
+                                "total_open_sockets=unavailable peak_origin_sockets_with_pending_get_file=${peakPendingOriginSockets ?: "unavailable"} " +
+                                "peak_requested_origin_bytes=${peakRequestedOriginBytes ?: "unavailable"}",
                         )
-                        assertTrue("fixture download failed or timed out", result is Outcome.Ok)
-                        assertEquals("fixture download byte count", bytes, destination.length())
-                    } finally {
-                        destination.delete()
+                        assertTrue("fixture download failed or timed out", allSucceeded)
+                        assertEquals("fixture download byte counts", expectedBytes, actualBytes)
+                        throughputBySetting.getValue(lanes to parts).add(checkNotNull(bytesPerSecond))
                     }
+                    destinations.forEach { it.delete() }
                 }
             }
+            for ((setting, samples) in throughputBySetting) {
+                val (lanes, parts) = setting
+                // With five samples, the nearest-rank p10 is the minimum.
+                Log.i(
+                    tag,
+                    "HARNESS download_part_depth_summary comparison=$comparison priority=$priority lanes=$lanes parts=$parts valid_pairs=$rounds " +
+                        "mean_bytes_per_second=${samples.average()} p10_bytes_per_second=${samples.min()} p10_method=nearest_rank",
+                )
+            }
+        } catch (failure: Throwable) {
+            if (!downloadCallsReturned && unconfirmedExit == null) {
+                unconfirmedExit = if (failure is CancellationException) "cancelled" else "exception"
+            }
+            throw failure
         } finally {
-            client.applyDownloadConcurrency(lanes, originalParts)
+            if (app.client === client) {
+                if (progressRepository != null) {
+                    client.setDownloadProgressListener { path, downloaded, _ -> progressRepository.onNativeProgress(path, downloaded) }
+                }
+                client.applyDownloadConcurrency(originalLanes, originalParts)
+            }
             uniffi.monogram_mtproto.perfSetEnabled(PerfLog.isEnabled())
-            directory.delete()
+            if (downloadCallsReturned) {
+                directory.deleteRecursively()
+            } else {
+                Log.w(tag, "HARNESS download_part_depth_cleanup result=$unconfirmedExit download_calls=unconfirmed staging=retained")
+            }
+        }
+    }
+
+    private data class DownloadFixture(val messageId: Int, val mediaKey: String, val bytes: Long)
+
+    private fun trafficDelta(before: Long, after: Long): Long? =
+        if (before >= 0L && after >= before) after - before else null
+
+    private class DownloadArmProgress(destinations: List<File>) {
+        private class WriteProgress {
+            var bytes = 0L
+            var firstNs = 0L
+            var lastNs = 0L
+        }
+
+        private val writes = destinations.associate { it.absolutePath to WriteProgress() }
+
+        @Synchronized
+        fun onProgress(path: String, downloaded: Long, total: Long): Boolean {
+            val write = writes[path] ?: return false
+            // Native resume notifications carry a total before any new bytes are written.
+            if (total == 0L && downloaded > write.bytes) {
+                val now = SystemClock.elapsedRealtimeNanos()
+                if (write.firstNs == 0L) write.firstNs = now
+                write.lastNs = now
+                write.bytes = downloaded
+            }
+            return true
+        }
+
+        @Synchronized
+        fun peakOverlappingIntervals(): Int? {
+            val files = writes.values
+            if (files.any { it.lastNs <= it.firstNs }) return null
+            // Each interval spans the first and last observed post-write callbacks for a file.
+            return files.maxOf { file -> files.count { file.firstNs in it.firstNs until it.lastNs } }
         }
     }
 

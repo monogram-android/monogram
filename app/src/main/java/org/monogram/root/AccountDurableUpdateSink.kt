@@ -7,6 +7,7 @@ import org.monogram.core.database.RetainedMediaSource
 import org.monogram.core.database.SessionMetadataStore
 import org.monogram.core.database.entity.UpdateCursorEntity
 import org.monogram.core.models.Chat
+import org.monogram.core.models.PeerId
 import org.monogram.network.bridge.DurableUpdateBatch
 import org.monogram.network.bridge.DurableUpdateCommit
 import org.monogram.network.bridge.DurableUpdateSink
@@ -23,14 +24,7 @@ internal class AccountDurableUpdateSink(
 
     private suspend fun commitBatch(batch: DurableUpdateBatch, projectChats: Boolean): DurableUpdateCommit {
         if (!canCommit()) return DurableUpdateCommit(false)
-        val messageIds = batch.updates.filterIsInstance<MtprotoUpdate.NewMessage>().map { it.message.id.chatId }.toSet()
-        val projectedIds = if (projectChats && messageIds.isNotEmpty() && batch.updates.all {
-                it is MtprotoUpdate.NewMessage || it is MtprotoUpdate.UnreadMentionsDelta && it.chatId in messageIds
-            }) {
-            messageIds.toList()
-        } else {
-            emptyList()
-        }
+        val projectedIds = if (projectChats) projectedChatIds(batch.updates) else emptyList()
         var chatRows = emptyList<Chat>()
         val cursor = batch.cursor?.let {
             UpdateCursorEntity(
@@ -107,6 +101,18 @@ internal class AccountDurableUpdateSink(
             }
         }
         return DurableUpdateCommit(committed, if (committed) chatRows else emptyList())
+    }
+
+    private fun projectedChatIds(updates: List<MtprotoUpdate>): List<PeerId> {
+        val messageIds = updates.mapNotNullTo(linkedSetOf()) { update ->
+            (update as? MtprotoUpdate.NewMessage)?.message?.id?.chatId
+        }
+        if (messageIds.isEmpty() || updates.any { update ->
+                update !is MtprotoUpdate.NewMessage &&
+                    (update !is MtprotoUpdate.UnreadMentionsDelta || update.chatId !in messageIds)
+            }
+        ) return emptyList()
+        return messageIds.toList()
     }
 
     private suspend fun apply(

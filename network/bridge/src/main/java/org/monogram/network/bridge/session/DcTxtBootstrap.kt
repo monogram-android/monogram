@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
 
 internal object DcTxtBootstrap {
     private const val GOOGLE =
@@ -28,7 +29,7 @@ internal object DcTxtBootstrap {
     private const val DOH_IO_TIMEOUT_MS = 4_000L
 
     private val retryAfterMs = mutableMapOf<File, Long>()
-    private val fileLocks = ConcurrentHashMap<File, Any>()
+    private val fileLocks = ConcurrentHashMap<File, ReentrantLock>()
     private val dohExecutor =
         Executors.newCachedThreadPool { runnable ->
             Thread(runnable, "monogram-doh").apply { isDaemon = true }
@@ -48,8 +49,9 @@ internal object DcTxtBootstrap {
         val dir = File(sessionPath).parent ?: "."
         val file = File(dir, "dc_txt.parts")
         val key = file.absoluteFile
-        val lock = fileLocks.computeIfAbsent(key) { Any() }
-        synchronized(lock) {
+        val lock = fileLocks.computeIfAbsent(key) { ReentrantLock() }
+        lock.lockInterruptibly()
+        try {
             val now = System.currentTimeMillis()
             if (sidecarFresh(file.lastModified(), now, DOH_TTL_MS) && file.isFile) {
                 AppLog.api("dns txt", "parts=cached sidecar=${file.name}")
@@ -63,15 +65,20 @@ internal object DcTxtBootstrap {
             val parts = resolveParts(deadlineMs, openConnection)
             if (parts == null) {
                 synchronized(retryAfterMs) {
-                    retryAfterMs[key] = clock.elapsedMs() + DOH_FAILURE_TTL_MS
+                    val retryAtMs = clock.elapsedMs() + DOH_FAILURE_TTL_MS
+                    if (Thread.interrupted()) throw InterruptedException()
+                    retryAfterMs[key] = retryAtMs
                 }
                 return
             }
+            if (Thread.interrupted()) throw InterruptedException()
             runCatching {
                 file.parentFile?.mkdirs()
                 file.writeText(parts.take(2).joinToString("\n"))
                 AppLog.api("dns txt", "parts=${parts.size} sidecar=${file.name}")
             }
+        } finally {
+            lock.unlock()
         }
     }
 
@@ -134,15 +141,13 @@ internal object DcTxtBootstrap {
             }
 
         try {
-            done.await(boundedDeadlineMs, TimeUnit.MILLISECONDS)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
+            return if (done.await(boundedDeadlineMs, TimeUnit.MILLISECONDS)) winner.get() else null
         } finally {
             cancelled.set(true)
             futures.forEach { it.cancel(true) }
-            activeConnections.forEach { conn -> runCatching { conn.disconnect() } }
+            // A provider's disconnect can also block while its request is in progress.
+            activeConnections.forEach { conn -> dohExecutor.execute { runCatching { conn.disconnect() } } }
         }
-        return winner.get()
     }
 
     private fun fetchParts(

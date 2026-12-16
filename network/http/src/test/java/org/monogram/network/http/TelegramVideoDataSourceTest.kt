@@ -43,6 +43,31 @@ class TelegramVideoDataSourceTest {
     )
 
     @Test
+    fun playbackReadDispatchesTheExpectedFullLookaheadWindow() {
+        val requested = mutableListOf<Long>()
+        val speculative = mutableListOf<Long>()
+        val source = TelegramVideoDataSource.Factory(
+            video().copy(fileSize = 9 * part),
+            tmp.newFolder(),
+            TelegramChunkFetcher { _, _, path, offset ->
+                requested += offset
+                java.io.RandomAccessFile(path, "rw").use { it.setLength(part) }
+                Outcome.Ok(path)
+            },
+            prefetchPart = { speculative += it },
+        ).createDataSource() as TelegramVideoDataSource
+        try {
+            assertEquals(9 * part, source.openRange(0, 9 * part))
+            // The real refill path enters each callback undispatched before read returns.
+            assertEquals(1, source.read(ByteArray(1), 0, 1))
+            assertEquals(listOf(0L), requested)
+            assertEquals(listOf(part, 2 * part, 3 * part, 4 * part), speculative)
+        } finally {
+            source.close()
+        }
+    }
+
+    @Test
     fun demandPromotesQueuedLookaheadPastTheSpeculativeAdmissionLimit() = runBlocking {
         val root = tmp.newFolder()
         val blockerStarted = CompletableDeferred<Unit>()

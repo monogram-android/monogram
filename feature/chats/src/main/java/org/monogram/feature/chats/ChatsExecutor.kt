@@ -1569,12 +1569,18 @@ internal class ChatsExecutor(
             val requestFolder = if (useArchiveFallback) ARCHIVE_FOLDER_WIRE_ID else wire
             AppLog.api(
                 "chats",
-                "loadMore folder=$requestFolder pages=$fetched/$pageBudget " + "offsetDate=$date offsetId=$offsetId peer=$peerId",
+                "loadMore folder=$requestFolder pages=$fetched/$pageBudget",
             )
             val result =
                 if (discoverFolder) {
                     yield()
-                    client.loadDialogCatalogPage(requestFolder, date, offsetId, peerId)
+                    if (PerfLog.isEnabled()) {
+                        withContext(PerfLog.OpTrace()) {
+                            client.loadDialogCatalogPage(requestFolder, date, offsetId, peerId)
+                        }
+                    } else {
+                        client.loadDialogCatalogPage(requestFolder, date, offsetId, peerId)
+                    }
                 } else {
                     client.loadMoreFolderChatsPage(requestFolder, date, offsetId, peerId)
                 }

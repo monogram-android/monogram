@@ -74,13 +74,13 @@ class AccountPushRouter {
         }
     }
 
-    fun handleFcm(payload: String?, onComplete: (() -> Unit)? = null) {
+    fun handleFcm(payload: String?, ingress: FcmIngressTiming? = null, onComplete: (() -> Unit)? = null) {
         scope.launch {
             try {
                 when (val incoming = normalizeIncomingBody(true, payload?.encodeToByteArray())) {
-                    IncomingPush.Wake -> wakeAll()
-                    is IncomingPush.Decrypt -> routeEncrypted(incoming.cipher)
-                    is IncomingPush.Present -> routePlain(incoming.json)
+                    IncomingPush.Wake -> wakeAll(ingress)
+                    is IncomingPush.Decrypt -> routeEncrypted(incoming.cipher, ingress)
+                    is IncomingPush.Present -> routePlain(incoming.json, ingress)
                 }
             } finally {
                 onComplete?.invoke()
@@ -88,7 +88,7 @@ class AccountPushRouter {
         }
     }
 
-    private suspend fun routeEncrypted(cipher: String) {
+    private suspend fun routeEncrypted(cipher: String, ingress: FcmIngressTiming?) {
         val candidates = coordinators.entries.toList()
         for ((userId, coordinator) in candidates) {
             when (val decrypted = coordinator.decryptFcmPayload(cipher)) {
@@ -96,14 +96,14 @@ class AccountPushRouter {
                     is IncomingPush.Present -> {
                         val payload = parsePushPayload(plain.json)
                         if (payload.userId == userId) {
-                            PerfLog.event("push:route", "result=matched")
-                            awaitCoordinator(coordinator, plain.json)
+                            logRoute(ingress, matched = true)
+                            awaitCoordinator(coordinator, plain.json, ingress)
                             return
                         }
                     }
 
                     IncomingPush.Wake -> {
-                        wakeAll()
+                        wakeAll(ingress)
                         return
                     }
 
@@ -113,24 +113,31 @@ class AccountPushRouter {
                 is Outcome.Err -> Unit
             }
         }
-        PerfLog.event("push:route", "result=unmatched")
+        logRoute(ingress, matched = false)
     }
 
-    private suspend fun routePlain(json: String) {
+    private suspend fun routePlain(json: String, ingress: FcmIngressTiming?) {
         val userId = parsePushPayload(json).userId
         val coordinator = userId?.let { coordinators[it] }
-        PerfLog.event("push:route", "result=${if (coordinator == null) "unmatched" else "matched"}")
-        if (coordinator != null) awaitCoordinator(coordinator, json)
+        logRoute(ingress, matched = coordinator != null)
+        if (coordinator != null) awaitCoordinator(coordinator, json, ingress)
     }
 
-    private suspend fun awaitCoordinator(coordinator: AccountPushHandler, json: String) =
+    private fun logRoute(ingress: FcmIngressTiming?, matched: Boolean) {
+        val detail = if (matched) "result=matched" else "result=unmatched"
+        ingress?.mark("route", detail)
+        PerfLog.event("push:route", detail)
+    }
+
+    private suspend fun awaitCoordinator(coordinator: AccountPushHandler, json: String, ingress: FcmIngressTiming?) =
         suspendCancellableCoroutine { continuation ->
-            coordinator.handleDecryptedFcmPayload(json) {
+            coordinator.handleDecryptedFcmPayload(json, ingress) {
                 if (continuation.isActive) continuation.resume(Unit)
             }
         }
 
-    private suspend fun wakeAll() {
+    private suspend fun wakeAll(ingress: FcmIngressTiming?) {
+        ingress?.mark("route", "result=wake")
         coordinators.values.toList().forEach { coordinator ->
             suspendCancellableCoroutine<Unit> { continuation ->
                 coordinator.handleFcm(null) {

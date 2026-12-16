@@ -254,9 +254,6 @@ open class OfflineWarmup(
                                 .messageDao()
                                 .stickyIds(chatId, cutoffSeconds, 200)
                     ).distinct()
-                kept.minOrNull()?.let { oldestKept ->
-                    database.messageTombstoneDao().deleteBelow(chatId, oldestKept)
-                }
                 if (drop.isNotEmpty()) {
                     database.messageDao().deleteInChat(chatId, drop)
                     database.messageTombstoneDao().deleteIds(chatId, drop)
@@ -272,8 +269,7 @@ open class OfflineWarmup(
             kotlinx.coroutines.yield()
         }
         val tombstones = database.messageTombstoneDao()
-        val emptyChats = tombstones.chatsWithoutMessages(CACHE_PRUNE_CHATS)
-        if (emptyChats.isNotEmpty()) tombstones.deleteChats(emptyChats)
+        tombstones.trimScoped(SCOPED_TOMBSTONES_KEEP)
         tombstones.trimUserSpace(HISTORY_CACHE_WINDOW * 2)
         val discussion = database.metaDao().keysLike("discussion_read:%")
         for (key in discussionReadKeysToDrop(discussion)) {
@@ -2211,6 +2207,8 @@ data class HistoryPrune(
 
 /** Telegram history `limit` ceiling; Room cache windows stay at or below this. */
 const val HISTORY_CACHE_WINDOW = 100
+
+private const val SCOPED_TOMBSTONES_KEEP = 10_000
 
 fun staleHistoryIds(
     cachedIds: List<Int>,

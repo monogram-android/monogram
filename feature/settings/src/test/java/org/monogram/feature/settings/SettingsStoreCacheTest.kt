@@ -30,9 +30,11 @@ import org.monogram.network.http.FileCache
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SettingsStoreCacheTest {
+    private val dispatcher = UnconfinedTestDispatcher()
+
     @Before
     fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        Dispatchers.setMain(dispatcher)
     }
 
     @After
@@ -79,6 +81,7 @@ class SettingsStoreCacheTest {
             appVersion = "test",
             buildStamp = "test",
             pushRegistration = null,
+            ioDispatcher = dispatcher,
         ).create()
         try {
             assertEquals("Me", store.state.profile?.title)
@@ -107,6 +110,7 @@ class SettingsStoreCacheTest {
                 cleared += kind
                 1L
             },
+            ioDispatcher = dispatcher,
         ).create()
         try {
             val opened = setOf(FileCache.KIND_PHOTOS, FileCache.KIND_FILES)
@@ -137,6 +141,7 @@ class SettingsStoreCacheTest {
             buildStamp = "test",
             pushRegistration = null,
             beforeLogout = { steps += "stop-start"; stopped.await(); steps += "stop-end" },
+            ioDispatcher = dispatcher,
         ).create()
         try {
             store.accept(SettingsStore.Intent.Logout)

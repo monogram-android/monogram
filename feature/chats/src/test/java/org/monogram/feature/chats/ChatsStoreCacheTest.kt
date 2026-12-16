@@ -488,6 +488,74 @@ class ChatsStoreCacheTest {
             }
         }
 
+    @Test
+    fun folderBadgesPreserveArchiveMoveAndReadThroughTraversalCompletion() =
+        runTest {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            val cached = Chat(PeerId(101), "Moving group", isGroup = true, unreadCount = 3, lastMessageId = 4)
+            val moved = cached.copy(archived = true)
+            val discovered = Chat(PeerId(102), "Older group", isGroup = true, unreadCount = 2, archived = true)
+            val warmup = object : OfflineWarmup() {
+                override val usesIoDispatcher = true
+                override fun observeChatCatalog(): Flow<List<Chat>> = MutableStateFlow(listOf(cached))
+            }
+            val archiveRequested = CompletableDeferred<Unit>()
+            val releaseArchive = CompletableDeferred<Unit>()
+            val client = object : StubClient(chats = Outcome.Err("offline")) {
+                override suspend fun loadDialogCatalogPage(
+                    folderId: Int,
+                    offsetDate: Int,
+                    offsetId: Int,
+                    offsetPeerId: Long,
+                ): Outcome<DialogPage> {
+                    if (folderId == MAIN_FOLDER_WIRE_ID) return Outcome.Ok(DialogPage(listOf(cached), null, true))
+                    archiveRequested.complete(Unit)
+                    releaseArchive.await()
+                    return Outcome.Ok(DialogPage(listOf(discovered), null, true))
+                }
+            }
+            val active = Folder(7, "Active groups", includeGroups = true, excludeArchived = true)
+            val all = Folder(8, "All groups", includeGroups = true)
+            val folders = listOf(active, all)
+            val counter = FolderBadgeCounter()
+            val store = ChatsStoreFactory(DefaultStoreFactory(), client, warmup, null).create()
+            fun assertBadges(activeUnread: Int, allUnread: Int) {
+                val badges = counter.update(store.state.folderBadgeCatalogRows, folders)
+                assertEquals(FolderUnreadBadge(activeUnread, 0), badges[active.id])
+                assertEquals(FolderUnreadBadge(allUnread, 0), badges[all.id])
+            }
+
+            try {
+                store.accept(ChatsStore.Intent.FolderBadgeFiltersChanged(folders))
+                advanceTimeBy(301)
+                runCurrent()
+                assertTrue(archiveRequested.isCompleted)
+                assertEquals(false, store.state.folderBadgeCatalogComplete)
+                assertBadges(activeUnread = 1, allUnread = 1)
+
+                client.events.emit(MtprotoUpdate.ChatsChanged(listOf(moved)))
+                runCurrent()
+                assertEquals(false, store.state.folderBadgeCatalogComplete)
+                assertBadges(activeUnread = 0, allUnread = 1)
+
+                client.events.emit(MtprotoUpdate.ReadInbox(moved.id, maxId = moved.lastMessageId, stillUnread = 0))
+                runCurrent()
+                assertEquals(false, store.state.folderBadgeCatalogComplete)
+                assertBadges(activeUnread = 0, allUnread = 0)
+
+                releaseArchive.complete(Unit)
+                runCurrent()
+                assertEquals(true, store.state.folderBadgeCatalogComplete)
+                assertEquals(
+                    moved.copy(readInboxMaxId = moved.lastMessageId, unreadCount = 0),
+                    store.state.folderBadgeCatalogRows.single { it.id == moved.id },
+                )
+                assertBadges(activeUnread = 0, allUnread = 1)
+            } finally {
+                store.dispose()
+            }
+        }
+
     @After
     fun tearDown() {
         Dispatchers.resetMain()

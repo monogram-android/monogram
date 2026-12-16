@@ -1,14 +1,17 @@
 package org.monogram.push
 
+import android.app.Notification
 import android.app.NotificationManager
 import android.graphics.Bitmap
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -19,6 +22,7 @@ import org.monogram.core.common.push.NotificationDecision
 import org.monogram.core.common.push.PushChannelKind
 import org.monogram.core.common.push.parsePushPayload
 import java.io.File
+import java.util.concurrent.ConcurrentLinkedQueue
 
 @RunWith(AndroidJUnit4::class)
 class ConversationShadeTest {
@@ -28,10 +32,7 @@ class ConversationShadeTest {
     fun prepareNotifications() {
         if (Build.VERSION.SDK_INT >= 33) {
             val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-            automation.executeShellCommand("pm grant ${context.packageName} android.permission.POST_NOTIFICATIONS")
-                .use { descriptor ->
-                    java.io.FileInputStream(descriptor.fileDescriptor).use { it.readBytes() }
-                }
+            automation.grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
         }
         clearPosted()
         val local = org.monogram.core.common.push.NotificationLocalStore(context)
@@ -94,7 +95,7 @@ class ConversationShadeTest {
     }
 
     @Test
-    fun identicalChatPushesPostIndependentlyForTwoAccounts() {
+    fun identicalChatPushesPostIndependentlyForTwoAccounts() = runBlocking<Unit> {
         NotificationChannels.ensure(context)
         val firstAccount = 11001L
         val secondAccount = 22002L
@@ -109,29 +110,26 @@ class ConversationShadeTest {
         val decision =
             NotificationDecision(true, true, false, false, false, true, PushChannelKind.Private)
 
-        NotificationPresenter.show(context, payload, decision, accountUserId = firstAccount)
-        NotificationPresenter.show(context, payload, decision, accountUserId = secondAccount)
-        android.os.SystemClock.sleep(300)
-
-        val first = posted(NotificationPresenter.notificationIdFor(payload, firstAccount))
-        val second = posted(NotificationPresenter.notificationIdFor(payload, secondAccount))
-        assertNotNull(first)
-        assertNotNull(second)
-        assertTrue(first!!.id != second!!.id)
-        assertEquals("account:$firstAccount:chat:7", first.notification.shortcutId)
-        assertEquals("account:$secondAccount:chat:7", second.notification.shortcutId)
+        val firstId = NotificationPresenter.notificationIdFor(payload, firstAccount)
+        val secondId = NotificationPresenter.notificationIdFor(payload, secondAccount)
         val followUp = payload.copy(messageId = 72, body = "newer")
-        NotificationPresenter.show(context, followUp, decision, accountUserId = firstAccount)
-        NotificationPresenter.show(context, followUp, decision, accountUserId = secondAccount)
         val firstFile = File(context.noBackupFilesDir,
-            "notification-presentations/${NotificationPresenter.notificationId(7L, firstAccount)}.json")
+            "notification-presentations/$firstId.json")
         val secondFile = File(context.noBackupFilesDir,
-            "notification-presentations/${NotificationPresenter.notificationId(7L, secondAccount)}.json")
-        assertTrue(firstFile.isFile)
-        assertTrue(secondFile.isFile)
-        NotificationPresenter.cancel(context, 7L, accountUserId = firstAccount)
-        assertFalse(firstFile.exists())
-        assertTrue(secondFile.exists())
+            "notification-presentations/$secondId.json")
+        assertNotEquals(firstId, secondId)
+        NotificationPresenter.ordered {
+            for ((account, id) in listOf(firstAccount to firstId, secondAccount to secondId)) {
+                NotificationPresenter.show(context, payload, decision, accountUserId = account)
+                awaitState { posted(id)?.notification?.shortcutId == "account:$account:chat:7" }
+                NotificationPresenter.show(context, followUp, decision, accountUserId = account)
+            }
+            assertTrue(firstFile.isFile)
+            assertTrue(secondFile.isFile)
+            NotificationPresenter.cancel(context, 7L, accountUserId = firstAccount)
+            assertFalse(firstFile.exists())
+            assertTrue(secondFile.exists())
+        }
         awaitState {
             posted(NotificationPresenter.notificationId(7L, secondAccount))?.notification
                 ?.extras?.getCharSequence(NotificationCompat.EXTRA_TEXT)?.toString() == "newer"
@@ -166,17 +164,48 @@ class ConversationShadeTest {
     @Test
     fun hiddenPreviewOmitsMessageText() {
         NotificationChannels.ensure(context)
-        show(
+        val notification = show(
             """{"loc_key":"MESSAGE_TEXT","loc_args":["Ada","secret-body-xyz"],"custom":{"from_id":7,"msg_id":3}}""",
             preview = false,
         )
-        val notification = posted(NotificationPresenter.notificationId(7L))!!.notification
         val visible = notification.extras.getCharSequence(NotificationCompat.EXTRA_TEXT)?.toString().orEmpty()
         val styleText = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
             ?.messages.orEmpty().joinToString { it.text?.toString().orEmpty() }
         assertFalse(visible.contains("secret-body-xyz"))
         assertFalse(styleText.contains("secret-body-xyz"))
         assertFalse(notification.extras.toString().contains("secret-body-xyz"))
+    }
+
+    @Test
+    fun hidingAGroupedPreviewPreservesTheOtherChild() {
+        NotificationChannels.ensure(context)
+        val directId = NotificationPresenter.notificationId(7L)
+        val groupId = NotificationPresenter.notificationId(-5L)
+        val secret = "secret-body-xyz"
+        show(
+            """{"loc_key":"MESSAGE_TEXT","loc_args":["Ada","$secret"],"custom":{"from_id":7,"msg_id":1}}""",
+            preview = true,
+        )
+        show(
+            """{"loc_key":"CHAT_MESSAGE_TEXT","loc_args":["Bob","Group","other-message"],"custom":{"chat_id":5,"msg_id":2}}""",
+            preview = true,
+            kind = PushChannelKind.Group,
+        )
+        awaitState { summaryLines(Int.MIN_VALUE).any { it.contains(secret) } }
+        awaitGrouped(Int.MIN_VALUE, directId, groupId)
+        val originalGroupMessage = styleFor(groupId).messages.single().text.toString()
+
+        show(
+            """{"loc_key":"MESSAGE_TEXT","loc_args":["Ada","another-secret"],"custom":{"from_id":7,"msg_id":3}}""",
+            preview = false,
+        )
+
+        awaitState {
+            val lines = summaryLines(Int.MIN_VALUE)
+            lines.any { it.contains("other-message") } && lines.none { it.contains("secret") }
+        }
+        awaitGrouped(Int.MIN_VALUE, directId, groupId)
+        assertEquals(originalGroupMessage, styleFor(groupId).messages.single().text.toString())
     }
 
     @Test
@@ -332,14 +361,18 @@ class ConversationShadeTest {
             assertEquals("image/jpeg", styleFor(id).messages.single().dataMimeType)
             val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
             automation.executeShellCommand("cmd statusbar expand-notifications").close()
-            android.os.SystemClock.sleep(700)
-            val screenshot = automation.takeScreenshot()
-            assertNotNull(screenshot)
-            File(context.getExternalFilesDir(null), "notification-preview-proof.png").outputStream()
-                .use {
-                    screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)
-                }
-            screenshot.recycle()
+            try {
+                android.os.SystemClock.sleep(700)
+                val screenshot = automation.takeScreenshot()
+                assertNotNull(screenshot)
+                File(context.getExternalFilesDir(null), "notification-preview-proof.png").outputStream()
+                    .use {
+                        screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)
+                    }
+                screenshot.recycle()
+            } finally {
+                automation.executeShellCommand("cmd statusbar collapse").close()
+            }
         } finally {
             file.delete()
         }
@@ -352,19 +385,24 @@ class ConversationShadeTest {
             NotificationDecision(true, true, false, false, false, false, PushChannelKind.Private)
         val id = NotificationPresenter.notificationId(7L)
         val store = org.monogram.core.common.push.NotificationLocalStore(context)
-        val posts = java.util.concurrent.atomic.AtomicInteger()
-        for (messageId in 1..20) {
-            NotificationPresenter.show(
-                context,
-                parsePushPayload("""{"loc_key":"MESSAGE_TEXT","loc_args":["Burst test","message-$messageId"],"custom":{"from_id":7,"msg_id":$messageId}}"""),
-                decision,
-                onPosted = { posts.incrementAndGet() },
-            )
-            if (messageId == 1) assertEquals("first content must post immediately", 1, posts.get())
-            assertEquals(messageId, store.notificationLedger(7L).pending.size)
+        val observed = ConcurrentLinkedQueue<Int>()
+        runBlocking {
+            NotificationPresenter.ordered {
+                for (messageId in 1..20) {
+                    NotificationPresenter.show(
+                        context,
+                        parsePushPayload("""{"loc_key":"MESSAGE_TEXT","loc_args":["Burst test","message-$messageId"],"custom":{"from_id":7,"msg_id":$messageId}}"""),
+                        decision,
+                        onPosted = { observed.add(messageId) },
+                    )
+                    assertEquals(messageId, store.notificationLedger(7L).pending.size)
+                }
+                assertEquals("only the first content may post before the coalesced flush", listOf(1), observed.toList())
+            }
         }
         awaitState { posted(id)?.notification?.extras?.getInt("org.monogram.push.unread_count") == 20 }
-        assertTrue("rapid incoming content must coalesce", posts.get() < 20)
+        awaitState { observed.size >= 9 }
+        assertEquals("observe each enqueued row, not the ledger-only arrivals", listOf(1) + (13..20), observed.toList())
         assertEquals(8, styleFor(id).messages.size)
         assertEquals((13..20).toList(), styleFor(id).messages.map { it.extras.getInt("org.monogram.push.batch_msg_id") })
         assertEquals(
@@ -430,6 +468,53 @@ class ConversationShadeTest {
     }
 
     @Test
+    fun deferredUpdateKeepsTheVisibleDeleteIntentUntilFlush() {
+        NotificationChannels.ensure(context)
+        val id = NotificationPresenter.notificationId(7L)
+        val decision = NotificationDecision(true, true, false, false, false, false, PushChannelKind.Private)
+        fun payload(messageId: Int) = parsePushPayload(
+            """{"loc_key":"MESSAGE_TEXT","loc_args":["Ada","message-$messageId"],"custom":{"from_id":7,"msg_id":$messageId}}""",
+        )
+
+        NotificationPresenter.show(context, payload(1), decision)
+        awaitState { styleOrNull(id)?.messages?.singleOrNull()?.text?.toString() == "message-1" }
+        val visibleIntent = checkNotNull(posted(id)?.notification?.deleteIntent)
+
+        NotificationPresenter.show(context, payload(2), decision)
+
+        assertEquals("message-1", styleFor(id).messages.single().text.toString())
+        assertEquals(visibleIntent, posted(id)?.notification?.deleteIntent)
+        awaitState { styleOrNull(id)?.messages?.lastOrNull()?.text?.toString() == "message-2" }
+        val replacementIntent = checkNotNull(posted(id)?.notification?.deleteIntent)
+        assertNotEquals(visibleIntent, replacementIntent)
+    }
+
+    @Test
+    fun dismissingTheVisibleMessageStillPostsTheNewerDeferredMessage() {
+        NotificationChannels.ensure(context)
+        val id = NotificationPresenter.notificationId(7L)
+        val decision = NotificationDecision(true, true, false, false, false, false, PushChannelKind.Private)
+        fun payload(messageId: Int) = parsePushPayload(
+            """{"loc_key":"MESSAGE_TEXT","loc_args":["Ada","message-$messageId"],"custom":{"from_id":7,"msg_id":$messageId}}""",
+        )
+        NotificationPresenter.show(context, payload(1), decision)
+        awaitState { styleOrNull(id)?.messages?.singleOrNull()?.text?.toString() == "message-1" }
+        val oldInstance = checkNotNull(posted(id)).notification.extras.getString("org.monogram.push.instance")
+
+        NotificationPresenter.show(context, payload(2), decision)
+        context.getSystemService(NotificationManager::class.java).cancel(id)
+        awaitState { posted(id) == null }
+        assertTrue(
+            NotificationPresenter.dropMessages(
+                context, 7L, emptySet(), 1,
+                org.monogram.core.common.push.BadgeSettings(), dismissed = true,
+            ),
+        )
+        awaitState { styleOrNull(id)?.messages?.singleOrNull()?.text?.toString() == "message-2" }
+        assertNotEquals(oldInstance, checkNotNull(posted(id)).notification.extras.getString("org.monogram.push.instance"))
+    }
+
+    @Test
     fun readDuringBurstRetainsOnlyUnreadMessagesWithBadgesDisabled() {
         NotificationChannels.ensure(context)
         val decision = NotificationDecision(true, true, true, false, false, false, PushChannelKind.Private)
@@ -460,15 +545,16 @@ class ConversationShadeTest {
             true,
             PushChannelKind.Channel
         )
+        val privateId = NotificationPresenter.notificationId(7L)
+        val channelId = NotificationPresenter.notificationId(-1_000_000_000_009L)
+        awaitGrouped(Int.MIN_VALUE, privateId, channelId)
         NotificationPresenter.dropUnscopedMessages(
             context,
             setOf(4),
             org.monogram.core.common.push.BadgeSettings()
         )
-        awaitState { posted(NotificationPresenter.notificationId(7L)) == null }
-        awaitState { posted(NotificationPresenter.notificationId(-1_000_000_000_009L)) != null }
-        android.os.SystemClock.sleep(300)
-        assertNotNull(posted(NotificationPresenter.notificationId(-1_000_000_000_009L)))
+        awaitDetached(Int.MIN_VALUE, channelId, privateId)
+        assertEquals("channel", styleFor(channelId).messages.single().text.toString())
     }
 
     @Test
@@ -488,11 +574,13 @@ class ConversationShadeTest {
     @Test
     fun editsDuplicatesAndQuietRemovalsRefreshTheMultiChatSummary() {
         NotificationChannels.ensure(context)
+        val directId = NotificationPresenter.notificationId(7L)
+        val groupId = NotificationPresenter.notificationId(-5L)
         val direct =
             """{"loc_key":"MESSAGE_TEXT","loc_args":["Ada","original"],"custom":{"from_id":7,"msg_id":1}}"""
         show(direct, true)
         val originalTimestamp =
-            styleFor(NotificationPresenter.notificationId(7L)).messages.single().timestamp
+            styleFor(directId).messages.single().timestamp
         show(
             """{"loc_key":"MESSAGE_TEXT","loc_args":["Ada","newer"],"custom":{"from_id":7,"msg_id":2}}""",
             true
@@ -502,7 +590,7 @@ class ConversationShadeTest {
             true,
             PushChannelKind.Group
         )
-        awaitState { posted(Int.MIN_VALUE) != null }
+        awaitGrouped(Int.MIN_VALUE, directId, groupId)
         // Each operation posts a child and a summary; respect Android's per-app enqueue quota.
         android.os.SystemClock.sleep(1_000)
         NotificationPresenter.show(
@@ -513,7 +601,7 @@ class ConversationShadeTest {
         android.os.SystemClock.sleep(1_000)
         assertEquals(
             listOf("original", "newer"),
-            styleFor(NotificationPresenter.notificationId(7L)).messages.map { it.text.toString() })
+            styleFor(directId).messages.map { it.text.toString() })
         NotificationPresenter.editMessage(
             context,
             7L,
@@ -521,8 +609,9 @@ class ConversationShadeTest {
             "edited",
             org.monogram.core.common.push.BadgeSettings()
         )
-        awaitState { styleFor(NotificationPresenter.notificationId(7L)).messages.first().text.toString() == "edited" }
-        var messages = styleFor(NotificationPresenter.notificationId(7L)).messages
+        awaitState { styleOrNull(directId)?.messages?.firstOrNull()?.text?.toString() == "edited" }
+        awaitGrouped(Int.MIN_VALUE, directId, groupId)
+        val messages = styleFor(directId).messages
         assertEquals(originalTimestamp, messages.first().timestamp)
         assertEquals(listOf("edited", "newer"), messages.map { it.text.toString() })
         android.os.SystemClock.sleep(1_000)
@@ -539,17 +628,15 @@ class ConversationShadeTest {
         }
         android.os.SystemClock.sleep(1_000)
         val beforeDuplicateRevision =
-            posted(NotificationPresenter.notificationId(7L))!!.notification.extras.getLong("org.monogram.push.revision")
+            posted(directId)!!.notification.extras.getLong("org.monogram.push.revision")
         val decision =
             NotificationDecision(true, true, false, false, false, false, PushChannelKind.Private)
         NotificationPresenter.show(context, parsePushPayload(direct), decision)
         awaitState {
-            posted(NotificationPresenter.notificationId(7L))!!.notification.extras.getLong(
-                "org.monogram.push.revision"
-            ) > beforeDuplicateRevision
+            (posted(directId)?.notification?.extras?.getLong("org.monogram.push.revision") ?: 0) > beforeDuplicateRevision
         }
         val afterOlderDuplicateRevision =
-            posted(NotificationPresenter.notificationId(7L))!!.notification.extras.getLong("org.monogram.push.revision")
+            posted(directId)!!.notification.extras.getLong("org.monogram.push.revision")
         android.os.SystemClock.sleep(750)
         NotificationPresenter.show(
             context,
@@ -557,8 +644,8 @@ class ConversationShadeTest {
             decision
         )
         awaitState {
-            posted(NotificationPresenter.notificationId(7L))!!.notification.extras.getLong("org.monogram.push.revision") > afterOlderDuplicateRevision &&
-                    styleFor(NotificationPresenter.notificationId(7L)).messages.map { it.text.toString() } == listOf(
+            (posted(directId)?.notification?.extras?.getLong("org.monogram.push.revision") ?: 0) > afterOlderDuplicateRevision &&
+                    styleOrNull(directId)?.messages?.map { it.text.toString() } == listOf(
                 "edited",
                 "edited-latest"
             ) &&
@@ -572,9 +659,7 @@ class ConversationShadeTest {
             org.monogram.core.common.push.NotificationLocalStore(context)
                 .notificationLedger(7L).pending.size
         )
-        messages = styleFor(NotificationPresenter.notificationId(7L)).messages
-        assertEquals(2, messages.size)
-        assertTrue(posted(NotificationPresenter.notificationId(7L))!!.notification.flags and android.app.Notification.FLAG_ONLY_ALERT_ONCE != 0)
+        assertTrue(posted(directId)!!.notification.flags and android.app.Notification.FLAG_ONLY_ALERT_ONCE != 0)
         android.os.SystemClock.sleep(1_000)
         NotificationPresenter.dropMessages(
             context,
@@ -584,18 +669,36 @@ class ConversationShadeTest {
             org.monogram.core.common.push.BadgeSettings()
         )
         awaitState {
-            posted(Int.MIN_VALUE)?.notification?.extras?.getCharSequenceArray(NotificationCompat.EXTRA_TEXT_LINES)
-                ?.any { it.contains("edited") && !it.contains("edited-latest") } == true
+            val lines = summaryLines(Int.MIN_VALUE)
+            lines.any { it.contains("edited") } && lines.none { it.contains("edited-latest") } &&
+                lines.any { it.contains("group-message") } &&
+                styleOrNull(directId)?.messages?.singleOrNull()?.text?.toString() == "edited"
         }
         NotificationPresenter.cancel(context, -5L)
-        awaitState { posted(Int.MIN_VALUE) == null }
+        awaitDetached(Int.MIN_VALUE, directId, groupId)
+        assertEquals("edited", styleFor(directId).messages.single().text.toString())
     }
 
-    private fun awaitState(condition: () -> Boolean) {
-        val deadline = android.os.SystemClock.elapsedRealtime() + 3_000
-        while (!condition() && android.os.SystemClock.elapsedRealtime() < deadline) android.os.SystemClock.sleep(
-            20
-        )
+    private fun awaitGrouped(summaryId: Int, firstId: Int, secondId: Int) = awaitState {
+        val posts = activePosts().associateBy { it.id }
+        val summary = posts[summaryId]?.notification
+        summary != null && summary.flags and android.app.Notification.FLAG_GROUP_SUMMARY != 0 &&
+            summary.group != null && posts[firstId]?.notification?.group == summary.group &&
+            posts[secondId]?.notification?.group == summary.group
+    }
+
+    private fun awaitDetached(summaryId: Int, survivingId: Int, removedId: Int) = awaitState(5_000) {
+        val posts = activePosts().associateBy { it.id }
+        val survivor = posts[survivingId]?.notification
+        posts[summaryId] == null && posts[removedId] == null && survivor != null && survivor.group == null
+    }
+
+    private fun awaitState(timeoutMs: Long = 3_000, condition: () -> Boolean) {
+        val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMs
+        do {
+            if (condition()) return
+            android.os.SystemClock.sleep(20)
+        } while (android.os.SystemClock.elapsedRealtime() < deadline)
         assertTrue("Android notification state did not converge", condition())
     }
 
@@ -643,10 +746,12 @@ class ConversationShadeTest {
             accountUserId = account,
         )
         val summaryId = NotificationPresenter.notificationId(Int.MIN_VALUE.toLong(), account)
-        awaitState { posted(summaryId) != null }
+        val directId = NotificationPresenter.notificationId(7L, account)
+        val groupId = NotificationPresenter.notificationId(-5L, account)
+        awaitGrouped(summaryId, directId, groupId)
         NotificationPresenter.cancel(context, -5L, accountUserId = account)
-        awaitState { posted(summaryId) == null }
-        assertNotNull(posted(NotificationPresenter.notificationId(7L, account)))
+        awaitDetached(summaryId, directId, groupId)
+        assertEquals("one", styleFor(directId).messages.single().text.toString())
     }
 
     @Test
@@ -659,7 +764,7 @@ class ConversationShadeTest {
         assertEquals(NotificationManager.IMPORTANCE_HIGH, channel.importance)
     }
 
-    private fun show(json: String, preview: Boolean, kind: PushChannelKind = PushChannelKind.Private) {
+    private fun show(json: String, preview: Boolean, kind: PushChannelKind = PushChannelKind.Private): Notification {
         val payload = parsePushPayload(json)
         NotificationPresenter.show(
             context,
@@ -669,27 +774,30 @@ class ConversationShadeTest {
         val id = NotificationPresenter.notificationIdFor(payload)
         val expected =
             if (preview) payload.body else context.getString(org.monogram.R.string.push_hidden_body)
-        val deadline = android.os.SystemClock.elapsedRealtime() + 2_000
-        while (posted(id)?.notification?.extras?.getCharSequence(NotificationCompat.EXTRA_TEXT)
-                ?.toString() != expected &&
-            android.os.SystemClock.elapsedRealtime() < deadline
-        ) {
-            android.os.SystemClock.sleep(20)
+        var observed: Notification? = null
+        awaitState(2_000) {
+            observed = posted(id)?.notification?.takeIf {
+                it.extras.getCharSequence(NotificationCompat.EXTRA_TEXT)?.toString() == expected
+            }
+            observed != null
         }
-        assertEquals(
-            expected,
-            posted(id)?.notification?.extras?.getCharSequence(NotificationCompat.EXTRA_TEXT)
-                ?.toString()
-        )
         android.os.SystemClock.sleep(250)
-
+        return checkNotNull(observed)
     }
 
-    private fun posted(id: Int) =
-        context.getSystemService(NotificationManager::class.java).activeNotifications.firstOrNull { it.id == id }
+    private fun activePosts() = context.getSystemService(NotificationManager::class.java).activeNotifications
+
+    private fun posted(id: Int) = activePosts().firstOrNull { it.id == id }
+
+    private fun summaryLines(id: Int) =
+        posted(id)?.notification?.extras?.getCharSequenceArray(NotificationCompat.EXTRA_TEXT_LINES).orEmpty()
+
+    private fun styleOrNull(id: Int): NotificationCompat.MessagingStyle? = posted(id)?.notification?.let {
+        NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it)
+    }
 
     private fun styleFor(id: Int): NotificationCompat.MessagingStyle {
-        val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(posted(id)!!.notification)
+        val style = styleOrNull(id)
         assertNotNull(style)
         return style!!
     }

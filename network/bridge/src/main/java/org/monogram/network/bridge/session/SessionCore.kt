@@ -9,13 +9,13 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -42,6 +42,8 @@ import org.monogram.network.bridge.DurableUpdateSink
 import org.monogram.network.bridge.MtprotoTransportMode
 import org.monogram.network.bridge.MtprotoUpdate
 import org.monogram.network.bridge.ProxyConfig
+import org.monogram.network.bridge.updates.UpdateWakeSignal
+import org.monogram.network.bridge.updates.UpdateWakeSignal.Trigger
 import uniffi.monogram_mtproto.UpdateEventDto
 import uniffi.monogram_mtproto.FolderDto
 import uniffi.monogram_mtproto.MtprotoException
@@ -426,27 +428,28 @@ internal class SessionCore(
     override fun setUpdatesForeground(foreground: Boolean) {
         if (updatesForeground == foreground) return
         updatesForeground = foreground
-        if (foreground && remainingUpdatesPushRegistrationMs() > 0L) requestUpdatesCatchUp() else wakeUpdates()
+        if (foreground && remainingUpdatesPushRegistrationMs() > 0L) updatesCatchUpRequested.set(true)
+        updatesWake.offer(Trigger.FOREGROUND_CHANGED)
     }
 
     override fun wakeUpdates() {
-        updatesWake.trySend(Unit)
+        updatesWake.offer(Trigger.EXPLICIT_WAKE)
     }
 
     override fun requestUpdatesCatchUp() {
         updatesCatchUpRequested.set(true)
-        wakeUpdates()
+        updatesWake.offer(Trigger.CATCH_UP_REQUESTED)
     }
 
     override fun setUpdatesPushRegistration(validForMs: Long) {
         updatesPushExpiresAtMs = validForMs.takeIf { it > 0 }?.let { clock.elapsedMs() + it }
-        wakeUpdates()
+        updatesWake.offer(Trigger.PUSH_REGISTRATION_SET)
     }
 
     internal fun remainingUpdatesPushRegistrationMs(): Long =
         updatesPushExpiresAtMs?.let { (it - clock.elapsedMs()).coerceAtLeast(0L) } ?: 0L
 
-    internal val updatesWake = Channel<Unit>(capacity = Channel.CONFLATED)
+    internal val updatesWake = UpdateWakeSignal()
     internal val updatesEvents =
         MutableSharedFlow<MtprotoUpdate>(
             extraBufferCapacity = 64,
@@ -496,7 +499,7 @@ internal class SessionCore(
                         resetHandle()
                     }
                     if (idleWorkSkipped.compareAndSet(true, false)) {
-                        updatesWake.trySend(Unit)
+                        updatesWake.offer(Trigger.IDLE_WORK_UNBLOCKED)
                     }
                 }
             }
@@ -519,7 +522,7 @@ internal class SessionCore(
             if (userRpcs.get() > 0) {
                 idleWorkSkipped.set(true)
                 if (userRpcs.get() == 0 && idleWorkSkipped.compareAndSet(true, false)) {
-                    updatesWake.trySend(Unit)
+                    updatesWake.offer(Trigger.IDLE_WORK_UNBLOCKED)
                 }
                 return@nativeRequest null
             }
@@ -733,7 +736,7 @@ internal class SessionCore(
             connectionStatus.value = ConnectionStatus.Idle
         }
         AppLog.warn("session", "degraded ${nativeFailureLogLine(telegram, raw)}")
-        updatesWake.trySend(Unit)
+        updatesWake.offer(Trigger.SESSION_DEGRADED)
         sessionLostFlow.tryEmit(Unit)
     }
 
@@ -960,21 +963,21 @@ internal class SessionCore(
                     sessionPath = sessionPath,
                 )
             native.setVisibleUpdateDialog(handle, visibleDialogId)
-            updatesWake.trySend(Unit)
+            updatesWake.offer(Trigger.CLIENT_CREATED)
         }
     }
 
     internal suspend fun maybeStartUpdates(activeHandle: Long) {
         if (sessionDead || activeHandle == 0L) return
         if (updatesStartedHandle == activeHandle) {
-            updatesWake.trySend(Unit)
+            updatesWake.offer(Trigger.UPDATES_ALREADY_STARTED)
             return
         }
         withContext(nativeDispatcher) {
             updatesStartMutex.withLock {
                 if (sessionDead || !isCurrentHandle(activeHandle)) return@withLock
                 if (updatesStartedHandle == activeHandle) {
-                    updatesWake.trySend(Unit)
+                    updatesWake.offer(Trigger.UPDATES_ALREADY_STARTED)
                     return@withLock
                 }
                 try {
@@ -993,7 +996,7 @@ internal class SessionCore(
                             }
                         }
                         PerfLog.trace("updates", "start", handle = activeHandle)
-                        updatesWake.trySend(Unit)
+                        updatesWake.offer(Trigger.UPDATES_START_SUCCEEDED)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -1002,7 +1005,7 @@ internal class SessionCore(
                     if (err.telegramError.requiresReauth) throw e
                     if (isCurrentHandle(activeHandle) && !sessionDead) {
                         updatesStartRetryHandle = activeHandle
-                        updatesWake.trySend(Unit)
+                        updatesWake.offer(Trigger.UPDATES_START_RETRY)
                     }
                 }
             }
@@ -1054,7 +1057,7 @@ internal class SessionCore(
                             }
                         }
                     try {
-                        refreshDcSidecar(sessionPath)
+                        runInterruptible { refreshDcSidecar(sessionPath) }
                         currentCoroutineContext().ensureActive()
                         if (updatesStartedHandle == activeHandle) {
                             publishSyncState(
@@ -1509,7 +1512,7 @@ internal class SessionCore(
         if (updatesStartedHandle == oldHandle) updatesStartedHandle = 0L
         if (updatesStartRetryHandle == oldHandle) updatesStartRetryHandle = 0L
         if (oldHandle != 0L) native.destroyClient(oldHandle)
-        updatesWake.trySend(Unit)
+        updatesWake.offer(Trigger.CLIENT_RESET)
     }
 
     override fun proxyConnectionStatus(): ProxyConnectionStatus = proxyState

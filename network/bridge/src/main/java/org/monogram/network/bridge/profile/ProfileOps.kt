@@ -19,7 +19,18 @@ import org.monogram.core.models.StickerPack
 
 interface ProfileOps {
     suspend fun getProfile(peerId: PeerId): Outcome<Profile>
+
+    suspend fun getProfileInBackground(peerId: PeerId): Outcome<Profile> = getProfile(peerId)
+
+    suspend fun refreshProfile(peerId: PeerId): Outcome<Profile> {
+        invalidateProfile(peerId)
+        return getProfile(peerId)
+    }
+
+    fun invalidateProfile(peerId: PeerId) {}
+
     suspend fun animatedEmojiMax(): Outcome<Int> = Outcome.Ok(0)
+
     suspend fun customEmojiIsFree(documentId: Long): Outcome<Boolean> = Outcome.Ok(false)
 
     /** Per-tab shared-media result counts from `messages.getSearchCounters`. */
@@ -41,12 +52,13 @@ interface ProfileOps {
     suspend fun getCommonChats(
         userId: PeerId,
         maxId: Long = 0,
-        limit: Int = 50
-    ): Outcome<List<Chat>> =
-        Outcome.Err("unsupported")
+        limit: Int = 50,
+    ): Outcome<List<Chat>> = Outcome.Err("unsupported")
 
-    suspend fun contactsSearch(query: String, limit: Int = 20): Outcome<ContactsSearch> =
-        Outcome.Err("unsupported")
+    suspend fun contactsSearch(
+        query: String,
+        limit: Int = 20,
+    ): Outcome<ContactsSearch> = Outcome.Err("unsupported")
 
     suspend fun searchGlobal(
         query: String,
@@ -57,8 +69,7 @@ interface ProfileOps {
         folderId: Int = 0,
     ): Outcome<GlobalMessageSearch> = Outcome.Err("unsupported")
 
-    suspend fun resolveUsername(username: String): Outcome<ResolvedPeer> =
-        Outcome.Err("unsupported")
+    suspend fun resolveUsername(username: String): Outcome<ResolvedPeer> = Outcome.Err("unsupported")
 
     suspend fun getInlineBotResults(
         chatId: PeerId,
@@ -81,18 +92,19 @@ interface ProfileOps {
         dataHex: String,
     ): Outcome<BotCallbackAnswer> = Outcome.Err("unsupported")
 
-    suspend fun getStickerPack(documentId: Long): Outcome<StickerPack> =
-        Outcome.Err("unsupported")
+    suspend fun getStickerPack(documentId: Long): Outcome<StickerPack> = Outcome.Err("unsupported")
 
-    suspend fun getStickerSet(setId: Long, accessHash: Long): Outcome<StickerPack> =
-        Outcome.Err("unsupported")
+    suspend fun getStickerSet(
+        setId: Long,
+        accessHash: Long,
+    ): Outcome<StickerPack> = Outcome.Err("unsupported")
 
-    suspend fun getAllStickers(hash: Long = 0L): Outcome<StickerCatalog> =
-        Outcome.Err("unsupported")
+    suspend fun getAllStickers(hash: Long = 0L): Outcome<StickerCatalog> = Outcome.Err("unsupported")
 
-    suspend fun getEmojiStickers(hash: Long = 0L): Outcome<StickerCatalog> =
-        Outcome.Err("unsupported")
+    suspend fun getEmojiStickers(hash: Long = 0L): Outcome<StickerCatalog> = Outcome.Err("unsupported")
 
-    suspend fun getStickers(emoticon: String, hash: Long = 0L): Outcome<StickerList> =
-        Outcome.Err("unsupported")
+    suspend fun getStickers(
+        emoticon: String,
+        hash: Long = 0L,
+    ): Outcome<StickerList> = Outcome.Err("unsupported")
 }

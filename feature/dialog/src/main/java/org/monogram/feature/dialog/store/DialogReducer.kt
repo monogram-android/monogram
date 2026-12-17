@@ -45,6 +45,35 @@ internal object DialogReducer : Reducer<DialogStore.State, Msg> {
         is Msg.IsChannel -> copy(isChannel = msg.value)
         is Msg.IsBot -> copy(isBot = msg.value)
         is Msg.IsForum -> copy(isForum = msg.value)
+        is Msg.CachedChatMeta -> {
+            val nextRights = msg.rights
+            copy(
+                title = msg.title ?: title,
+                isSelf = msg.isSelf,
+                isGroup = msg.isGroup,
+                isChannel = msg.isChannel,
+                isBot = msg.isBot ?: isBot,
+                isForum = msg.isForum,
+                accessKnown = if (nextRights != null) true else accessKnown,
+                left = nextRights?.left ?: left,
+                canView = nextRights?.canView ?: canView,
+                canSendPlain = nextRights?.canSendPlain ?: canSendPlain,
+                canSendPhotos = nextRights?.canSendPhotos ?: canSendPhotos,
+                canSendPolls = nextRights?.canSendPolls ?: canSendPolls,
+                canForward = nextRights?.canForward ?: canForward,
+                canDeleteOthers = nextRights?.canDeleteOthers ?: canDeleteOthers,
+                canManageTopics = nextRights?.canManageTopics ?: canManageTopics,
+                muted = msg.muted ?: muted,
+                unreadCount = msg.unreadCount ?: unreadCount,
+                readInboxMaxId = msg.readInboxMaxId ?: readInboxMaxId,
+                readOutboxMaxId = msg.readOutboxMaxId ?: readOutboxMaxId,
+                peerStatus = msg.peerStatus,
+                peerStatusAt = msg.peerStatusAt,
+                emojiStatusDocumentId = msg.emojiStatusDocumentId,
+                photoCacheKey = msg.photoCacheKey,
+                anchorMessageId = msg.anchorMessageId ?: anchorMessageId,
+            )
+        }
         is Msg.Senders -> copy(senders = senders + msg.value)
         is Msg.SenderTags -> copy(senderTags = msg.value)
         is Msg.CloudDraftRestored -> {
@@ -193,16 +222,33 @@ internal object DialogReducer : Reducer<DialogStore.State, Msg> {
             messages = filterThreadMessages(mergeById(messages + msg.value), threadTopId, isForum),
         )
 
-        is Msg.ReplacePending -> copy(
-            messages = mergeById(
-                messages.map {
-                    if (it.id.id == msg.pendingId) msg.sent.copy(
-                        randomId = msg.sent.randomId ?: it.randomId
-                    )
-                    else it
-                },
-            ),
-        )
+        is Msg.ReplacePending -> {
+            val targetRandomId = msg.sent.randomId?.takeIf { it != 0L }
+            val matchedByPendingId = messages.any { it.id.id == msg.pendingId }
+            val matchedByTargetId = messages.any { it.id.id == msg.sent.id.id }
+            val preservedRandomId =
+                targetRandomId
+                    ?: messages.firstOrNull {
+                        it.id.id == msg.pendingId || it.id.id == msg.sent.id.id
+                    }?.randomId
+            val replacement = msg.sent.copy(randomId = preservedRandomId)
+            val updated =
+                if (matchedByPendingId || matchedByTargetId || targetRandomId != null) {
+                    messages.mapNotNull {
+                        when {
+                            it.id.id == msg.pendingId -> replacement
+                            it.id.id == msg.sent.id.id -> replacement
+                            targetRandomId != null &&
+                                it.randomId == targetRandomId &&
+                                (it.pending || it.failed || it.id.id <= 0) -> null
+                            else -> it
+                        }
+                    }
+                } else {
+                    messages
+                }
+            copy(messages = mergeById(updated))
+        }
 
         is Msg.BindPending -> copy(
             messages = mergeById(

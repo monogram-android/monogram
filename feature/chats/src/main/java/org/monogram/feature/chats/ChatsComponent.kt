@@ -7,6 +7,7 @@ import com.arkivanov.mvikotlin.core.store.StoreFactory
 import com.arkivanov.mvikotlin.extensions.coroutines.stateFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import org.monogram.core.common.push.NotificationLocalStore
@@ -29,18 +30,20 @@ class ChatsComponent(
     notifications: NotificationLocalStore? = null,
     val mediaRepository: MediaRepository? = null,
     private val onOpenChat: (PeerId, Boolean, Int) -> Unit,
+    private val onWarmChat: (PeerId, Boolean) -> Unit = { _, _ -> },
     private val onOpenProfile: (PeerId) -> Unit = {},
     private val onOpenSelfProfile: () -> Unit = {},
     private val onOpenSettings: () -> Unit = {},
     private val onOpenProxy: () -> Unit = {},
     private val onOpenFolders: () -> Unit = {},
-    val accountMenuItems: List<AccountMenuItem> = emptyList(),
+    val accountMenuItems: StateFlow<List<AccountMenuItem>?> = MutableStateFlow(emptyList()),
     private val onSwitchAccount: (Long) -> Unit = {},
     private val onAddAccount: () -> Unit = {},
 ) : ComponentContext by componentContext {
-    private val store = instanceKeeper.getStore {
-        ChatsStoreFactory(storeFactory, client, warmup, sessionStore, notifications).create()
-    }
+    private val store =
+        instanceKeeper.getStore {
+            ChatsStoreFactory(storeFactory, client, warmup, sessionStore, notifications).create()
+        }
 
     val state: StateFlow<ChatsStore.State> = store.stateFlow
 
@@ -72,10 +75,24 @@ class ChatsComponent(
         folder: Folder?,
     ) = store.accept(ChatsStore.Intent.FolderSelected(folderId, folder))
 
+    fun onFolderBadgeFiltersChanged(folders: List<Folder>) = store.accept(ChatsStore.Intent.FolderBadgeFiltersChanged(folders))
+
+    internal fun setFolderBadgeListVisible(visible: Boolean) = store.accept(ChatsStore.Intent.FolderBadgeListVisible(visible))
+
     fun onFolderUnderfilled(
         folderId: Int,
         remainingPages: Int,
     ) = store.accept(ChatsStore.Intent.FolderUnderfilled(folderId, remainingPages))
+
+    fun onChatPress(
+        id: PeerId,
+        pressed: Boolean,
+    ) {
+        val chat = state.value.chat(id)
+        if (!pressed || (chat != null && !chat.isForum && !chat.left && chat.canView)) {
+            onWarmChat(id, pressed)
+        }
+    }
 
     fun onChatClick(id: PeerId) {
         openChat(id, messageId = 0)

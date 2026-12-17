@@ -43,6 +43,7 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.remember
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -372,11 +373,14 @@ private fun rememberPinnedThumb(
     message: Message,
     mediaRepository: MediaRepository?,
 ): File? {
-    val generation = mediaRepository?.cacheGeneration?.collectAsState()?.value ?: 0L
     val key = message.thumbCacheKey ?: message.mediaCacheKey
+    val generationFlow = remember(mediaRepository, key) {
+        key?.let { mediaRepository?.cacheGeneration(it) }
+    }
+    val generation = org.monogram.core.ui.rememberCacheGeneration(generationFlow)
     return rememberEnsuredFile(
         generation = generation,
-        identity = message.id to key,
+        identity = Triple(mediaRepository, message.id, key),
         resolve = { key?.let { mediaRepository?.cachedFile(it) } },
         ensure = {
             val repo = mediaRepository ?: return@rememberEnsuredFile null
@@ -444,12 +448,19 @@ private fun AnimatedPinnedPreview(message: Message) {
 }
 
 @Composable
-private fun pinnedRowTime(epochSeconds: Long): String = DialogTime.formatTime(
-    epochSeconds = epochSeconds,
-    zone = ZoneId.systemDefault(),
-    locale = LocalLocale.current.platformLocale,
-    use24Hour = android.text.format.DateFormat.is24HourFormat(LocalContext.current),
-)
+private fun pinnedRowTime(epochSeconds: Long): String {
+    val zone = remember { ZoneId.systemDefault() }
+    val locale = LocalLocale.current.platformLocale
+    val use24Hour = android.text.format.DateFormat.is24HourFormat(LocalContext.current)
+    return remember(epochSeconds, zone, locale, use24Hour) {
+        DialogTime.formatTime(
+            epochSeconds = epochSeconds,
+            zone = zone,
+            locale = locale,
+            use24Hour = use24Hour,
+        )
+    }
+}
 
 private val structuredPinKinds = setOf("poll", "todo", "geo", "venue", "contact", "dice", "webpage")
 

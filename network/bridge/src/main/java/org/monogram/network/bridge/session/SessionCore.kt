@@ -9,11 +9,13 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -40,9 +42,13 @@ import org.monogram.network.bridge.DurableUpdateSink
 import org.monogram.network.bridge.MtprotoTransportMode
 import org.monogram.network.bridge.MtprotoUpdate
 import org.monogram.network.bridge.ProxyConfig
+import org.monogram.network.bridge.updates.UpdateWakeSignal
+import org.monogram.network.bridge.updates.UpdateWakeSignal.Trigger
 import uniffi.monogram_mtproto.FolderDto
 import uniffi.monogram_mtproto.MtprotoException
 import uniffi.monogram_mtproto.QrLoginDto
+import uniffi.monogram_mtproto.UpdateEventDto
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -120,9 +126,9 @@ internal class SessionCore(
         }
         return rpcWrite("registerPasskey failed") {
             native.registerPasskey(
-                    it,
-                    credential.toNative(),
-                ).toModel()
+                it,
+                credential.toNative(),
+            ).toModel()
         }
     }
 
@@ -256,9 +262,45 @@ internal class SessionCore(
     private val dialogReadMutex = Mutex()
     private val folderReadMutex = Mutex()
 
+    private data class FolderSnapshot(
+        val handle: Long,
+        val generation: Long,
+        val expiresAt: Long,
+        val folders: List<FolderDto>,
+    )
+
+    private val folderSnapshotLock = Any()
+    private var folderSnapshot: FolderSnapshot? = null
+
     /** Bumped when an update invalidates the corresponding cached snapshot. */
     internal val dialogSnapshotGeneration = AtomicLong()
     internal val folderSnapshotGeneration = AtomicLong()
+    internal val notifySettingsGeneration = AtomicLong()
+    internal val notifyExceptionsGeneration = AtomicLong()
+
+    internal data class ProfileVersion(
+        val global: Long,
+        val peer: Long,
+    )
+
+    private val globalProfileGeneration = AtomicLong()
+    internal val profileInvalidationGeneration = AtomicLong()
+    private val peerProfileGenerations = ConcurrentHashMap<Long, AtomicLong>()
+
+    internal fun peerProfileGeneration(peerId: Long): Long =
+        peerProfileGenerations[peerId]?.get() ?: 0L
+
+    internal fun profileVersion(peerId: Long): ProfileVersion =
+        ProfileVersion(globalProfileGeneration.get(), peerProfileGeneration(peerId))
+
+    internal fun invalidateProfile(peerId: Long) {
+        peerProfileGenerations.computeIfAbsent(peerId) { AtomicLong() }.incrementAndGet()
+        profileInvalidationGeneration.incrementAndGet()
+    }
+
+    internal fun invalidateProfiles() {
+        globalProfileGeneration.incrementAndGet()
+    }
 
     private val inflightMutex = Mutex()
 
@@ -271,10 +313,29 @@ internal class SessionCore(
     private data class ReadKey(
         val generation: Long,
         val operation: String,
+        val historyRevision: Long? = null,
+    )
+
+    private data class PreparedHistory(
+        val key: ReadKey,
+        val read: SharedRead,
+        val gestureRevision: Long,
+        var readyAtMs: Long? = null,
     )
 
     private var handleGeneration = 0L
+    private var historyRevision = 0L
+    private var historyGestureRevision = 0L
     private val inflight = HashMap<ReadKey, SharedRead>()
+    private var preparedHistory: PreparedHistory? = null
+
+    internal fun invalidatePreparedHistory() {
+        synchronized(handleLock) { historyRevision++ }
+    }
+
+    internal fun discardPreparedDialogHistory() {
+        synchronized(handleLock) { historyGestureRevision++ }
+    }
 
     @Volatile
     internal var sessionDead: Boolean = false
@@ -292,6 +353,7 @@ internal class SessionCore(
     /** Covers handle create/destroy only. Never held across a native RPC. */
     internal val handleLock = Any()
     internal val userRpcs = AtomicInteger(0)
+    internal val idleWorkSkipped = AtomicBoolean(false)
 
     /** Set by [hibernate] while requests are in flight; applied on the last completion. */
     @Volatile
@@ -299,6 +361,8 @@ internal class SessionCore(
 
     @Volatile
     internal var dialogForeground: Boolean = false
+    private var visibleDialogId: Long? = null
+    private var visibleDialogRevision = 0L
     internal val scope = CoroutineScope(SupervisorJob() + nativeDispatcher)
     internal val sessionLostFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     internal val localUpdates = MutableSharedFlow<MtprotoUpdate>(extraBufferCapacity = 8)
@@ -350,8 +414,41 @@ internal class SessionCore(
         }
     }
 
-    /** Wakes the update loop when a handle is created, reconnected, or closed. */
-    internal val updatesWake = Channel<Unit>(capacity = Channel.CONFLATED)
+    @Volatile
+    internal var updatesForeground = true
+        private set
+
+    @Volatile
+    private var updatesPushExpiresAtMs: Long? = null
+    internal val updatesCatchUpRequested = AtomicBoolean()
+
+    override fun setUpdatesForeground(foreground: Boolean) {
+        if (updatesForeground == foreground) return
+        updatesForeground = foreground
+        if (foreground && remainingUpdatesPushRegistrationMs() > 0L) updatesCatchUpRequested.set(
+            true
+        )
+        updatesWake.offer(Trigger.FOREGROUND_CHANGED)
+    }
+
+    override fun wakeUpdates() {
+        updatesWake.offer(Trigger.EXPLICIT_WAKE)
+    }
+
+    override fun requestUpdatesCatchUp() {
+        updatesCatchUpRequested.set(true)
+        updatesWake.offer(Trigger.CATCH_UP_REQUESTED)
+    }
+
+    override fun setUpdatesPushRegistration(validForMs: Long) {
+        updatesPushExpiresAtMs = validForMs.takeIf { it > 0 }?.let { clock.elapsedMs() + it }
+        updatesWake.offer(Trigger.PUSH_REGISTRATION_SET)
+    }
+
+    internal fun remainingUpdatesPushRegistrationMs(): Long =
+        updatesPushExpiresAtMs?.let { (it - clock.elapsedMs()).coerceAtLeast(0L) } ?: 0L
+
+    internal val updatesWake = UpdateWakeSignal()
     internal val updatesEvents = MutableSharedFlow<MtprotoUpdate>(
         extraBufferCapacity = 64,
     )
@@ -373,16 +470,17 @@ internal class SessionCore(
 
     /** Captures the client generation before the blocking native request starts. */
     internal suspend fun <T> onNative(block: suspend (Long) -> T): T =
-        onNativeClass(DispatchClass.INTERACTIVE_READ, block)
+        onNativeClass(DispatchClass.INTERACTIVE_READ, block = block)
 
     /** Media/file work: interactive priority on the media lanes. */
     internal suspend fun <T> onNativeMedia(block: suspend (Long) -> T): T =
-        onNativeClass(DispatchClass.INTERACTIVE_MEDIA, block)
+        onNativeClass(DispatchClass.INTERACTIVE_MEDIA, block = block)
 
     internal suspend fun <T> onNativeClass(
         dispatchClass: Int,
+        awaitWorkerOnCancellation: Boolean = false,
         block: suspend (Long) -> T,
-    ): T = nativeRequest(native, nativeDispatcher, dispatchClass) {
+    ): T = nativeRequest(native, nativeDispatcher, dispatchClass, awaitWorkerOnCancellation) {
         val activeHandle = synchronized(handleLock) {
             ensureHandleLocked()
             handle
@@ -391,9 +489,14 @@ internal class SessionCore(
         try {
             block(activeHandle)
         } finally {
-            if (userRpcs.decrementAndGet() == 0 && hibernatePending) {
-                hibernatePending = false
-                resetHandle()
+            if (userRpcs.decrementAndGet() == 0) {
+                if (hibernatePending) {
+                    hibernatePending = false
+                    resetHandle()
+                }
+                if (idleWorkSkipped.compareAndSet(true, false)) {
+                    updatesWake.offer(Trigger.IDLE_WORK_UNBLOCKED)
+                }
             }
         }
     }
@@ -411,12 +514,19 @@ internal class SessionCore(
             handle
         }
         if (activeHandle == 0L) return@nativeRequest null
-        if (userRpcs.get() > 0) return@nativeRequest null
+        if (userRpcs.get() > 0) {
+            idleWorkSkipped.set(true)
+            if (userRpcs.get() == 0 && idleWorkSkipped.compareAndSet(true, false)) {
+                updatesWake.offer(Trigger.IDLE_WORK_UNBLOCKED)
+            }
+            return@nativeRequest null
+        }
         block(activeHandle)
     }
 
-    internal suspend fun readFolders(idleHandle: Long? = null): List<FolderDto>? =
-        coalesce("getFolders:${folderSnapshotGeneration.get()}") {
+    internal suspend fun readFolders(idleHandle: Long? = null): List<FolderDto>? {
+        val generation = folderSnapshotGeneration.get()
+        return coalesce("getFolders:$generation") {
             while (true) {
                 val remaining = folderRetryDelayMs()
                 if (remaining == 0L) break
@@ -424,7 +534,7 @@ internal class SessionCore(
             }
             if (idleHandle == null) {
                 onNativeClass(DispatchClass.BACKGROUND_READ) { handle ->
-                    folderReadMutex.withLock { fetchFolders(handle) }
+                    folderReadMutex.withLock { fetchFolders(handle, generation) }
                 }
             } else {
                 onNativeIfFree { handle ->
@@ -432,13 +542,14 @@ internal class SessionCore(
                         return@onNativeIfFree null
                     }
                     try {
-                        fetchFolders(handle)
+                        fetchFolders(handle, generation)
                     } finally {
                         folderReadMutex.unlock()
                     }
                 }
             }
         }
+    }
 
     private fun folderRetryDelayMs(): Long {
         val now = clock.elapsedMs()
@@ -447,10 +558,29 @@ internal class SessionCore(
     }
 
     // Keep admission on the worker: a cancelled coroutine can finish before native I/O returns.
-    private fun fetchFolders(handle: Long): List<FolderDto>? {
-        if (folderRetryDelayMs() > 0L) return null
+    private fun fetchFolders(
+        handle: Long,
+        generation: Long,
+    ): List<FolderDto>? {
+        if (generation != folderSnapshotGeneration.get() || folderRetryDelayMs() > 0L) return null
+        synchronized(folderSnapshotLock) {
+            folderSnapshot?.let { cached ->
+                if (cached.handle == handle && cached.generation == generation && clock.elapsedMs() < cached.expiresAt) {
+                    return cached.folders
+                }
+            }
+        }
         return try {
-            native.getFolders(handle)
+            val folders = native.getFolders(handle)
+            synchronized(folderSnapshotLock) {
+                if (generation == folderSnapshotGeneration.get() && isCurrentHandle(handle)) {
+                    folderSnapshot =
+                        FolderSnapshot(handle, generation, clock.elapsedMs() + 30_000L, folders)
+                    folders
+                } else {
+                    null
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -463,8 +593,54 @@ internal class SessionCore(
         }
     }
 
+    internal fun invalidateFolders() = synchronized(folderSnapshotLock) {
+        folderSnapshotGeneration.incrementAndGet()
+        folderSnapshot = null
+    }
+
+    internal fun applyFolderUpdate(
+        handle: Long,
+        event: UpdateEventDto,
+    ): List<FolderDto>? = synchronized(folderSnapshotLock) {
+        val previousGeneration = folderSnapshotGeneration.getAndIncrement()
+        val cached = folderSnapshot
+        folderSnapshot = null
+        if (!isCurrentHandle(handle) || cached == null || cached.handle != handle || cached.generation != previousGeneration || clock.elapsedMs() >= cached.expiresAt) {
+            return@synchronized null
+        }
+        val folders = when (event) {
+            is UpdateEventDto.FolderChanged -> {
+                val folder = event.folder
+                if (event.id <= 0 || (folder != null && folder.id != event.id)) return@synchronized null
+                val result = cached.folders.toMutableList()
+                val index = result.indexOfFirst { it.id == event.id }
+                if (folder == null) {
+                    result.removeAll { it.id == event.id }
+                } else if (index < 0) {
+                    result.add(folder)
+                } else {
+                    result[index] = folder
+                }
+                result
+            }
+
+            is UpdateEventDto.FolderOrderChanged -> {
+                val byId = cached.folders.associateBy { it.id }
+                if (event.order.size != byId.size || event.order.toSet() != byId.keys) return@synchronized null
+                event.order.map { byId.getValue(it) }
+            }
+
+            else -> {
+                return@synchronized null
+            }
+        }
+        folderSnapshot = cached.copy(generation = previousGeneration + 1, folders = folders)
+        folders
+    }
+
     internal suspend fun <T> readDialogs(
         idle: Boolean = false,
+        background: Boolean = false,
         block: (Long) -> T,
     ): T? {
         // The worker must hold admission until native returns, even if its waiter cancels.
@@ -482,7 +658,9 @@ internal class SessionCore(
                 }
             }
         } else {
-            onNative { handle -> dialogReadMutex.withLock { fetch(handle) } }
+            val dispatch =
+                if (background) DispatchClass.BACKGROUND_READ else DispatchClass.INTERACTIVE_READ
+            onNativeClass(dispatch) { handle -> dialogReadMutex.withLock { fetch(handle) } }
         }
     }
 
@@ -562,31 +740,46 @@ internal class SessionCore(
             connectionStatus.value = ConnectionStatus.Idle
         }
         AppLog.warn("session", "degraded ${nativeFailureLogLine(telegram, raw)}")
-        updatesWake.trySend(Unit)
+        updatesWake.offer(Trigger.SESSION_DEGRADED)
         sessionLostFlow.tryEmit(Unit)
     }
 
     internal suspend fun <T> rpc(
         fallback: String,
+        awaitWorkerOnCancellation: Boolean = false,
         block: suspend (Long) -> T,
-    ): Outcome<T> = rpc(fallback, DispatchClass.INTERACTIVE_READ, degradeHome = true, block)
+    ): Outcome<T> = rpc(
+        fallback,
+        DispatchClass.INTERACTIVE_READ,
+        degradeHome = true,
+        awaitWorkerOnCancellation,
+        block
+    )
 
     internal suspend fun <T> rpcSoft(
         fallback: String,
         block: suspend (Long) -> T,
-    ): Outcome<T> = rpc(fallback, DispatchClass.INTERACTIVE_READ, degradeHome = false, block)
+    ): Outcome<T> =
+        rpc(fallback, DispatchClass.INTERACTIVE_READ, degradeHome = false, block = block)
 
     internal suspend fun <T> rpcBackground(
         fallback: String,
         block: suspend (Long) -> T,
-    ): Outcome<T> = rpc(fallback, DispatchClass.BACKGROUND_READ, degradeHome = true, block)
+    ): Outcome<T> = rpc(fallback, DispatchClass.BACKGROUND_READ, degradeHome = true, block = block)
 
     internal suspend fun <T> coalesceHistory(
         key: String,
         fallback: String,
         background: Boolean = false,
+        initialCursor: Boolean = false,
+        consumeInitial: Boolean = false,
         block: (Long) -> T,
-    ): Outcome<T> = coalesce(key, historyBackground = background) {
+    ): Outcome<T> = coalesce(
+        key,
+        historyBackground = background,
+        initialCursor = initialCursor,
+        consumeInitial = consumeInitial
+    ) {
         val dispatchClass =
             if (background) DispatchClass.BACKGROUND_READ else DispatchClass.INTERACTIVE_READ
         val result = rpc(fallback, dispatchClass, degradeHome = true) { handle ->
@@ -609,43 +802,101 @@ internal class SessionCore(
     internal suspend fun <T> rpcWrite(
         fallback: String,
         block: suspend (Long) -> T,
-    ): Outcome<T> = rpc(fallback, DispatchClass.INTERACTIVE_WRITE, degradeHome = true, block)
+    ): Outcome<T> =
+        rpc(fallback, DispatchClass.INTERACTIVE_WRITE, degradeHome = true, block = block)
 
     internal suspend fun <T> coalesce(
         key: String,
         block: suspend () -> T,
     ): T = coalesce(key, historyBackground = null, block = block)
 
+    internal suspend fun <T> coalesce(
+        key: String,
+        background: Boolean,
+        block: suspend () -> T,
+    ): T = coalesce(key, historyBackground = background, block = block)
+
     /** One shared operation per key while identical reads overlap. */
     private suspend fun <T> coalesce(
         key: String,
         historyBackground: Boolean?,
+        initialCursor: Boolean = false,
+        consumeInitial: Boolean = false,
         block: suspend () -> T,
     ): T {
-        val readKey = synchronized(handleLock) { ReadKey(handleGeneration, key) }
+        val caller = currentCoroutineContext()
+        val prepareInitial = initialCursor && historyBackground == true
+        lateinit var readKey: ReadKey
+        var reusePrepared = false
         val shared = inflightMutex.withLock {
-            val current = inflight[readKey]
-            val entry = current?.takeUnless { it.deferred.isCompleted } ?: run {
-                val priority = if (historyBackground == true) HistoryReadPriority() else null
-                SharedRead(
-                    scope.async(
-                        context = priority ?: EmptyCoroutineContext,
-                        start = CoroutineStart.LAZY,
-                    ) { block() },
-                    priority,
-                ).also { inflight[readKey] = it }
+            caller.ensureActive()
+            val (currentKey, gestureRevision) = synchronized(handleLock) {
+                ReadKey(
+                    handleGeneration,
+                    key,
+                    historyRevision.takeIf { initialCursor }) to historyGestureRevision
+            }
+            readKey = currentKey
+            val prepared = preparedHistory
+            val cancelledPreparation =
+                prepared != null && prepared.gestureRevision != gestureRevision
+            if (consumeInitial && prepared?.key == readKey) {
+                preparedHistory = null
+                val readyAt = prepared.readyAtMs
+                if (!cancelledPreparation && readyAt != null && clock.elapsedMs() - readyAt in 0 until 750L) {
+                    reusePrepared = true
+                    prepared.read.consumers++
+                    return@withLock prepared.read
+                }
+            }
+            val current =
+                inflight[readKey]?.takeUnless { cancelledPreparation && prepared.read === it }
+            val completedPreparation =
+                consumeInitial && prepared?.key == readKey && prepared.read === current && prepared.readyAtMs == null
+            val entry =
+                current?.takeIf { !it.deferred.isCompleted || completedPreparation } ?: run {
+                    val priority = if (historyBackground == true) HistoryReadPriority() else null
+                    val trace = caller[PerfLog.OpTrace] ?: EmptyCoroutineContext
+                    SharedRead(
+                        scope.async(
+                            context = trace + (priority ?: EmptyCoroutineContext),
+                            start = CoroutineStart.LAZY,
+                        ) { block() },
+                        priority,
+                    ).also { inflight[readKey] = it }
+                }
+            reusePrepared = consumeInitial && entry.historyPriority != null
+            if (prepareInitial && entry.historyPriority != null && prepared?.read !== entry) {
+                preparedHistory = PreparedHistory(readKey, entry, gestureRevision)
             }
             entry.consumers++
             entry
         }
         try {
             if (historyBackground == false) shared.historyPriority?.promote(native)
-            @Suppress("UNCHECKED_CAST") return (shared.deferred as Deferred<T>).await()
+            @Suppress("UNCHECKED_CAST") val result = (shared.deferred as Deferred<T>).await()
+            if (reusePrepared && synchronized(handleLock) {
+                    handleGeneration != readKey.generation || historyRevision != readKey.historyRevision
+                }) {
+                return coalesce(
+                    key, historyBackground, initialCursor = initialCursor, block = block
+                )
+            }
+            if (prepareInitial && result is Outcome.Ok<*>) {
+                inflightMutex.withLock {
+                    caller.ensureActive()
+                    preparedHistory?.takeIf { it.read === shared }?.readyAtMs = clock.elapsedMs()
+                }
+            }
+            return result
         } finally {
             withContext(NonCancellable) {
                 inflightMutex.withLock {
                     shared.consumers--
                     if (shared.consumers == 0) {
+                        if (preparedHistory?.let { it.read === shared && it.readyAtMs == null } == true) {
+                            preparedHistory = null
+                        }
                         if (inflight[readKey] === shared) inflight.remove(readKey)
                         if (!shared.deferred.isCompleted) shared.deferred.cancel()
                     }
@@ -658,9 +909,10 @@ internal class SessionCore(
         fallback: String,
         dispatchClass: Int,
         degradeHome: Boolean,
+        awaitWorkerOnCancellation: Boolean = false,
         block: suspend (Long) -> T,
     ): Outcome<T> = rpcResult(fallback, degradeHome) {
-        onNativeClass(dispatchClass, block)
+        onNativeClass(dispatchClass, awaitWorkerOnCancellation, block)
     }
 
     internal suspend fun <T> rpcResult(
@@ -727,21 +979,22 @@ internal class SessionCore(
                 apiHash = credentials.apiHash,
                 sessionPath = sessionPath,
             )
-            updatesWake.trySend(Unit)
+            native.setVisibleUpdateDialog(handle, visibleDialogId)
+            updatesWake.offer(Trigger.CLIENT_CREATED)
         }
     }
 
     internal suspend fun maybeStartUpdates(activeHandle: Long) {
         if (sessionDead || activeHandle == 0L) return
         if (updatesStartedHandle == activeHandle) {
-            updatesWake.trySend(Unit)
+            updatesWake.offer(Trigger.UPDATES_ALREADY_STARTED)
             return
         }
         withContext(nativeDispatcher) {
             updatesStartMutex.withLock {
                 if (sessionDead || !isCurrentHandle(activeHandle)) return@withLock
                 if (updatesStartedHandle == activeHandle) {
-                    updatesWake.trySend(Unit)
+                    updatesWake.offer(Trigger.UPDATES_ALREADY_STARTED)
                     return@withLock
                 }
                 try {
@@ -760,7 +1013,7 @@ internal class SessionCore(
                             }
                         }
                         PerfLog.trace("updates", "start", handle = activeHandle)
-                        updatesWake.trySend(Unit)
+                        updatesWake.offer(Trigger.UPDATES_START_SUCCEEDED)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -769,7 +1022,7 @@ internal class SessionCore(
                     if (err.telegramError.requiresReauth) throw e
                     if (isCurrentHandle(activeHandle) && !sessionDead) {
                         updatesStartRetryHandle = activeHandle
-                        updatesWake.trySend(Unit)
+                        updatesWake.offer(Trigger.UPDATES_START_RETRY)
                     }
                 }
             }
@@ -796,67 +1049,71 @@ internal class SessionCore(
             if (sessionDead) return deadSessionError()
             val locked = if (closed) 0L else handle
             bindRejection?.takeIf {
-                    !closed && it.handle == locked && clock.elapsedMs() - it.atMs in 0 until 2_000L
-                }?.let { return it.error }
+                !closed && it.handle == locked && clock.elapsedMs() - it.atMs in 0 until 2_000L
+            }?.let { return it.error }
             if (locked != 0L && connectedHandle == locked) {
                 maybeStartUpdates(locked)
                 return Outcome.Ok(Unit)
             }
             AppLog.api("connect", "start handle=$locked")
             var rejectedBindingHandle = 0L
-            val connected = rpc("connect failed") { activeHandle ->
-                val previousStatus = synchronized(handleLock) {
-                    connectionStatus.value.also {
-                        if (isCurrentHandle(activeHandle) && !sessionDead) {
-                            if (nativeProxyConfigured()) proxyState =
-                                ProxyConnectionStatus.Connecting
-                            connectionStatus.value = connectingStatus()
+            val connected =
+                rpc("connect failed", awaitWorkerOnCancellation = true) { activeHandle ->
+                    val previousStatus = synchronized(handleLock) {
+                        connectionStatus.value.also {
+                            if (isCurrentHandle(activeHandle) && !sessionDead) {
+                                if (nativeProxyConfigured()) {
+                                    proxyState = ProxyConnectionStatus.Connecting
+                                }
+                                connectionStatus.value = connectingStatus()
+                            }
                         }
                     }
+                    try {
+                        if (updatesStartedHandle == activeHandle) {
+                            publishSyncState(
+                                activeHandle,
+                                true,
+                            )
+                        }
+                        connectWithSidecarFallback(activeHandle)
+                        synchronized(handleLock) {
+                            if (isCurrentHandle(activeHandle) && !sessionDead) {
+                                connectedHandle = activeHandle
+                                if (nativeProxyConfigured()) {
+                                    proxyState = ProxyConnectionStatus.Connected
+                                }
+                                connectionStatus.value = connectedStatus()
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        synchronized(handleLock) {
+                            if (isCurrentHandle(activeHandle) && !sessionDead) {
+                                if (nativeProxyConfigured()) {
+                                    proxyState = ProxyConnectionStatus.Disconnected
+                                }
+                                connectionStatus.value = previousStatus
+                            }
+                        }
+                        throw e
+                    } catch (e: Exception) {
+                        val raw = (e as? MtprotoException.Message)?.v1 ?: e.message
+                        if (raw == "temp bind RPC 400: ENCRYPTED_MESSAGE_INVALID") {
+                            rejectedBindingHandle = activeHandle
+                        }
+                        synchronized(handleLock) {
+                            if (isCurrentHandle(activeHandle)) {
+                                connectedHandle = 0L
+                                if (nativeProxyConfigured()) proxyState =
+                                    ProxyConnectionStatus.Failed
+                            }
+                        }
+                        throw e
+                    } finally {
+                        DcTxtBootstrap.logNativeStatus(sessionPath)
+                    }
+                    activeHandle
                 }
-                try {
-                    refreshDcSidecar(sessionPath)
-                    if (updatesStartedHandle == activeHandle) {
-                        publishSyncState(
-                            activeHandle,
-                            true,
-                        )
-                    }
-                    native.connect(activeHandle)
-                    synchronized(handleLock) {
-                        if (isCurrentHandle(activeHandle) && !sessionDead) {
-                            connectedHandle = activeHandle
-                            if (nativeProxyConfigured()) proxyState =
-                                ProxyConnectionStatus.Connected
-                            connectionStatus.value = connectedStatus()
-                        }
-                    }
-                } catch (e: CancellationException) {
-                    synchronized(handleLock) {
-                        if (isCurrentHandle(activeHandle) && !sessionDead) {
-                            if (nativeProxyConfigured()) proxyState =
-                                ProxyConnectionStatus.Disconnected
-                            connectionStatus.value = previousStatus
-                        }
-                    }
-                    throw e
-                } catch (e: Exception) {
-                    val raw = (e as? MtprotoException.Message)?.v1 ?: e.message
-                    if (raw == "temp bind RPC 400: ENCRYPTED_MESSAGE_INVALID") {
-                        rejectedBindingHandle = activeHandle
-                    }
-                    synchronized(handleLock) {
-                        if (isCurrentHandle(activeHandle)) {
-                            connectedHandle = 0L
-                            if (nativeProxyConfigured()) proxyState = ProxyConnectionStatus.Failed
-                        }
-                    }
-                    throw e
-                } finally {
-                    DcTxtBootstrap.logNativeStatus(sessionPath)
-                }
-                activeHandle
-            }
             if (connected is Outcome.Err && rejectedBindingHandle != 0L && isCurrentHandle(
                     rejectedBindingHandle,
                 )
@@ -872,6 +1129,42 @@ internal class SessionCore(
                 is Outcome.Ok -> Outcome.Ok(Unit)
                 is Outcome.Err -> connected
             }
+        }
+    }
+
+    private suspend fun connectWithSidecarFallback(activeHandle: Long) {
+        try {
+            native.connect(activeHandle)
+            scope.launch {
+                runCatching { runInterruptible { refreshDcSidecar(sessionPath) } }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val raw = failureText(e)
+            val kind = TelegramError.parse(raw.ifBlank { "connect failed" }, "connect failed").kind
+            val shouldFallback =
+                raw != "temp bind RPC 400: ENCRYPTED_MESSAGE_INVALID" && (kind == TelegramError.Kind.Network || kind == TelegramError.Kind.Internal)
+            if (!shouldFallback) throw e
+            val sidecarFile = java.io.File(java.io.File(sessionPath).parent ?: ".", "dc_txt.parts")
+            val hadSidecar = sidecarFile.isFile
+            val beforeModified = if (hadSidecar) sidecarFile.lastModified() else 0L
+            val beforeBytes =
+                if (hadSidecar) runCatching { sidecarFile.readBytes() }.getOrNull() else null
+            try {
+                runInterruptible { refreshDcSidecar(sessionPath) }
+            } catch (refreshError: CancellationException) {
+                throw refreshError
+            } catch (_: Exception) {
+                throw e
+            }
+            currentCoroutineContext().ensureActive()
+            val sidecarUpdated =
+                sidecarFile.isFile && (!hadSidecar || sidecarFile.lastModified() != beforeModified || runCatching {
+                    !sidecarFile.readBytes().contentEquals(beforeBytes)
+                }.getOrDefault(false))
+            if (!sidecarUpdated) throw e
+            native.connect(activeHandle)
         }
     }
 
@@ -1009,20 +1302,20 @@ internal class SessionCore(
 
     override fun setFilePartKib(kib: Int) {
         runCatching { native.setFilePartKib(kib) }.onSuccess {
-                AppLog.api(
-                    "upload part",
-                    "kib=$kib",
-                )
-            }.onFailure { AppLog.warn("upload part", "apply failed: ${it.message}") }
+            AppLog.api(
+                "upload part",
+                "kib=$kib",
+            )
+        }.onFailure { AppLog.warn("upload part", "apply failed: ${it.message}") }
     }
 
     override fun setDownloadChunkKib(kib: Int) {
         runCatching { native.setDownloadChunkKib(kib) }.onSuccess {
-                AppLog.api(
-                    "download chunk",
-                    "kib=$kib",
-                )
-            }.onFailure { AppLog.warn("download chunk", "apply failed: ${it.message}") }
+            AppLog.api(
+                "download chunk",
+                "kib=$kib",
+            )
+        }.onFailure { AppLog.warn("download chunk", "apply failed: ${it.message}") }
     }
 
     override fun downloadChunkKib(): Int = runCatching { native.downloadChunkKib() }.getOrDefault(0)
@@ -1042,6 +1335,10 @@ internal class SessionCore(
     override fun setDialogForeground(active: Boolean) {
         dialogForeground = active
         if (active) return
+        synchronized(handleLock) {
+            visibleDialogId = null
+            visibleDialogRevision++
+        }
         val activeHandle = synchronized(handleLock) {
             if (closed || handle == 0L) 0L else handle
         }
@@ -1059,6 +1356,37 @@ internal class SessionCore(
                 // This is a best-effort priority hint; the next update drain
                 // still performs authoritative channel recovery.
             }
+        }
+    }
+
+    override fun setVisibleDialog(chatId: org.monogram.core.models.PeerId?) {
+        val (activeHandle, revision) = synchronized(handleLock) {
+            visibleDialogId = chatId?.value
+            dialogForeground = chatId != null
+            val revision = ++visibleDialogRevision
+            (if (closed) 0L else handle) to revision
+        }
+        if (activeHandle == 0L) return
+        scope.launch {
+            try {
+                nativeRequest(native, nativeDispatcher, DispatchClass.BACKGROUND_READ) {
+                    synchronized(handleLock) {
+                        if (!closed && handle == activeHandle && visibleDialogRevision == revision) {
+                            native.setVisibleUpdateDialog(activeHandle, chatId?.value)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    override fun clearVisibleDialog(chatId: org.monogram.core.models.PeerId) {
+        synchronized(handleLock) {
+            if (visibleDialogId != chatId.value) return
+            setVisibleDialog(null)
         }
     }
 
@@ -1219,7 +1547,7 @@ internal class SessionCore(
         if (updatesStartedHandle == oldHandle) updatesStartedHandle = 0L
         if (updatesStartRetryHandle == oldHandle) updatesStartRetryHandle = 0L
         if (oldHandle != 0L) native.destroyClient(oldHandle)
-        updatesWake.trySend(Unit)
+        updatesWake.offer(Trigger.CLIENT_RESET)
     }
 
     override fun proxyConnectionStatus(): ProxyConnectionStatus = proxyState

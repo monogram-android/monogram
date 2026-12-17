@@ -34,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -55,6 +56,7 @@ import org.monogram.feature.profile.R
 internal fun ProfilePanelStrip(state: ProfileStore.State, onSelect: (ProfilePanel) -> Unit) {
     if (state.panels.isEmpty()) return
     val edge = MaterialTheme.colorScheme.surface
+    val edgeFadeBrush = remember(edge) { Brush.horizontalGradient(listOf(edge.copy(alpha = 0f), edge)) }
     Box(modifier = Modifier.fillMaxWidth()) {
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
@@ -88,7 +90,7 @@ internal fun ProfilePanelStrip(state: ProfileStore.State, onSelect: (ProfilePane
                 .align(Alignment.CenterEnd)
                 .width(24.dp)
                 .fillMaxHeight()
-                .background(Brush.horizontalGradient(listOf(edge.copy(alpha = 0f), edge))),
+                .background(edgeFadeBrush),
         )
     }
 }

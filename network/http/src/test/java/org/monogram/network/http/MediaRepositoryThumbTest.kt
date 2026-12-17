@@ -135,7 +135,7 @@ class MediaRepositoryThumbTest {
             assertEquals(result, repo.ensureLocalMessageDisplay(message))
             assertEquals(
                 (result as Outcome.Ok).value,
-                repo.cachedFile(photoDisplayCacheKey("photo:9"))
+                repo.cachedFile(photoDisplayCacheKey("photo:9")),
             )
             assertNull(repo.cachedFile(legacyPhotoDisplayCacheKey("photo:9")))
             repo.shutdown()
@@ -209,6 +209,110 @@ class MediaRepositoryThumbTest {
         }
 
     @Test
+    fun listAvatarFetchesOnlyTheSmallRendition() =
+        runBlocking {
+            val requests = mutableListOf<MediaFetchKind>()
+            val key = "avatar:42:2"
+            val repo =
+                MediaRepository(
+                    cacheRoot = tmp.newFolder("list-avatar"),
+                    telegramFetcher =
+                        TelegramMediaFetcher { _, _, destPath, kind, _ ->
+                            requests += kind
+                            File(destPath).writeBytes(byteArrayOf(1))
+                            Outcome.Ok(destPath)
+                        },
+                )
+            try {
+                assertTrue(repo.ensureSmallAvatar(PeerId(42), key) is Outcome.Ok)
+                assertTrue(repo.cachedSmallAvatar(key)?.isFile == true)
+                assertTrue(repo.ensureSmallAvatar(PeerId(42), key) is Outcome.Ok)
+                assertEquals(listOf(MediaFetchKind.Display), requests)
+                assertNull(repo.cachedFile(key))
+            } finally {
+                repo.shutdown()
+            }
+        }
+
+    @Test
+    fun listAvatarCachesMissingRenditionsButNotTransportFailures() =
+        runBlocking {
+            var calls = 0
+            val repo =
+                MediaRepository(
+                    cacheRoot = tmp.newFolder("missing-list-avatar"),
+                    telegramFetcher =
+                        TelegramMediaFetcher { _, _, _, _, _ ->
+                            calls++
+                            if (calls == 1) Outcome.Err("connection closed") else Outcome.Err("no avatar")
+                        },
+                )
+            try {
+                val peer = PeerId(42)
+                val key = "avatar:42:2"
+                assertEquals("connection closed", (repo.ensureSmallAvatar(peer, key) as Outcome.Err).message)
+                assertEquals("no avatar", (repo.ensureSmallAvatar(peer, key) as Outcome.Err).message)
+                assertEquals("no avatar", (repo.ensureSmallAvatar(peer, key) as Outcome.Err).message)
+                assertEquals(2, calls)
+                assertEquals("no avatar", (repo.ensureSmallAvatar(peer, "avatar:42:3") as Outcome.Err).message)
+                assertEquals(3, calls)
+            } finally {
+                repo.shutdown()
+            }
+        }
+
+    @Test
+    fun customEmojiNegativeCachesPermanentFailuresOnlyAndUserPriorityRetries() =
+        runBlocking {
+            var calls = 0
+            var succeedOnNext = false
+            val repo =
+                MediaRepository(
+                    cacheRoot = tmp.newFolder("emoji-negative-cache"),
+                    customEmojiFetcher = { id, destPath, _ ->
+                        calls++
+                        when {
+                            succeedOnNext -> {
+                                File(destPath).writeBytes(byteArrayOf(1, 2, 3))
+                                Outcome.Ok(destPath)
+                            }
+                            id == 10L && calls == 1 -> Outcome.Err("connection closed")
+                            id == 10L -> Outcome.Err("requested custom emoji document missing")
+                            else -> Outcome.Err("RPC 400: DOCUMENT_INVALID")
+                        }
+                    },
+                )
+            try {
+                // Transient transport failure is not negative-cached.
+                assertEquals("connection closed", (repo.ensureCustomEmoji(10L) as Outcome.Err).message)
+                assertEquals(
+                    "requested custom emoji document missing",
+                    (repo.ensureCustomEmoji(10L) as Outcome.Err).message,
+                )
+                // Permanent failure is negative-cached for repeated default/scroll lookups.
+                assertEquals(
+                    "requested custom emoji document missing",
+                    (repo.ensureCustomEmoji(10L) as Outcome.Err).message,
+                )
+                assertEquals(2, calls)
+
+                // Separate document also negative-caches RPC DOCUMENT_INVALID.
+                assertTrue(repo.ensureCustomEmoji(11L) is Outcome.Err)
+                assertTrue(repo.ensureCustomEmoji(11L) is Outcome.Err)
+                assertEquals(3, calls)
+
+                // Explicit USER priority bypasses negative cache and clears it on success.
+                succeedOnNext = true
+                assertTrue(repo.ensureCustomEmoji(10L, MediaPriority.USER) is Outcome.Ok)
+                assertEquals(4, calls)
+                assertTrue(repo.ensureCustomEmoji(10L) is Outcome.Ok)
+                assertEquals(4, calls)
+            } finally {
+                repo.shutdown()
+            }
+        }
+
+    @Test
     fun visibleAvatarWithStaleCacheFetchesCurrentSmallBeforeIdleFull() =
         runBlocking {
             val peer = PeerId(42)
@@ -244,10 +348,12 @@ class MediaRepositoryThumbTest {
                 assertTrue(initial.value.readBytes().contentEquals(byteArrayOf(1)))
                 assertEquals(
                     MediaFetchKind.Display to MediaPriority.VISIBLE,
-                    withTimeout(5_000) { requests.receive() })
+                    withTimeout(5_000) { requests.receive() },
+                )
                 assertEquals(
                     MediaFetchKind.Full to MediaPriority.IDLE,
-                    withTimeout(5_000) { requests.receive() })
+                    withTimeout(5_000) { requests.receive() },
+                )
                 val current = repo.ensureLocalAvatar(peer, key, MediaPriority.VISIBLE) as Outcome.Ok
                 assertEquals(repo.cachedFile(peerPhotoSmallCacheKey(key)), current.value)
             } finally {

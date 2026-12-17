@@ -22,7 +22,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import org.monogram.core.ui.AppearanceSettings
 import org.monogram.core.ui.WallpaperMode
 import org.monogram.core.ui.theme.scaledToMessageSize
@@ -33,7 +35,10 @@ import org.monogram.feature.settings.R
 import org.monogram.feature.settings.SettingsComponent
 import org.monogram.feature.settings.importWallpaper
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.monogram.core.ui.loading.MonogramLinearProgress
 import org.monogram.core.ui.loading.MonogramLoading
 import org.monogram.core.ui.loading.MonogramLoadingListSize
@@ -104,7 +109,7 @@ internal fun WallpaperPreview(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun WallpaperSettings(component: SettingsComponent, modifier: Modifier = Modifier) {
-    val current by AppearanceSettings.state.collectAsState()
+    val current by AppearanceSettings.state.collectAsStateWithLifecycle()
     var path by rememberSaveable { mutableStateOf(current.wallpaperPath) }
     var mode by rememberSaveable { mutableStateOf(current.wallpaperMode) }
     val activity = LocalActivity.current
@@ -113,7 +118,7 @@ internal fun WallpaperSettings(component: SettingsComponent, modifier: Modifier 
         onDispose {
             if (activity?.isChangingConfigurations != true && candidate != null &&
                 candidate != AppearanceSettings.state.value.wallpaperPath) {
-                java.io.File(candidate).delete()
+                CoroutineScope(Dispatchers.IO).launch { java.io.File(candidate).delete() }
             }
         }
     }
@@ -143,7 +148,11 @@ internal fun WallpaperSettings(component: SettingsComponent, modifier: Modifier 
     }
     // The imported candidate is deleted when the picker is disposed, but its state is restored
     // when the page is revisited, so a restored selection must not point at a missing file.
-    val previewPath = remember(path) { path?.takeIf { java.io.File(it).isFile } }
+    val previewPath by produceState<String?>(initialValue = path, path) {
+        value = withContext(Dispatchers.IO) {
+            path?.takeIf { java.io.File(it).isFile }
+        }
+    }
     val snackbar = remember { SnackbarHostState() }
     val appliedAll = stringResource(R.string.settings_wallpaper_applied_all)
     Box(modifier.fillMaxSize()) {
@@ -322,7 +331,7 @@ private fun NavigationRow(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TelegramWallpapers(component: SettingsComponent, onDismiss: () -> Unit, onSelect: (java.io.File) -> Unit) {
-    val state by component.wallpapers.collectAsState()
+    val state by component.wallpapers.collectAsStateWithLifecycle()
     val context = LocalContext.current
     DisposableEffect(component) {
         component.onOpenWallpapers(context.cacheDir)
@@ -369,8 +378,16 @@ private fun TelegramWallpapers(component: SettingsComponent, onDismiss: () -> Un
                                 },
                                 label = "wallpaperPreview",
                             ) { previewState -> when (previewState) {
-                                "ready" -> AsyncImage(file, label,
-                                    modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                "ready" -> {
+                                    val previewRequest = remember(context, file) {
+                                        ImageRequest.Builder(context)
+                                            .data(file)
+                                            .size(360, 640)
+                                            .build()
+                                    }
+                                    AsyncImage(previewRequest, label,
+                                        modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                }
                                 "failed" -> IconButton(onClick = { component.onPreviewWallpaper(wallpaper) }) {
                                     Icon(Icons.Outlined.Refresh, stringResource(R.string.settings_wallpaper_retry))
                                 }

@@ -19,23 +19,29 @@ internal fun applyReadStates(
     var updated: MutableList<Chat>? = null
     chats.forEachIndexed { index, chat ->
         val row = rows[chat.id.value] ?: return@forEachIndexed
-        val acceptsReadState = row.readInboxMaxId >= chat.readInboxMaxId
-        val unread = if (acceptsReadState) row.unreadCount.coerceAtLeast(0) else chat.unreadCount
-        val mentions = row.unreadMentionsCount?.coerceAtLeast(0) ?: chat.unreadMentionsCount
-        val reactions = row.unreadReactionsCount?.coerceAtLeast(0) ?: chat.unreadReactionsCount
-        val readInboxMaxId = if (acceptsReadState) row.readInboxMaxId else chat.readInboxMaxId
-        if (readInboxMaxId == chat.readInboxMaxId && unread == chat.unreadCount && mentions == chat.unreadMentionsCount && reactions == chat.unreadReactionsCount) {
-            return@forEachIndexed
-        }
+        val next = chat.withReadState(row)
+        if (next === chat) return@forEachIndexed
         val target = updated ?: chats.toMutableList().also { updated = it }
-        target[index] = chat.copy(
-            readInboxMaxId = readInboxMaxId,
-            unreadCount = unread,
-            unreadMentionsCount = mentions,
-            unreadReactionsCount = reactions,
-        )
+        target[index] = next
     }
     return updated ?: chats
+}
+
+internal fun Chat.withReadState(row: ChatReadState): Chat {
+    val acceptsReadState = row.readInboxMaxId >= readInboxMaxId
+    val readMax = if (acceptsReadState) row.readInboxMaxId else readInboxMaxId
+    val unread = if (acceptsReadState) row.unreadCount.coerceAtLeast(0) else unreadCount
+    val mentions = row.unreadMentionsCount?.coerceAtLeast(0) ?: unreadMentionsCount
+    val reactions = row.unreadReactionsCount?.coerceAtLeast(0) ?: unreadReactionsCount
+    if (readMax == readInboxMaxId && unread == unreadCount && mentions == unreadMentionsCount && reactions == unreadReactionsCount) {
+        return this
+    }
+    return copy(
+        readInboxMaxId = readMax,
+        unreadCount = unread,
+        unreadMentionsCount = mentions,
+        unreadReactionsCount = reactions,
+    )
 }
 
 internal fun Chat.isShownInChatList(): Boolean = !left && !isMigratedServicePlaceholder()
@@ -43,6 +49,19 @@ internal fun Chat.isShownInChatList(): Boolean = !left && !isMigratedServicePlac
 internal fun Chat.isMainListRow(): Boolean = isShownInChatList() && !archived
 
 internal fun Chat.isArchiveListRow(): Boolean = isShownInChatList() && archived
+
+internal fun Chat.withCommittedSummary(committed: Chat): Chat {
+    if (committed.lastMessageId < lastMessageId) return this
+    return copy(
+        lastMessageId = committed.lastMessageId,
+        lastMessageDate = committed.lastMessageDate,
+        lastMessagePreview = committed.lastMessagePreview,
+        lastMessageOutgoing = committed.lastMessageOutgoing,
+        lastMessageSenderName = committed.lastMessageSenderName ?: lastMessageSenderName.takeIf { lastMessageId == committed.lastMessageId },
+        lastMessageMediaKind = committed.lastMessageMediaKind,
+        lastMediaThumbCacheKey = committed.lastMediaThumbCacheKey,
+    )
+}
 
 internal fun sortChats(chats: Collection<Chat>): List<Chat> =
     chats.filter { it.isShownInChatList() }.sortedWith(chatListOrder)

@@ -1,5 +1,6 @@
 package org.monogram.network.http
 
+import org.monogram.core.common.PerfLog
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -28,12 +29,24 @@ data class StorageAccounting(
     val totalBytes: Long get() = completedBytes + protectedBytes + partialBytes + reservedBytes
 }
 
+data class CacheUsageSnapshot(
+    val totalBytes: Long,
+    val byKind: Map<String, Long>,
+    val byChat: Map<Long, Long>,
+)
+
 class FileCache(
     private val root: File,
     maxBytes: Long = 256L * 1024L * 1024L,
     private val maintainOnInit: Boolean = true,
     private val nowMs: () -> Long = System::currentTimeMillis,
     enforceSize: Boolean = true,
+    private val writeBytes: (File, ByteArray) -> Unit = { file, bytes ->
+        FileOutputStream(file).use { output ->
+            output.write(bytes)
+            output.fd.sync()
+        }
+    },
 ) {
     private var maxBytes: Long = maxBytes
     private var enforceSize: Boolean = enforceSize
@@ -43,12 +56,12 @@ class FileCache(
     class AdmissionException(
         val reason: AdmissionFailure,
     ) : IOException(
-        when (reason) {
-            AdmissionFailure.Capacity -> "media exceeds cache capacity"
-            AdmissionFailure.Storage -> "insufficient media cache storage"
-            AdmissionFailure.InUse -> "cache entry is in use"
-        },
-    )
+            when (reason) {
+                AdmissionFailure.Capacity -> "media exceeds cache capacity"
+                AdmissionFailure.Storage -> "insufficient media cache storage"
+                AdmissionFailure.InUse -> "cache entry is in use"
+            },
+        )
 
     private val indexFile = File(root, INDEX_NAME)
     private val records = LinkedHashMap<String, CacheRecord>()
@@ -58,8 +71,10 @@ class FileCache(
     private val leases = HashMap<String, Int>()
     private val pendingDeletes = HashSet<String>()
     private val reservations = HashMap<String, Long>()
+    private val activePublications = HashSet<String>()
     private val partialBytes = HashMap<String, Long>()
     private val lastAccess = HashMap<String, Long>()
+    private val lastDiskTouch = HashMap<String, Long>()
     private val diskNames = java.util.concurrent.ConcurrentHashMap<String, String>()
     private var reconciled = false
     private var dirtyIndexMutations = 0
@@ -110,7 +125,7 @@ class FileCache(
 
     private fun protected(key: String): Boolean =
         (leases[diskName(key)] ?: 0) > 0 || records[key]?.pinned == true ||
-                protectedKeys.values.any { keys -> keys.any { diskName(it) == diskName(key) } }
+            protectedKeys.values.any { keys -> keys.any { diskName(it) == diskName(key) } }
 
     private fun protectedNames(): Set<String> {
         val names = HashSet<String>(leases.keys)
@@ -140,6 +155,14 @@ class FileCache(
                 }
             partial + reserved
         }
+
+    private fun availableStorage(): Long {
+        // Sample unwritten bytes first so concurrent writes cannot inflate free space.
+        val unwritten = activePublications.sumOf { name ->
+            ((reservations[name] ?: 0L) - File(root, name).length()).coerceAtLeast(0L)
+        }
+        return root.usableSpace - unwritten - FREE_SPACE_RESERVE
+    }
 
     /** Derived from in-memory records and transfer state; no filesystem access. */
     fun accounting(): StorageAccounting =
@@ -193,7 +216,7 @@ class FileCache(
         synchronized(recordsLock) {
             ensureIndexLoaded()
             val name = diskName(key)
-            if (bytes < 0 || root.usableSpace - bytes < FREE_SPACE_RESERVE) {
+            if (bytes < 0 || bytes > availableStorage()) {
                 throw AdmissionException(AdmissionFailure.Storage)
             }
             if (optional && exceedsCapacity(key, bytes)) {
@@ -223,7 +246,7 @@ class FileCache(
             val now = nowMs()
             var freed = 0L
             root.listFiles()?.forEach { file ->
-                if (!file.isFile || !file.name.endsWith(".part")) return@forEach
+                if (!file.isFile || !file.name.endsWith(".part") || file.name in activePublications) return@forEach
                 val name = file.name.removeSuffix(".part")
                 if (reservations.containsKey(name) || (leases[name] ?: 0) > 0) return@forEach
                 if (now - file.lastModified() < maxIdleMs) return@forEach
@@ -308,8 +331,7 @@ class FileCache(
         }
     }
 
-    private fun pendingDeletion(key: String): Boolean =
-        pendingDeletes.any { peekName(it) == peekName(key) }
+    private fun pendingDeletion(key: String): Boolean = pendingDeletes.any { peekName(it) == peekName(key) }
 
     private fun flushPendingDeletes() {
         val ready = pendingDeletes.filterNot(::protected)
@@ -337,19 +359,36 @@ class FileCache(
 
     fun fileFor(key: String): File = File(root, diskName(key))
 
-    fun get(key: String): File? =
-        synchronized(recordsLock) {
-            if (pendingDeletion(key)) return@synchronized null
-            val name = peekName(key)
-            val file = File(root, name)
-            if (!file.isFile) return@synchronized null
-            if (!diskNames.containsKey(key)) diskNames[key] = name
-            val now = nowMs()
-            val previous = lastAccess[name]
-            lastAccess[name] = now
-            if (previous == null || now - previous >= ACCESS_TOUCH_MS) file.setLastModified(now)
-            file
-        }
+    fun get(
+        key: String,
+        touchDisk: Boolean = true,
+    ): File? {
+        var touchFile: File? = null
+        var touchAt = 0L
+        val file =
+            synchronized(recordsLock) {
+                if (pendingDeletion(key)) return@synchronized null
+                val name = peekName(key)
+                val candidate = File(root, name)
+                if (!candidate.isFile) return@synchronized null
+                if (!diskNames.containsKey(key)) diskNames[key] = name
+                val now = nowMs()
+                lastAccess[name] = now
+                if (touchDisk) {
+                    val lastDisk = lastDiskTouch[name] ?: candidate.lastModified()
+                    if (now - lastDisk >= ACCESS_TOUCH_MS) {
+                        lastDiskTouch[name] = now
+                        touchFile = candidate
+                        touchAt = now
+                    } else if (!lastDiskTouch.containsKey(name)) {
+                        lastDiskTouch[name] = lastDisk
+                    }
+                }
+                candidate
+            } ?: return null
+        if (touchFile != null) touchFile!!.setLastModified(touchAt)
+        return file
+    }
 
     fun setProtectedKeys(
         owner: String,
@@ -369,13 +408,13 @@ class FileCache(
         chatId: Long? = null,
         kind: String? = null,
     ): Lease =
-        synchronized(recordsLock) {
+        withFilePublication(key, source, temporary = true) { staging, target, size ->
             val owner = "publication:${java.util.UUID.randomUUID()}"
             protectedKeys[owner] = setOf(key)
             try {
-                putFileInternal(key, source, chatId, kind, temporary = true)
+                publishFileLocked(key, staging, target, chatId, kind)
                 checkNotNull(acquire(key)).also {
-                    if (exceedsCapacity(key, source.length())) pendingDeletes.add(key)
+                    if (exceedsCapacity(key, size)) pendingDeletes.add(key)
                 }
             } finally {
                 protectedKeys.remove(owner)
@@ -387,70 +426,126 @@ class FileCache(
         bytes: ByteArray,
         chatId: Long? = null,
         kind: String? = null,
-    ): File =
-        synchronized(recordsLock) {
-            ensureIndexLoaded()
-            val file = fileFor(key)
-            file.parentFile?.mkdirs()
-            checkAdmission(key, bytes.size.toLong())
-            val staging = File.createTempFile("publish-", ".part", root)
-            try {
-                FileOutputStream(staging).use { output ->
-                    output.write(bytes)
-                    output.fd.sync()
+    ): File {
+        val target = fileFor(key)
+        val staging =
+            withPublicationLock("reserve") {
+                ensureIndexLoaded()
+                target.parentFile?.mkdirs()
+                checkAdmission(key, bytes.size.toLong())
+                File.createTempFile(STAGING_PUBLISH, ".part", root).also {
+                    activePublications.add(it.name)
+                    reservations[it.name] = bytes.size.toLong()
                 }
-                replace(staging, file)
-            } finally {
+            }
+        try {
+            writeBytes(staging, bytes)
+            return withPublicationLock("commit") {
+                val size = staging.length()
+                reservations.remove(staging.name)
+                checkAdmission(key, size, temporary = false, additionalBytes = 0)
+                publishFileLocked(key, staging, target, chatId, kind)
+            }
+        } finally {
+            withPublicationLock("cleanup") {
+                reservations.remove(staging.name)
+                activePublications.remove(staging.name)
                 staging.delete()
             }
-            remember(key, chatId, kind ?: inferKind(key), file.length())
-            trimIfNeeded()
-            if (!file.isFile) throw IOException("cache admission failed")
-            file
         }
+    }
 
     fun putFile(
         key: String,
         source: File,
         chatId: Long? = null,
         kind: String? = null,
-    ): File = putFileInternal(key, source, chatId, kind, temporary = false)
+    ): File =
+        withFilePublication(key, source, temporary = false) { staging, target, _ ->
+            publishFileLocked(key, staging, target, chatId, kind)
+        }
 
-    private fun putFileInternal(
+    private fun <T> withFilePublication(
         key: String,
         source: File,
-        chatId: Long?,
-        kind: String?,
         temporary: Boolean,
-    ): File =
-        synchronized(recordsLock) {
+        publish: (File?, File, Long) -> T,
+    ): T {
+        val target = fileFor(key)
+        check(source.exists()) { "media cache source missing" }
+        withPublicationLock("inspect") {
             ensureIndexLoaded()
-            val target = fileFor(key)
-            target.parentFile?.mkdirs()
-            if (!source.exists()) {
-                error("media cache source missing")
+            if (source.canonicalFile == target.canonicalFile) {
+                val size = source.length()
+                checkAdmission(key, size, temporary, additionalBytes = 0)
+                return publish(null, target, size)
             }
-            val sameFile = source.canonicalFile == target.canonicalFile
-            checkAdmission(key, source.length(), temporary, if (sameFile) 0 else source.length())
-            if (!sameFile) {
-                val staging = File.createTempFile("publish-", ".part", root)
-                try {
-                    source.inputStream().use { input ->
-                        FileOutputStream(staging).use { output ->
-                            input.copyTo(output)
-                            output.fd.sync()
-                        }
-                    }
-                    replace(staging, target)
-                } finally {
-                    staging.delete()
+        }
+        val staging =
+            withPublicationLock("reserve") {
+                checkAdmission(key, source.length(), temporary)
+                File.createTempFile("publish-", ".part", root).also { activePublications.add(it.name) }
+            }
+        try {
+            source.inputStream().use { input ->
+                FileOutputStream(staging).use { output ->
+                    input.copyTo(output)
+                    output.fd.sync()
                 }
             }
-            remember(key, chatId, kind ?: inferKind(key), target.length())
-            trimIfNeeded()
-            if (!target.isFile) throw IOException("cache admission failed")
-            target
+            return withPublicationLock("commit") {
+                val size = staging.length()
+                checkAdmission(key, size, temporary, additionalBytes = 0)
+                publish(staging, target, size)
+            }
+        } finally {
+            withPublicationLock("cleanup") {
+                staging.delete()
+                activePublications.remove(staging.name)
+            }
         }
+    }
+
+    private inline fun <T> withPublicationLock(
+        phase: String,
+        block: () -> T,
+    ): T {
+        if (!PerfLog.isEnabled()) return synchronized(recordsLock, block)
+        val waitingAt = System.nanoTime()
+        var acquiredAt = waitingAt
+        var releasedAt = waitingAt
+        try {
+            return synchronized(recordsLock) {
+                acquiredAt = System.nanoTime()
+                try {
+                    block()
+                } finally {
+                    releasedAt = System.nanoTime()
+                }
+            }
+        } finally {
+            val heldNanos = releasedAt - acquiredAt
+            PerfLog.mark(
+                "media:records_lock",
+                heldNanos / 1_000_000,
+                "phase=$phase wait_us=${(acquiredAt - waitingAt) / 1_000} hold_us=${heldNanos / 1_000}",
+            )
+        }
+    }
+
+    private fun publishFileLocked(
+        key: String,
+        staging: File?,
+        target: File,
+        chatId: Long?,
+        kind: String?,
+    ): File {
+        if (staging != null) replace(staging, target)
+        remember(key, chatId, kind ?: inferKind(key), target.length())
+        trimIfNeeded()
+        if (!target.isFile) throw IOException("cache admission failed")
+        return target
+    }
 
     private fun exceedsCapacity(
         key: String,
@@ -482,7 +577,7 @@ class FileCache(
         if (!temporary && exceedsCapacity(key, bytes)) {
             throw AdmissionException(AdmissionFailure.Capacity)
         }
-        if (bytes < 0 || root.usableSpace - additionalBytes < FREE_SPACE_RESERVE) {
+        if (bytes < 0 || additionalBytes > availableStorage()) {
             throw AdmissionException(AdmissionFailure.Storage)
         }
     }
@@ -515,9 +610,12 @@ class FileCache(
                 .filter { it != key && diskName(it) == diskName(key) }
                 .forEach(records::remove)
             val pinned = records[key]?.pinned == true
+            val now = nowMs()
+            val name = diskName(key)
             records[key] = normalized(key, chatId, kind, bytes).copy(pinned = pinned)
-            lastAccess[diskName(key)] = nowMs()
-            partialBytes.remove(diskName(key))
+            lastAccess[name] = now
+            lastDiskTouch[name] = now
+            partialBytes.remove(name)
             markIndexDirty()
         }
     }
@@ -569,6 +667,32 @@ class FileCache(
                 .mapValues { it.value.sum() }
         }
 
+    /** Computes total bytes, usage by kind, and usage by chat in one lock and one disk walk. */
+    fun usageSnapshot(): CacheUsageSnapshot =
+        synchronized(recordsLock) {
+            ensureIndexLoaded()
+            val byKind = LinkedHashMap<String, Long>()
+            val byChat = LinkedHashMap<Long, Long>()
+            var indexed = 0L
+            for (row in records.values) {
+                indexed += row.bytes
+                byKind[row.kind] = (byKind[row.kind] ?: 0L) + row.bytes
+                row.chatId?.let { id ->
+                    byChat[id] = (byChat[id] ?: 0L) + row.bytes
+                }
+            }
+            val diskTotal = totalBytes()
+            val leftover = (diskTotal - indexed).coerceAtLeast(0L)
+            if (leftover > 0L) {
+                byKind[KIND_OTHER] = (byKind[KIND_OTHER] ?: 0L) + leftover
+            }
+            CacheUsageSnapshot(
+                totalBytes = diskTotal,
+                byKind = byKind,
+                byChat = byChat,
+            )
+        }
+
     fun clearChat(chatId: Long): Long {
         val keys =
             synchronized(recordsLock) {
@@ -603,7 +727,9 @@ class FileCache(
         }
 
     fun totalBytes(): Long =
-        root.walkTopDown().filter { it.isFile && it.name != INDEX_NAME && !isStaging(it.name) }
+        root
+            .walkTopDown()
+            .filter { it.isFile && it.name != INDEX_NAME && !isStaging(it.name) }
             .sumOf { it.length() }
 
     /** `null` turns size eviction off. A finite value trims oldest unpinned files down to it. */
@@ -644,6 +770,7 @@ class FileCache(
                         diskNames.remove(key)
                     }
                     lastAccess.remove(name)
+                    lastDiskTouch.remove(name)
                 }
             }
             markIndexDirty(force = true)
@@ -672,6 +799,7 @@ class FileCache(
                     diskNames.remove(key)
                     pendingDeletes.remove(key)
                     lastAccess.remove(name)
+                    lastDiskTouch.remove(name)
                 }
             }
             markIndexDirty(force = true)
@@ -765,8 +893,7 @@ class FileCache(
         }
     }
 
-    private fun isStaging(name: String): Boolean =
-        name.endsWith(".part") || name.endsWith(".cancel")
+    private fun isStaging(name: String): Boolean = name.endsWith(".part") || name.endsWith(".cancel")
 
     internal fun retainedDiskNames(): Int = synchronized(recordsLock) { diskNames.size }
 
@@ -798,7 +925,7 @@ class FileCache(
         const val PARTIAL_IDLE_MS = 24L * 60 * 60 * 1000
         private const val INDEX_BATCH = 16
         private const val INDEX_BATCH_MS = 2_000L
-        private const val ACCESS_TOUCH_MS = 5_000L
+        internal const val ACCESS_TOUCH_MS = 60_000L
         private val HEX = "0123456789abcdef".toCharArray()
         private val sha256 =
             object : ThreadLocal<MessageDigest>() {

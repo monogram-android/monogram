@@ -6,14 +6,27 @@ import org.monogram.core.database.OfflineWarmup
 import org.monogram.core.database.RetainedMediaSource
 import org.monogram.core.database.SessionMetadataStore
 import org.monogram.core.database.entity.UpdateCursorEntity
+import org.monogram.core.models.Chat
+import org.monogram.core.models.PeerId
+import org.monogram.core.models.parseUpdateMessageIdMarker
 import org.monogram.network.bridge.DurableUpdateBatch
+import org.monogram.network.bridge.DurableUpdateCommit
+import org.monogram.network.bridge.DurableUpdateSink
 import org.monogram.network.bridge.MtprotoUpdate
 import org.monogram.push.NotificationReadGuard
 
 internal class AccountDurableUpdateSink(
     private val cache: OfflineWarmup,
-) {
-    suspend fun commit(batch: DurableUpdateBatch): Boolean {
+    private val canCommit: () -> Boolean = { true },
+) : DurableUpdateSink {
+    override suspend fun commit(batch: DurableUpdateBatch): Boolean = commitBatch(batch, projectChats = false).committed
+
+    override suspend fun commitWithChatRows(batch: DurableUpdateBatch): DurableUpdateCommit = commitBatch(batch, projectChats = true)
+
+    private suspend fun commitBatch(batch: DurableUpdateBatch, projectChats: Boolean): DurableUpdateCommit {
+        if (!canCommit()) return DurableUpdateCommit(false)
+        val projectedIds = if (projectChats) projectedChatIds(batch.updates) else emptyList()
+        var chatRows = emptyList<Chat>()
         val cursor = batch.cursor?.let {
             UpdateCursorEntity(
                 SessionMetadataStore.KEY_PRIMARY_CURSOR,
@@ -73,6 +86,10 @@ internal class AccountDurableUpdateSink(
                     )
                     releasedSources += send.items.map { it.source }
                 }
+                if (projectedIds.isNotEmpty()) {
+                    val rows = cache.chatsByIds(projectedIds)
+                    if (rows.size == projectedIds.size) chatRows = rows
+                }
             }
         }
         if (committed && releasedSources.isNotEmpty()) {
@@ -84,7 +101,19 @@ internal class AccountDurableUpdateSink(
                 AppLog.warn("outgoing", "retained media cleanup deferred")
             }
         }
-        return committed
+        return DurableUpdateCommit(committed, if (committed) chatRows else emptyList())
+    }
+
+    private fun projectedChatIds(updates: List<MtprotoUpdate>): List<PeerId> {
+        val messageIds = updates.mapNotNullTo(linkedSetOf()) { update ->
+            (update as? MtprotoUpdate.NewMessage)?.message?.id?.chatId
+        }
+        if (messageIds.isEmpty() || updates.any { update ->
+                update !is MtprotoUpdate.NewMessage &&
+                    (update !is MtprotoUpdate.UnreadMentionsDelta || update.chatId !in messageIds)
+            }
+        ) return emptyList()
+        return messageIds.toList()
     }
 
     private suspend fun apply(
@@ -169,6 +198,10 @@ internal class AccountDurableUpdateSink(
             }
 
             is MtprotoUpdate.Ignored -> {
+                parseUpdateMessageIdMarker(update.kind)?.let { (randomId, messageId) ->
+                    cache.bindPendingMessageId(randomId, messageId)
+                    return
+                }
                 when {
                     update.kind == "difference_too_long" -> {
                         cache.invalidateCachedHistories()

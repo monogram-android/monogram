@@ -11,7 +11,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
-data class DownloadConcurrency(val lanes: Int, val parts: Int)
+data class DownloadConcurrency(
+    val lanes: Int,
+    val parts: Int,
+)
 
 enum class AutoDownloadNetwork { Wifi, Mobile, Roaming }
 
@@ -26,7 +29,10 @@ data class AutoDownloadPreset(
     val maxFileBytes: Long,
     val preloadVideo: Boolean,
 ) {
-    fun allowsDisplay(kind: String?, @Suppress("UNUSED_PARAMETER") sizeBytes: Long? = null): Boolean {
+    fun allowsDisplay(
+        kind: String?,
+        @Suppress("UNUSED_PARAMETER") sizeBytes: Long? = null,
+    ): Boolean {
         if (!enabled) return false
         return when (kind) {
             "photo", "webpage" -> photos
@@ -35,7 +41,11 @@ data class AutoDownloadPreset(
         }
     }
 
-    fun allowsFull(kind: String?, sizeBytes: Long?, userRequested: Boolean = false): Boolean {
+    fun allowsFull(
+        kind: String?,
+        sizeBytes: Long?,
+        userRequested: Boolean = false,
+    ): Boolean {
         if (userRequested) return true
         if (!enabled) return false
         return when (kind) {
@@ -47,78 +57,89 @@ data class AutoDownloadPreset(
         }
     }
 
-    fun allowsStream(kind: String?, sizeBytes: Long?): Boolean {
+    fun allowsStream(
+        kind: String?,
+        sizeBytes: Long?,
+    ): Boolean {
         if (!enabled || (kind != "video" && kind != "video_note") || !videos) return false
         if (sizeWithin(sizeBytes, maxVideoBytes)) return true
         val size = sizeBytes ?: return false
         return preloadVideo && size > maxVideoBytes && maxVideoBytes > 2L * MB
     }
 
-    fun encode(): String = listOf(
-        flag(enabled),
-        flag(photos),
-        flag(videos),
-        flag(gifs),
-        flag(files),
-        maxVideoBytes.toString(),
-        maxGifBytes.toString(),
-        maxFileBytes.toString(),
-        flag(preloadVideo),
-    ).joinToString("_")
+    fun encode(): String =
+        listOf(
+            flag(enabled),
+            flag(photos),
+            flag(videos),
+            flag(gifs),
+            flag(files),
+            maxVideoBytes.toString(),
+            maxGifBytes.toString(),
+            maxFileBytes.toString(),
+            flag(preloadVideo),
+        ).joinToString("_")
 
     companion object {
         const val KB = 1024L
         const val MB = 1024L * 1024L
 
-        val SIZE_STEPS: List<Long> = listOf(
-            512_000L,
-            1L * MB,
-            2L * MB,
-            3L * MB,
-            5L * MB,
-            10L * MB,
-            15L * MB,
-            25L * MB,
-            50L * MB,
-            100L * MB,
-            512L * MB,
-            2L * MB * 1024L,
-        )
+        val SIZE_STEPS: List<Long> =
+            listOf(
+                512_000L,
+                1L * MB,
+                2L * MB,
+                3L * MB,
+                5L * MB,
+                10L * MB,
+                15L * MB,
+                25L * MB,
+                50L * MB,
+                100L * MB,
+                512L * MB,
+                2L * MB * 1024L,
+            )
 
-        val WIFI = AutoDownloadPreset(
-            photos = true,
-            videos = true,
-            gifs = true,
-            files = true,
-            maxVideoBytes = 15L * MB,
-            maxGifBytes = 15L * MB,
-            maxFileBytes = 3L * MB,
-            preloadVideo = true,
-        )
+        val WIFI =
+            AutoDownloadPreset(
+                photos = true,
+                videos = true,
+                gifs = true,
+                files = true,
+                maxVideoBytes = 15L * MB,
+                maxGifBytes = 15L * MB,
+                maxFileBytes = 3L * MB,
+                preloadVideo = true,
+            )
 
-        val MOBILE = AutoDownloadPreset(
-            photos = true,
-            videos = true,
-            gifs = true,
-            files = true,
-            maxVideoBytes = 10L * MB,
-            maxGifBytes = 10L * MB,
-            maxFileBytes = 1L * MB,
-            preloadVideo = true,
-        )
+        val MOBILE =
+            AutoDownloadPreset(
+                photos = true,
+                videos = true,
+                gifs = true,
+                files = true,
+                maxVideoBytes = 10L * MB,
+                maxGifBytes = 10L * MB,
+                maxFileBytes = 1L * MB,
+                preloadVideo = true,
+            )
 
-        val ROAMING = AutoDownloadPreset(
-            photos = true,
-            videos = false,
-            gifs = false,
-            files = false,
-            maxVideoBytes = 512_000L,
-            maxGifBytes = 512_000L,
-            maxFileBytes = 512_000L,
-            preloadVideo = false,
-        )
+        val ROAMING =
+            AutoDownloadPreset(
+                photos = true,
+                videos = false,
+                gifs = false,
+                files = false,
+                maxVideoBytes = 512_000L,
+                maxGifBytes = 512_000L,
+                maxFileBytes = 512_000L,
+                preloadVideo = false,
+            )
 
-        fun decode(raw: String?, fallback: AutoDownloadPreset): AutoDownloadPreset {
+        fun decode(
+            raw: String?,
+            fallback: AutoDownloadPreset,
+        ): AutoDownloadPreset {
             if (raw.isNullOrBlank()) return fallback
             val parts = raw.split('_')
             if (parts.size < 9) return fallback
@@ -137,7 +158,10 @@ data class AutoDownloadPreset(
 
         private fun flag(value: Boolean): String = if (value) "1" else "0"
 
-        private fun sizeWithin(sizeBytes: Long?, maxBytes: Long): Boolean {
+        private fun sizeWithin(
+            sizeBytes: Long?,
+            maxBytes: Long,
+        ): Boolean {
             val size = sizeBytes ?: return false
             return size > 0L && size <= maxBytes
         }
@@ -145,7 +169,6 @@ data class AutoDownloadPreset(
 }
 
 data class DownloadState(
-    val lanes: Int = 2,
     val premium: Boolean = false,
     val wifi: AutoDownloadPreset = AutoDownloadPreset.WIFI,
     val mobile: AutoDownloadPreset = AutoDownloadPreset.MOBILE,
@@ -154,18 +177,28 @@ data class DownloadState(
     val autoplayVideos: Boolean = true,
     val activeNetwork: AutoDownloadNetwork = AutoDownloadNetwork.Wifi,
 ) {
-    val effectiveLanes: Int get() = lanes.coerceIn(1, if (premium) 8 else 2)
-    val parts: Int get() = 4
+    /**
+     * Tier-managed concurrent download lanes (`2` Free, `4` Premium).
+     *
+     * User-configurable lane overrides were removed so admission honors account tier caps enforced
+     * per account by native `TransferPolicy`, pending Free-account flood-wait A/B verification.
+     */
+    val effectiveLanes: Int get() = effectiveLanesFor(premium)
+
+    /** Returns the tier-managed download lane cap for an individual account's premium status. */
+    fun effectiveLanesFor(isPremium: Boolean): Int = if (isPremium) 4 else 2
+
+    val parts: Int get() = 8
     val concurrency: DownloadConcurrency
         get() = DownloadConcurrency(lanes = effectiveLanes, parts = parts)
     val filePartKib: Int get() = 512
-    val downloadChunkKib: Int get() = if (premium) 512 else 256
 
-    fun presetFor(network: AutoDownloadNetwork): AutoDownloadPreset = when (network) {
-        AutoDownloadNetwork.Wifi -> wifi
-        AutoDownloadNetwork.Mobile -> mobile
-        AutoDownloadNetwork.Roaming -> roaming
-    }
+    fun presetFor(network: AutoDownloadNetwork): AutoDownloadPreset =
+        when (network) {
+            AutoDownloadNetwork.Wifi -> wifi
+            AutoDownloadNetwork.Mobile -> mobile
+            AutoDownloadNetwork.Roaming -> roaming
+        }
 }
 
 object DownloadSettings {
@@ -187,26 +220,22 @@ object DownloadSettings {
     private var appContext: Context? = null
 
     @Volatile
-    private var apply: ((DownloadState) -> Unit)? = null
-
-    @Volatile
     private var networkOverride: AutoDownloadNetwork? = null
 
-    fun install(context: Context, apply: (DownloadState) -> Unit) {
+    fun install(context: Context) {
         val app = context.applicationContext
         appContext = app
-        this.apply = apply
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        mutable.value = DownloadState(
-            wifi = AutoDownloadPreset.decode(prefs.getString(KEY_WIFI, null), AutoDownloadPreset.WIFI),
-            mobile = AutoDownloadPreset.decode(prefs.getString(KEY_MOBILE, null), AutoDownloadPreset.MOBILE),
-            roaming = AutoDownloadPreset.decode(prefs.getString(KEY_ROAMING, null), AutoDownloadPreset.ROAMING),
-            autoplayGifs = prefs.getBoolean(KEY_AUTOPLAY_GIFS, true),
-            autoplayVideos = prefs.getBoolean(KEY_AUTOPLAY_VIDEOS, true),
-        )
+        mutable.value =
+            DownloadState(
+                wifi = AutoDownloadPreset.decode(prefs.getString(KEY_WIFI, null), AutoDownloadPreset.WIFI),
+                mobile = AutoDownloadPreset.decode(prefs.getString(KEY_MOBILE, null), AutoDownloadPreset.MOBILE),
+                roaming = AutoDownloadPreset.decode(prefs.getString(KEY_ROAMING, null), AutoDownloadPreset.ROAMING),
+                autoplayGifs = prefs.getBoolean(KEY_AUTOPLAY_GIFS, true),
+                autoplayVideos = prefs.getBoolean(KEY_AUTOPLAY_VIDEOS, true),
+            )
         refreshNetwork(app)
         listenForNetwork(app)
-        apply(mutable.value)
     }
 
     fun activeNetwork(): AutoDownloadNetwork = network.value
@@ -216,10 +245,12 @@ object DownloadSettings {
     fun setPremium(premium: Boolean) {
         if (mutable.value.premium == premium) return
         mutable.update { it.copy(premium = premium) }
-        apply?.invoke(mutable.value)
     }
 
-    fun setPreset(networkKind: AutoDownloadNetwork, preset: AutoDownloadPreset) {
+    fun setPreset(
+        networkKind: AutoDownloadNetwork,
+        preset: AutoDownloadPreset,
+    ) {
         mutable.update {
             when (networkKind) {
                 AutoDownloadNetwork.Wifi -> it.copy(wifi = preset)
@@ -228,19 +259,16 @@ object DownloadSettings {
             }
         }
         persist()
-        apply?.invoke(mutable.value)
     }
 
     fun setAutoplayGifs(enabled: Boolean) {
         mutable.update { it.copy(autoplayGifs = enabled) }
         persist()
-        apply?.invoke(mutable.value)
     }
 
     fun setAutoplayVideos(enabled: Boolean) {
         mutable.update { it.copy(autoplayVideos = enabled) }
         persist()
-        apply?.invoke(mutable.value)
     }
 
     fun resetAutoDownload() {
@@ -254,15 +282,15 @@ object DownloadSettings {
             )
         }
         persist()
-        apply?.invoke(mutable.value)
     }
 
     fun cycleDebugNetwork() {
-        val next = when (network.value) {
-            AutoDownloadNetwork.Wifi -> AutoDownloadNetwork.Mobile
-            AutoDownloadNetwork.Mobile -> AutoDownloadNetwork.Roaming
-            AutoDownloadNetwork.Roaming -> AutoDownloadNetwork.Wifi
-        }
+        val next =
+            when (network.value) {
+                AutoDownloadNetwork.Wifi -> AutoDownloadNetwork.Mobile
+                AutoDownloadNetwork.Mobile -> AutoDownloadNetwork.Roaming
+                AutoDownloadNetwork.Roaming -> AutoDownloadNetwork.Wifi
+            }
         setNetworkOverride(next)
     }
 
@@ -282,7 +310,6 @@ object DownloadSettings {
         networkOverride = null
         network.value = AutoDownloadNetwork.Wifi
         mutable.value = DownloadState()
-        apply = null
         appContext = null
     }
 
@@ -299,18 +326,23 @@ object DownloadSettings {
     }
 
     private fun listenForNetwork(context: Context) {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            ?: return
+        val cm =
+            context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return
         if (Build.VERSION.SDK_INT < 24) return
         runCatching {
-            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) = refreshNetwork(context)
-                override fun onLost(network: Network) = refreshNetwork(context)
-                override fun onCapabilitiesChanged(
-                    network: Network,
-                    networkCapabilities: NetworkCapabilities,
-                ) = refreshNetwork(context)
-            })
+            cm.registerDefaultNetworkCallback(
+                object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) = refreshNetwork(context)
+
+                    override fun onLost(network: Network) = refreshNetwork(context)
+
+                    override fun onCapabilitiesChanged(
+                        network: Network,
+                        networkCapabilities: NetworkCapabilities,
+                    ) = refreshNetwork(context)
+                },
+            )
         }
     }
 
@@ -321,8 +353,9 @@ object DownloadSettings {
     }
 
     internal fun detectNetwork(context: Context): AutoDownloadNetwork {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            ?: return AutoDownloadNetwork.Mobile
+        val cm =
+            context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return AutoDownloadNetwork.Mobile
         val active = cm.activeNetwork
         val caps = active?.let { cm.getNetworkCapabilities(it) }
         if (caps != null) {

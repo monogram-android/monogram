@@ -52,6 +52,7 @@ internal fun LazyListScope.membersPanel(
     items(
         items = state.members,
         key = { member -> "member:${member.id.value}" },
+        contentType = { "member" },
     ) { member ->
         MemberRow(
             member = member,
@@ -83,6 +84,7 @@ internal fun LazyListScope.commonGroupsPanel(
     items(
         items = state.commonChats,
         key = { chat -> "common:${chat.id.value}" },
+        contentType = { "common-group" },
     ) { chat ->
         CommonGroupRow(
             chat = chat,
@@ -109,8 +111,9 @@ private fun MemberRow(
                 }
             },
         ),
-        identity = member.id.value to avatarKey,
+        identity = Triple(repository, member.id.value, avatarKey),
         resolve = { avatarKey?.let { repository?.cachedFile(it) } },
+        deferWhileScrolling = true,
         ensure = {
             val repo = repository ?: return@rememberEnsuredFile null
             val key = avatarKey ?: return@rememberEnsuredFile null
@@ -131,7 +134,10 @@ private fun MemberRow(
             title = member.title,
             size = 44.dp,
             imageFile = avatar,
-            previewBytes = rememberStrippedPreview(Triple(repository, member.id, avatarKey)) {
+            previewBytes = rememberStrippedPreview(
+                identity = Triple(repository, member.id, avatarKey),
+                demand = avatar == null && avatarKey != null,
+            ) {
                 avatarKey?.let { repository?.peerInlineThumbJpeg(member.id, it) }
             },
         )
@@ -215,8 +221,9 @@ private fun CommonGroupRow(
                 }
             },
         ),
-        identity = chat.id.value to avatarKey,
+        identity = Triple(repository, chat.id.value, avatarKey),
         resolve = { avatarKey?.let { repository?.cachedFile(it) } },
+        deferWhileScrolling = true,
         ensure = {
             val repo = repository ?: return@rememberEnsuredFile null
             val key = avatarKey ?: return@rememberEnsuredFile null
@@ -237,7 +244,10 @@ private fun CommonGroupRow(
             title = chat.title,
             size = 44.dp,
             imageFile = avatar,
-            previewBytes = rememberStrippedPreview(Triple(repository, chat.id, avatarKey)) {
+            previewBytes = rememberStrippedPreview(
+                identity = Triple(repository, chat.id, avatarKey),
+                demand = avatar == null && avatarKey != null,
+            ) {
                 avatarKey?.let { repository?.peerInlineThumbJpeg(chat.id, it) }
             },
         )

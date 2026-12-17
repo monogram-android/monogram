@@ -11,6 +11,7 @@ import org.monogram.mtproto.MtprotoNative
 import org.monogram.network.bridge.DialogOffset
 import org.monogram.network.bridge.DialogPage
 import org.monogram.network.bridge.MtprotoUpdate
+import org.monogram.network.bridge.session.DispatchClass
 import org.monogram.network.bridge.session.SessionCore
 import uniffi.monogram_mtproto.ChatDto
 import uniffi.monogram_mtproto.DialogsPageDto
@@ -41,10 +42,22 @@ internal class ChatApi(
         return sharedChats(idle = true)?.chats
     }
 
-    private suspend fun sharedChats(idle: Boolean): DialogPage? =
+    internal suspend fun getChatsInBackground(): List<Chat>? {
+        if (core.dialogRetryDelayMs() > 0L) return null
+        when (core.ensureConnected()) {
+            is Outcome.Err -> return null
+            is Outcome.Ok -> Unit
+        }
+        return sharedChats(idle = false, background = true)?.chats
+    }
+
+    private suspend fun sharedChats(
+        idle: Boolean,
+        background: Boolean = false,
+    ): DialogPage? =
         core.coalesce("getChats:${core.dialogSnapshotGeneration.get()}") {
             if (!idle) awaitDialogDeadline()
-            core.readDialogs(idle, ::fetchChats)
+            core.readDialogs(idle = idle, background = background, block = ::fetchChats)
         }
 
     private fun fetchChats(handle: Long): DialogPage =
@@ -54,16 +67,18 @@ internal class ChatApi(
         fetch: () -> DialogsPageDto,
         legacy: () -> List<ChatDto>,
     ): DialogPage {
-        val page = try {
-            fetch()
-        } catch (e: UnsupportedOperationException) {
-            if (core.native is MtprotoNative.UniFfi) throw e
-            // Stub-backed fakes may implement only the original list methods.
-            return DialogPage(legacy().toChatModels(), nextOffset = null)
-        }
+        val page =
+            try {
+                fetch()
+            } catch (e: UnsupportedOperationException) {
+                if (core.native is MtprotoNative.UniFfi) throw e
+                // Stub-backed fakes may implement only the original list methods.
+                return DialogPage(legacy().toChatModels(), nextOffset = null)
+            }
         return DialogPage(
             page.chats.toChatModels(),
             page.nextCursor?.let { DialogOffset(it.offsetDate, it.offsetId, it.offsetPeerId) },
+            terminal = !page.isSlice,
         )
     }
 
@@ -87,13 +102,26 @@ internal class ChatApi(
         }
     }
 
+    override suspend fun getFolderDialogs(ids: List<PeerId>): Outcome<List<Chat>> {
+        if (ids.isEmpty()) return Outcome.Ok(emptyList())
+        when (val connected = core.ensureConnected()) {
+            is Outcome.Err -> return connected
+            is Outcome.Ok -> Unit
+        }
+        return core.rpcBackground("getFolderDialogs failed") { handle ->
+            core.native.getFolderDialogs(handle, ids.map(PeerId::value)).toChatModels()
+        }
+    }
+
     override suspend fun updateFolder(folder: Folder): Outcome<Unit> {
         when (val connected = core.ensureConnected()) {
             is Outcome.Err -> return connected
             is Outcome.Ok -> Unit
         }
-        return core.rpc("updateFolder failed") { activeHandle ->
+        return core.rpcWrite("updateFolder failed") { activeHandle ->
             core.native.updateFolder(activeHandle, folder.toDto())
+            core.invalidateFolders()
+            Unit
         }
     }
 
@@ -102,8 +130,10 @@ internal class ChatApi(
             is Outcome.Err -> return connected
             is Outcome.Ok -> Unit
         }
-        return core.rpc("deleteFolder failed") { activeHandle ->
+        return core.rpcWrite("deleteFolder failed") { activeHandle ->
             core.native.deleteFolder(activeHandle, id)
+            core.invalidateFolders()
+            Unit
         }
     }
 
@@ -112,8 +142,10 @@ internal class ChatApi(
             is Outcome.Err -> return connected
             is Outcome.Ok -> Unit
         }
-        return core.rpc("updateFolderOrder failed") { activeHandle ->
+        return core.rpcWrite("updateFolderOrder failed") { activeHandle ->
             core.native.updateFolderOrder(activeHandle, order)
+            core.invalidateFolders()
+            Unit
         }
     }
 
@@ -128,54 +160,79 @@ internal class ChatApi(
         offsetDate: Int,
         offsetId: Int,
         offsetPeerId: Long,
-    ): Outcome<List<Chat>> =
-        loadMoreFolderChatsPage(folderId, offsetDate, offsetId, offsetPeerId).chatsOnly()
+    ): Outcome<List<Chat>> = loadMoreFolderChatsPage(folderId, offsetDate, offsetId, offsetPeerId).chatsOnly()
 
     override suspend fun loadMoreFolderChatsPage(
         folderId: Int,
         offsetDate: Int,
         offsetId: Int,
         offsetPeerId: Long,
+    ): Outcome<DialogPage> = loadDialogsPage(folderId, offsetDate, offsetId, offsetPeerId, background = false)
+
+    override suspend fun loadDialogCatalogPage(
+        folderId: Int,
+        offsetDate: Int,
+        offsetId: Int,
+        offsetPeerId: Long,
+    ): Outcome<DialogPage> = loadDialogsPage(folderId, offsetDate, offsetId, offsetPeerId, background = true)
+
+    private suspend fun loadDialogsPage(
+        folderId: Int,
+        offsetDate: Int,
+        offsetId: Int,
+        offsetPeerId: Long,
+        background: Boolean,
     ): Outcome<DialogPage> {
         when (val connected = core.ensureConnected()) {
             is Outcome.Err -> return connected
             is Outcome.Ok -> Unit
         }
-        return core.coalesce("dialogs:$folderId:$offsetDate:$offsetId:$offsetPeerId") {
+        return core.coalesce("dialogs:$folderId:$offsetDate:$offsetId:$offsetPeerId:$background") {
             val handle = core.activeHandleOrZero()
             var page: DialogPage?
             do {
                 awaitDialogDeadline()
                 if (!core.isCurrentHandle(handle)) return@coalesce Outcome.Err("Session changed")
-                val result = core.rpcResult("loadMoreFolderChats failed") {
-                    core.readDialogs { activeHandle ->
-                        fetchDialogPage(
-                            {
-                                core.native.loadMoreChatsPage(
-                                    activeHandle, offsetDate, offsetId, offsetPeerId, folderId
-                                )
-                            },
-                            {
-                                core.native.loadMoreChats(
-                                    activeHandle, offsetDate, offsetId, offsetPeerId, folderId
-                                )
-                            },
-                        )
+                val result =
+                    core.rpcResult("loadMoreFolderChats failed") {
+                        core.readDialogs(background = background) { activeHandle ->
+                            fetchDialogPage(
+                                {
+                                    core.native.loadMoreChatsPage(
+                                        activeHandle,
+                                        offsetDate,
+                                        offsetId,
+                                        offsetPeerId,
+                                        folderId,
+                                    )
+                                },
+                                {
+                                    core.native.loadMoreChats(
+                                        activeHandle,
+                                        offsetDate,
+                                        offsetId,
+                                        offsetPeerId,
+                                        folderId,
+                                    )
+                                },
+                            )
+                        }
                     }
-                }
-                page = when (result) {
-                    is Outcome.Err -> return@coalesce result
-                    is Outcome.Ok -> result.value
-                }
+                page =
+                    when (result) {
+                        is Outcome.Err -> return@coalesce result
+                        is Outcome.Ok -> result.value
+                    }
             } while (page == null)
             Outcome.Ok(page)
         }
     }
 
-    private fun Outcome<DialogPage>.chatsOnly(): Outcome<List<Chat>> = when (this) {
-        is Outcome.Ok -> Outcome.Ok(value.chats)
-        is Outcome.Err -> this
-    }
+    private fun Outcome<DialogPage>.chatsOnly(): Outcome<List<Chat>> =
+        when (this) {
+            is Outcome.Ok -> Outcome.Ok(value.chats)
+            is Outcome.Err -> this
+        }
 
     override suspend fun readHistory(
         chatId: PeerId,
@@ -185,18 +242,19 @@ internal class ChatApi(
             is Outcome.Err -> return connected
             is Outcome.Ok -> Unit
         }
-        return core.rpc("readHistory failed") { activeHandle ->
-            core.native.readHistory(activeHandle, chatId.value, maxId)
-        }.also { result ->
-            if (result is Outcome.Ok) {
-                core.localUpdates.emit(
-                    MtprotoUpdate.ReadHistoryConfirmed(
-                        chatId,
-                        maxId,
-                    ),
-                )
+        return core
+            .rpcBackground("readHistory failed") { activeHandle ->
+                core.native.readHistory(activeHandle, chatId.value, maxId)
+            }.also { result ->
+                if (result is Outcome.Ok) {
+                    core.localUpdates.emit(
+                        MtprotoUpdate.ReadHistoryConfirmed(
+                            chatId,
+                            maxId,
+                        ),
+                    )
+                }
             }
-        }
     }
 
     override suspend fun markDialogUnread(
@@ -207,13 +265,14 @@ internal class ChatApi(
             is Outcome.Err -> return connected
             is Outcome.Ok -> Unit
         }
-        return core.rpc("markDialogUnread failed") { activeHandle ->
-            core.native.markDialogUnread(activeHandle, chatId.value, unread)
-        }.also { result ->
-            if (result is Outcome.Ok) {
-                core.localUpdates.emit(MtprotoUpdate.DialogUnreadMark(chatId, unread))
+        return core
+            .rpcBackground("markDialogUnread failed") { activeHandle ->
+                core.native.markDialogUnread(activeHandle, chatId.value, unread)
+            }.also { result ->
+                if (result is Outcome.Ok) {
+                    core.localUpdates.emit(MtprotoUpdate.DialogUnreadMark(chatId, unread))
+                }
             }
-        }
     }
 
     override suspend fun readDiscussion(
@@ -225,19 +284,20 @@ internal class ChatApi(
             is Outcome.Err -> return connected
             is Outcome.Ok -> Unit
         }
-        return core.rpc("readDiscussion failed") { activeHandle ->
-            core.native.readDiscussion(activeHandle, chatId.value, msgId, readMaxId)
-        }.also { result ->
-            if (result is Outcome.Ok) {
-                core.localUpdates.emit(
-                    MtprotoUpdate.DiscussionInbox(
-                        chatId,
-                        msgId,
-                        readMaxId,
-                    ),
-                )
+        return core
+            .rpcBackground("readDiscussion failed") { activeHandle ->
+                core.native.readDiscussion(activeHandle, chatId.value, msgId, readMaxId)
+            }.also { result ->
+                if (result is Outcome.Ok) {
+                    core.localUpdates.emit(
+                        MtprotoUpdate.DiscussionInbox(
+                            chatId,
+                            msgId,
+                            readMaxId,
+                        ),
+                    )
+                }
             }
-        }
     }
 
     override suspend fun setTyping(
@@ -258,12 +318,15 @@ internal class ChatApi(
             is Outcome.Err -> return connected
             is Outcome.Ok -> Unit
         }
-        if (!core.onNative { activeHandle -> core.native.isAuthorized(activeHandle) }) {
+        if (!core.onNativeClass(DispatchClass.BACKGROUND_READ) { activeHandle ->
+                core.native.isAuthorized(activeHandle)
+            }
+        ) {
             return Outcome.Ok(
                 Unit,
             )
         }
-        return core.rpc("account.updateStatus failed") { activeHandle ->
+        return core.rpcBackground("account.updateStatus failed") { activeHandle ->
             core.native.updateStatus(activeHandle, offline)
         }
     }
@@ -296,15 +359,18 @@ internal class ChatApi(
             is Outcome.Ok -> Unit
         }
         AppLog.api("getForumTopics", "start chat=${chatId.value}")
-        return core.rpc("getForumTopics failed") { activeHandle ->
-            core.native.getForumTopics(
-                activeHandle,
-                chatId.value,
-                offsetDate,
-                offsetId,
-                offsetTopic,
-                limit,
-            ).toModel()
+        return core.coalesce("getForumTopics:${chatId.value}:$offsetDate:$offsetId:$offsetTopic:$limit") {
+            core.rpc("getForumTopics failed") { activeHandle ->
+                core.native
+                    .getForumTopics(
+                        activeHandle,
+                        chatId.value,
+                        offsetDate,
+                        offsetId,
+                        offsetTopic,
+                        limit,
+                    ).toModel()
+            }
         }
     }
 
@@ -316,7 +382,7 @@ internal class ChatApi(
             is Outcome.Err -> return connected
             is Outcome.Ok -> Unit
         }
-        return core.rpc("getForumTopicsById failed") { activeHandle ->
+        return core.rpcBackground("getForumTopicsById failed") { activeHandle ->
             core.native.getForumTopicsById(activeHandle, chatId.value, topicIds).toModel()
         }
     }

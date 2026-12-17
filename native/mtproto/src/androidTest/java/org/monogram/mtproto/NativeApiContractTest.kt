@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -35,6 +36,8 @@ class NativeApiContractTest {
             assertEquals(1, native.clientApiId(handle))
             assertFalse(native.usesTestDc(handle))
             assertFalse(native.isAuthorized(handle))
+            assertNull(native.suspendSettledBackgroundUpdates(handle))
+            assertFalse(native.requestBackgroundUpdateDifference(handle))
             native.setTestDc(handle, true)
             assertTrue(native.usesTestDc(handle))
             native.setTestDc(handle, false)
@@ -55,6 +58,14 @@ class NativeApiContractTest {
         }
         assertThrows(MtprotoException::class.java) {
             uniffi.monogram_mtproto.getHistoryPage(0uL, 7L, 80, 42, 0, 0)
+        }
+        val native = MtprotoNativeLoader.loadOrStub()
+        assertNotSame(MtprotoNative.Stub, native)
+        assertThrows(MtprotoException::class.java) {
+            native.getNewerHistoryPage(0L, 7L, 80, 42)
+        }
+        assertThrows(MtprotoException::class.java) {
+            native.getNewerRepliesPage(0L, 7L, 11, 80, 42)
         }
     }
 

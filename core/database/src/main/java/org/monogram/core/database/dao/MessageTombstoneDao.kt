@@ -17,21 +17,17 @@ interface MessageTombstoneDao {
     @Query("DELETE FROM message_tombstones WHERE chatId = :chatId AND id IN (:ids)")
     suspend fun deleteIds(chatId: Long, ids: List<Int>)
 
-    @Query("DELETE FROM message_tombstones WHERE chatId = :chatId AND id < :oldestKept")
-    suspend fun deleteBelow(chatId: Long, oldestKept: Int)
-
+    // Use insertion order because each channel has its own IDs and older messages can be deleted later.
     @Query(
         """
-        SELECT chatId FROM message_tombstones
-        WHERE chatId != 0 AND chatId NOT IN (SELECT DISTINCT chatId FROM messages)
-        GROUP BY chatId
-        LIMIT :limit
+        DELETE FROM message_tombstones
+        WHERE chatId != 0 AND rowid <= (
+            SELECT rowid FROM message_tombstones WHERE chatId != 0
+            ORDER BY rowid DESC LIMIT 1 OFFSET :keep
+        )
         """,
     )
-    suspend fun chatsWithoutMessages(limit: Int): List<Long>
-
-    @Query("DELETE FROM message_tombstones WHERE chatId IN (:chatIds)")
-    suspend fun deleteChats(chatIds: List<Long>)
+    suspend fun trimScoped(keep: Int)
 
     @Query(
         """

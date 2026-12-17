@@ -27,6 +27,8 @@ interface ChatOps {
 
     suspend fun getFolders(): Outcome<List<Folder>>
 
+    suspend fun getFolderDialogs(ids: List<PeerId>): Outcome<List<Chat>> = Outcome.Ok(emptyList())
+
     suspend fun updateFolder(folder: Folder): Outcome<Unit> = Outcome.Err("unsupported")
 
     suspend fun deleteFolder(id: Int): Outcome<Unit> = Outcome.Err("unsupported")
@@ -50,8 +52,14 @@ interface ChatOps {
         offsetDate: Int,
         offsetId: Int,
         offsetPeerId: Long,
-    ): Outcome<DialogPage> =
-        loadMoreFolderChats(folderId, offsetDate, offsetId, offsetPeerId).withoutDialogOffset()
+    ): Outcome<DialogPage> = loadMoreFolderChats(folderId, offsetDate, offsetId, offsetPeerId).withoutDialogOffset()
+
+    suspend fun loadDialogCatalogPage(
+        folderId: Int,
+        offsetDate: Int,
+        offsetId: Int,
+        offsetPeerId: Long,
+    ): Outcome<DialogPage> = loadMoreFolderChatsPage(folderId, offsetDate, offsetId, offsetPeerId)
 
     suspend fun readHistory(
         chatId: PeerId,
@@ -97,8 +105,7 @@ interface ChatOps {
         hidden: Boolean,
     ): Outcome<Unit> = Outcome.Err("unsupported")
 
-    suspend fun getGroupAdminTags(chatId: PeerId): Outcome<Map<PeerId, String>> =
-        Outcome.Ok(emptyMap())
+    suspend fun getGroupAdminTags(chatId: PeerId): Outcome<Map<PeerId, String>> = Outcome.Ok(emptyMap())
 
     suspend fun joinChat(chatId: PeerId): Outcome<JoinMembership> = Outcome.Err("unsupported")
 
@@ -107,7 +114,8 @@ interface ChatOps {
     suspend fun unblockUser(chatId: PeerId): Outcome<Unit> = Outcome.Err("unsupported")
 }
 
-private fun Outcome<List<Chat>>.withoutDialogOffset(): Outcome<DialogPage> = when (this) {
-    is Outcome.Ok -> Outcome.Ok(DialogPage(value, nextOffset = null))
-    is Outcome.Err -> this
-}
+private fun Outcome<List<Chat>>.withoutDialogOffset(): Outcome<DialogPage> =
+    when (this) {
+        is Outcome.Ok -> Outcome.Ok(DialogPage(value, nextOffset = null))
+        is Outcome.Err -> this
+    }

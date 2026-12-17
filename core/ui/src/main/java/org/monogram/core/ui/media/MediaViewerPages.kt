@@ -527,7 +527,7 @@ internal fun MediaVideoPage(
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
                 frameRendered = true
-                android.util.Log.d("MediaViewerHDR", "video first frame rendered")
+                session.reportViewerFirstFrame()
             }
         }
         player.addListener(listener)
@@ -637,10 +637,11 @@ internal fun MediaVideoPage(
                                 }
                                 isClickable = false
                                 isFocusable = false
-                                player.setVideoSurfaceView(this)
+                                session.setViewerVideoSurface(this)
                             }
                         },
-                        onRelease = { surface -> runCatching { player.clearVideoSurfaceView(surface) } },
+                        update = { surface -> session.bindViewerVideoSurface(surface, item) },
+                        onRelease = { surface -> runCatching { session.clearViewerVideoSurface(surface) } },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

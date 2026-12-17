@@ -9,7 +9,26 @@ import org.monogram.core.models.PushTokenType
 import org.monogram.network.bridge.MtprotoUpdate
 import org.monogram.network.bridge.session.SessionCore
 
-internal class NotifyApi(private val core: SessionCore) : NotifyOps {
+internal class NotifyApi(
+    private val core: SessionCore,
+) : NotifyOps {
+    private data class CachedDefault(
+        val handle: Long,
+        val generation: Long,
+        val expiresAtMs: Long,
+        val value: NotifySettings,
+    )
+
+    private data class CachedExceptions(
+        val handle: Long,
+        val generation: Long,
+        val expiresAtMs: Long,
+        val value: List<NotifyException>,
+    )
+
+    private val defaults = java.util.concurrent.ConcurrentHashMap<String, CachedDefault>()
+    private val exceptionsCache = java.util.concurrent.ConcurrentHashMap<Boolean, CachedExceptions>()
+
     override suspend fun registerDevice(
         tokenType: PushTokenType,
         token: String,
@@ -57,12 +76,30 @@ internal class NotifyApi(private val core: SessionCore) : NotifyOps {
 
     override suspend fun getNotifySettings(
         peerKind: String,
-        chatId: PeerId
-    ): Outcome<NotifySettings> = core.coalesce("getNotifySettings:$peerKind:${chatId.value}") {
+        chatId: PeerId,
+    ): Outcome<NotifySettings> {
         when (val connected = core.ensureConnected()) {
-            is Outcome.Err -> connected
-            is Outcome.Ok -> core.rpcBackground("account.getNotifySettings failed") { activeHandle ->
-                core.native.getNotifySettings(activeHandle, peerKind, chatId.value).toModel()
+            is Outcome.Err -> return connected
+            is Outcome.Ok -> Unit
+        }
+        val generation = core.notifySettingsGeneration.get()
+        return core.coalesce("getNotifySettings:$peerKind:${chatId.value}:$generation") {
+            val cacheable = chatId.value == 0L && peerKind in setOf("users", "chats", "broadcasts")
+            val handle = core.activeHandleOrZero()
+            if (cacheable) {
+                val cached = defaults[peerKind]
+                if (cached != null && cached.handle == handle && cached.generation == generation &&
+                    core.notifySettingsGeneration.get() == generation && core.clock.elapsedMs() < cached.expiresAtMs
+                ) {
+                    return@coalesce Outcome.Ok(cached.value)
+                }
+            }
+            core.rpcBackground("account.getNotifySettings failed") { activeHandle ->
+                core.native.getNotifySettings(activeHandle, peerKind, chatId.value).toModel().also { settings ->
+                    if (cacheable && core.isCurrentHandle(activeHandle) && core.notifySettingsGeneration.get() == generation) {
+                        defaults[peerKind] = CachedDefault(activeHandle, generation, core.clock.elapsedMs() + 60_000L, settings)
+                    }
+                }
             }
         }
     }
@@ -76,30 +113,33 @@ internal class NotifyApi(private val core: SessionCore) : NotifyOps {
             is Outcome.Err -> return connected
             is Outcome.Ok -> Unit
         }
-        return core.rpc("account.updateNotifySettings failed") { activeHandle ->
-            core.native.updateNotifySettings(
-                activeHandle,
-                peerKind,
-                chatId.value,
-                settings.showPreviews.takeUnless { settings.previewInherited },
-                settings.silent,
-                settings.muteUntil,
-                settings.storiesMuted,
-                settings.sound,
-            )
-        }.also { result ->
-            // Chats inherit the per-type defaults, and a peer dialog owns its own mute: both are
-            // re-evaluated from this one update instead of waiting for the next dialog page.
-            if (result is Outcome.Ok) {
-                core.localUpdates.emit(
-                    MtprotoUpdate.NotifySettingsChanged(
-                        peerKind = peerKind,
-                        chatId = chatId,
-                        muteUntil = settings.muteUntil,
-                    ),
+        return core
+            .rpc("account.updateNotifySettings failed") { activeHandle ->
+                core.native.updateNotifySettings(
+                    activeHandle,
+                    peerKind,
+                    chatId.value,
+                    settings.showPreviews.takeUnless { settings.previewInherited },
+                    settings.silent,
+                    settings.muteUntil,
+                    settings.storiesMuted,
+                    settings.sound,
                 )
+            }.also { result ->
+                // Chats inherit the per-type defaults, and a peer dialog owns its own mute: both are
+                // re-evaluated from this one update instead of waiting for the next dialog page.
+                if (result is Outcome.Ok) {
+                    core.notifySettingsGeneration.incrementAndGet()
+                    core.notifyExceptionsGeneration.incrementAndGet()
+                    core.localUpdates.emit(
+                        MtprotoUpdate.NotifySettingsChanged(
+                            peerKind = peerKind,
+                            chatId = chatId,
+                            muteUntil = settings.muteUntil,
+                        ),
+                    )
+                }
             }
-        }
     }
 
     override suspend fun resetNotifySettings(): Outcome<Unit> {
@@ -109,6 +149,9 @@ internal class NotifyApi(private val core: SessionCore) : NotifyOps {
         }
         return core.rpc("account.resetNotifySettings failed") { activeHandle ->
             core.native.resetNotifySettings(activeHandle)
+            core.notifySettingsGeneration.incrementAndGet()
+            core.notifyExceptionsGeneration.incrementAndGet()
+            Unit
         }
     }
 
@@ -122,17 +165,43 @@ internal class NotifyApi(private val core: SessionCore) : NotifyOps {
         }
     }
 
-    override suspend fun getNotifyExceptions(compareSound: Boolean): Outcome<List<NotifyException>> =
-        core.coalesce("getNotifyExceptions:$compareSound") {
-            when (val connected = core.ensureConnected()) {
-                is Outcome.Err -> connected
-                is Outcome.Ok -> core.rpcBackground("account.getNotifyExceptions failed") { activeHandle ->
-                    core.native.getNotifyExceptions(activeHandle, compareSound).map { it.toModel() }
+    override suspend fun getNotifyExceptions(compareSound: Boolean): Outcome<List<NotifyException>> {
+        when (val connected = core.ensureConnected()) {
+            is Outcome.Err -> return connected
+            is Outcome.Ok -> Unit
+        }
+        val generation = core.notifyExceptionsGeneration.get()
+        return core.coalesce("getNotifyExceptions:$compareSound:$generation") {
+            val handle = core.activeHandleOrZero()
+            val cached = exceptionsCache[compareSound]
+            if (cached != null &&
+                cached.handle == handle &&
+                cached.generation == generation &&
+                core.notifyExceptionsGeneration.get() == generation &&
+                core.clock.elapsedMs() < cached.expiresAtMs
+            ) {
+                return@coalesce Outcome.Ok(cached.value)
+            }
+            core.rpcBackground("account.getNotifyExceptions failed") { activeHandle ->
+                core.native.getNotifyExceptions(activeHandle, compareSound).map { it.toModel() }.also { list ->
+                    if (core.isCurrentHandle(activeHandle) && core.notifyExceptionsGeneration.get() == generation) {
+                        exceptionsCache[compareSound] =
+                            CachedExceptions(
+                                activeHandle,
+                                generation,
+                                core.clock.elapsedMs() + 60_000L,
+                                list,
+                            )
+                    }
                 }
             }
         }
+    }
 
-    override fun decryptPushPayload(secret: ByteArray, payload: String): Outcome<String> =
+    override fun decryptPushPayload(
+        secret: ByteArray,
+        payload: String,
+    ): Outcome<String> =
         try {
             Outcome.Ok(core.native.decryptPushPayload(secret, payload))
         } catch (e: CancellationException) {

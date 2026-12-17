@@ -19,9 +19,10 @@ fun visibleChats(
 ): List<Chat> {
     val selected =
         folders.firstOrNull { it.id == selectedFolderId && it.id != 0 && it.id != ARCHIVE_FOLDER_ID }
-    val available = chats.filterNot {
-        it.left || it.isMigratedServicePlaceholder() || !selected.allowsInternalChat(it)
-    }
+    val available =
+        chats.filterNot {
+            it.left || it.isMigratedServicePlaceholder() || !selected.allowsInternalChat(it)
+        }
     return when (selectedFolderId) {
         null, 0 -> {
             available.filter { !it.archived }
@@ -69,18 +70,21 @@ fun orderedFolderChats(
     val pinOrder = folderPinOrder(folder)
     // Main-list pin state is not part of a custom folder. Rebuild it even when
     // the folder has no pins so a folder is ordered only by its own pins and dates.
-    val rows = chats.map { chat ->
-        val order = pinOrder[chat.id.value]
-        val pinned = order != null
-        if (chat.pinned == pinned && (order == null || chat.pinnedOrder == order)) {
-            chat
-        } else {
-            chat.copy(pinned = pinned, pinnedOrder = order ?: Int.MAX_VALUE)
+    val rows =
+        chats.map { chat ->
+            val order = pinOrder[chat.id.value]
+            val pinned = order != null
+            if (chat.pinned == pinned && (order == null || chat.pinnedOrder == order)) {
+                chat
+            } else {
+                chat.copy(pinned = pinned, pinnedOrder = order ?: Int.MAX_VALUE)
+            }
         }
-    }
     return rows.sortedWith(
-        compareByDescending<Chat> { it.pinned }.thenBy { it.pinnedOrder }
-            .thenByDescending { it.lastMessageDate ?: 0L }.thenByDescending { it.lastMessageId },
+        compareByDescending<Chat> { it.pinned }
+            .thenBy { it.pinnedOrder }
+            .thenByDescending { it.lastMessageDate ?: 0L }
+            .thenByDescending { it.lastMessageId },
     )
 }
 
@@ -103,8 +107,10 @@ fun paintDialogsWindow(
     archiveLimit: Int = ARCHIVE_PAINT_LIMIT,
 ): Pair<List<Chat>, List<Chat>> {
     val shownMain = sortChats(chats).filter { it.isMainListRow() }
-    val archived = chats.filter { it.isArchiveListRow() }
-        .sortedWith(compareByDescending { it.lastMessageDate ?: 0L })
+    val archived =
+        chats
+            .filter { it.isArchiveListRow() }
+            .sortedWith(compareByDescending { it.lastMessageDate ?: 0L })
     val left = chats.filter { !it.isShownInChatList() }
     val paintMain = shownMain.take(limit)
     val paintArchived = archived.take(archiveLimit.coerceAtLeast(0))
@@ -156,16 +162,17 @@ fun shouldPageChats(
     hasMore: Boolean,
     loadingMore: Boolean,
     leadingItems: Int = 0,
-): Boolean = hasMore && !loadingMore && size > 0 && lastVisibleIndex >= leadingItems + size - 4
+    lookahead: Int = 20,
+): Boolean = hasMore && !loadingMore && size > 0 && lastVisibleIndex >= leadingItems + size - lookahead
 
-fun archiveFolder(title: String): Folder = Folder(
-    id = ARCHIVE_FOLDER_ID,
-    title = title,
-    excludeArchived = false,
-)
+fun archiveFolder(title: String): Folder =
+    Folder(
+        id = ARCHIVE_FOLDER_ID,
+        title = title,
+        excludeArchived = false,
+    )
 
-fun chatListTabFolders(folders: List<Folder>): List<Folder> =
-    folders.filter { it.id != 0 && it.id != ARCHIVE_FOLDER_ID }
+fun chatListTabFolders(folders: List<Folder>): List<Folder> = folders.filter { it.id != 0 && it.id != ARCHIVE_FOLDER_ID }
 
 fun defaultFolderId(
     folders: List<Folder>,

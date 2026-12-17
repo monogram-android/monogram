@@ -1,10 +1,12 @@
 package org.monogram.network.http
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -22,6 +24,56 @@ import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicInteger
 
 class MediaRepositoryInflightTest {
+    @Test
+    fun shutdownCancelsActiveMediaAndThumbnailAndQueuedDownload() = runBlocking {
+        val mediaStarted = CompletableDeferred<Unit>()
+        val thumbStarted = CompletableDeferred<Unit>()
+        val cancellations = AtomicInteger(0)
+        val fetches = AtomicInteger(0)
+        val repo = MediaRepository(
+            tmp.newFolder("shutdown"),
+            telegramFetcher = TelegramMediaFetcher { _, _, _, kind, _ ->
+                fetches.incrementAndGet()
+                try {
+                    if (kind == MediaFetchKind.Thumb) thumbStarted.complete(Unit) else mediaStarted.complete(Unit)
+                    awaitCancellation()
+                } finally {
+                    cancellations.incrementAndGet()
+                }
+            },
+            maxConcurrentTelegram = 1,
+        )
+        try {
+            val media = async { repo.ensureIndexedMedia(PeerId(42), 1, "photo:active") }
+            val thumb = async { repo.ensureIndexedMedia(PeerId(42), 1, "photo:thumb", thumb = true) }
+            withTimeout(2_000) {
+                mediaStarted.await()
+                thumbStarted.await()
+            }
+            val queued = async(start = CoroutineStart.UNDISPATCHED) {
+                repo.ensureIndexedMedia(PeerId(42), 2, "photo:queued")
+            }
+
+            repo.shutdown()
+            repo.shutdown()
+
+            withTimeout(2_000) { joinAll(media, thumb, queued) }
+            assertTrue(media.isCancelled)
+            assertTrue(thumb.isCancelled)
+            assertTrue(queued.isCancelled)
+            withTimeout(2_000) {
+                while (cancellations.get() < 2) delay(10)
+            }
+            assertEquals(2, fetches.get())
+            val late = async { repo.ensureIndexedMedia(PeerId(42), 3, "photo:late") }
+            withTimeout(2_000) { late.join() }
+            assertTrue(late.isCancelled)
+            assertEquals(2, fetches.get())
+        } finally {
+            repo.shutdown()
+        }
+    }
+
     @Test
     fun finalConsumerReleaseCancelsTransferAndRejoinDownloadsAgain() = runBlocking {
         val started = CompletableDeferred<Unit>()

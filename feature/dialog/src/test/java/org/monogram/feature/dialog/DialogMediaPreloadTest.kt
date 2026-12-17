@@ -337,6 +337,23 @@ class DialogMediaPreloadTest {
         assertTrue(plan.media.any { it.fetch == DialogMediaPreload.Fetch.Thumb })
     }
 
+    @Test
+    fun indexByIdMatchesFullScanPlan() {
+        val messages = (40 downTo 1).map(::photo)
+        val indexById = messages.withIndex().associate { (index, message) -> message.id.id to index }
+        val scanned = DialogMediaPreload.plan(messages, visibleIds = setOf(25, 22), radius = 4)
+        val indexed =
+            DialogMediaPreload.plan(
+                messages,
+                visibleIds = setOf(25, 22),
+                radius = 4,
+                indexById = indexById,
+            )
+        assertEquals(scanned.visibleRange, indexed.visibleRange)
+        assertEquals(scanned.window, indexed.window)
+        assertEquals(scanned.mediaKeys, indexed.mediaKeys)
+    }
+
     private fun photo(id: Int) =
         Message(
             id = MessageId(PeerId(1), id),

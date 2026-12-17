@@ -6,7 +6,13 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.monogram.core.common.AppLog
 import org.monogram.core.common.Outcome
@@ -41,15 +47,18 @@ class TelegramVideoDataSource private constructor(
     private val directory: File,
     private val fetcher: TelegramChunkFetcher?,
     private val cache: FileCache?,
+    private val awaitPart: (suspend (Long) -> Unit)?,
+    private val prefetchPart: (suspend (Long) -> Unit)?,
 ) : BaseDataSource(true) {
     class Factory(
         private val message: Message,
         private val directory: File,
         private val fetcher: TelegramChunkFetcher?,
         private val cache: FileCache? = null,
+        private val awaitPart: (suspend (Long) -> Unit)? = null,
+        private val prefetchPart: (suspend (Long) -> Unit)? = null,
     ) : DataSource.Factory {
-        override fun createDataSource(): DataSource =
-            TelegramVideoDataSource(message, directory, fetcher, cache)
+        override fun createDataSource(): DataSource = TelegramVideoDataSource(message, directory, fetcher, cache, awaitPart, prefetchPart)
     }
 
     private var uri: Uri? = null
@@ -62,28 +71,46 @@ class TelegramVideoDataSource private constructor(
     private var partHandle: RandomAccessFile? = null
     private var partLease: FileCache.Lease? = null
 
-    @Volatile private var request: Job? = null
+    private class Request {
+        val job = Job()
+        val lookahead = LinkedHashMap<Long, Job>()
+    }
+
+    @Volatile private var request: Request? = null
 
     override fun open(dataSpec: DataSpec): Long {
         transferInitializing(dataSpec)
-        if (fetcher == null) throw IOException("Media streaming unavailable")
-        val size = message.fileSize?.takeIf { it > 0 }
-        if (size != null && dataSpec.position > size) throw IOException("Position exceeds media size")
-        position = dataSpec.position
-        remaining =
-            when {
-                size != null && dataSpec.length != C.LENGTH_UNSET.toLong() -> minOf(
-                    size - position,
-                    dataSpec.length
-                )
-
-                size != null -> size - position
-                else -> dataSpec.length
-            }
-        releasePart()
-        request = Job()
+        val length = openRange(dataSpec.position, dataSpec.length)
         uri = dataSpec.uri
         transferStarted(dataSpec)
+        return length
+    }
+
+    internal fun openRange(start: Long, length: Long): Long {
+        if (fetcher == null) throw IOException("Media streaming unavailable")
+        val size = message.fileSize?.takeIf { it > 0 }
+        if (size != null && start > size) throw IOException("Position exceeds media size")
+        position = start
+        remaining =
+            when {
+                size != null && length != C.LENGTH_UNSET.toLong() -> {
+                    minOf(
+                        size - position,
+                        length,
+                    )
+                }
+
+                size != null -> {
+                    size - position
+                }
+
+                else -> {
+                    length
+                }
+            }
+        request?.job?.cancel()
+        releasePart()
+        request = Request()
         return remaining
     }
 
@@ -95,9 +122,15 @@ class TelegramVideoDataSource private constructor(
         if (length == 0) return 0
         if (remaining == 0L) return C.RESULT_END_OF_INPUT
         val active = request ?: throw IOException("Media source closed")
-        if (!active.isActive) throw IOException("Media read cancelled")
+        if (!active.job.isActive) throw IOException("Media read cancelled")
         if (partOffset < 0 || position < partOffset || position >= partLength) {
-            openPart(position / PART_SIZE * PART_SIZE, active)
+            val aligned = position / PART_SIZE * PART_SIZE
+            active.lookahead.remove(aligned)?.let { lookahead ->
+                val await = awaitPart
+                if (await == null) lookahead.cancel() else runBlocking(active.job) { await(aligned) }
+            }
+            openPart(aligned, active.job)
+            refillLookahead(aligned, active)
         }
         if (position >= partLength) {
             if (remaining > 0) throw IOException("Unexpected end of media")
@@ -116,6 +149,28 @@ class TelegramVideoDataSource private constructor(
         if (remaining > 0) remaining -= read
         bytesTransferred(read)
         return read
+    }
+
+    private fun refillLookahead(aligned: Long, active: Request) {
+        val prefetch = prefetchPart ?: return
+        val size = message.fileSize?.takeIf { it > 0 } ?: return
+        if (partLength - aligned != PART_SIZE) return
+        val end = if (remaining < 0) size else minOf(size, position + remaining)
+        val scope = CoroutineScope(active.job + Dispatchers.IO)
+        val lookahead = active.lookahead
+        for (next in streamLookaheadOffsets(aligned, end)) {
+            if (next in lookahead) continue
+            lookahead[next] = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    ensureActive()
+                    prefetch(next)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    // The on-demand read can retry a failed prefetch.
+                }
+            }
+        }
     }
 
     private fun openPart(
@@ -161,11 +216,9 @@ class TelegramVideoDataSource private constructor(
                     }
                 }
             }
-            if (reused == null && file.length() > PART_SIZE) {
-                RandomAccessFile(file, "rw").use { it.setLength(PART_SIZE) }
-            }
+            if (!active.isActive) throw IOException("Media read cancelled")
             val length = file.length()
-            if (length <= 0) throw IOException("Invalid media part: length=$length offset=$offset")
+            if (length !in 1L..PART_SIZE) throw IOException("Invalid media part: length=$length offset=$offset")
             if (key != null && message.fileSize?.takeIf { it > 0 } != null && reusableStreamPrefix(
                     file,
                     offset,
@@ -175,6 +228,7 @@ class TelegramVideoDataSource private constructor(
                 throw IOException("Incomplete media part")
             }
             if (reused == null) RandomAccessFile(file, "rw").use { it.fd.sync() }
+            if (!active.isActive) throw IOException("Media read cancelled")
             if (reused == null && key != null && cache != null) {
                 try {
                     partLease =
@@ -230,7 +284,7 @@ class TelegramVideoDataSource private constructor(
     override fun getUri(): Uri? = uri
 
     override fun close() {
-        request?.cancel()
+        request?.job?.cancel()
         request = null
         releasePart()
         if (uri != null) {
@@ -242,4 +296,10 @@ class TelegramVideoDataSource private constructor(
     companion object {
         const val PART_SIZE = 512 * 1024L
     }
+}
+
+internal fun streamLookaheadOffsets(aligned: Long, endExclusive: Long): List<Long> {
+    val part = TelegramVideoDataSource.PART_SIZE
+    val count = ((endExclusive - aligned - 1) / part).coerceIn(0, 4).toInt()
+    return List(count) { aligned + (it + 1) * part }
 }

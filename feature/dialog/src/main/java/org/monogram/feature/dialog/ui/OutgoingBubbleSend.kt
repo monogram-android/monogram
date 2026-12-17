@@ -14,6 +14,8 @@ import org.monogram.core.database.entity.OutgoingMediaSend
 import org.monogram.core.database.entity.OutgoingSendPhase
 import org.monogram.core.database.entity.OutgoingTextSendEntity
 import org.monogram.core.models.Message
+import org.monogram.core.models.findMatchingPendingOutgoing
+import org.monogram.core.models.isConfirmedOutgoing
 import org.monogram.feature.dialog.R
 
 internal fun outgoingHistoryMessages(
@@ -26,9 +28,30 @@ internal fun outgoingHistoryMessages(
                 .flatMap { it.items.map { item -> item.message } }
     val ids = messages.mapTo(mutableSetOf()) { it.id.id }
     val randomIds = messages.mapNotNullTo(mutableSetOf()) { it.randomId?.takeIf { id -> id != 0L } }
-    val missing = pending.filter { row ->
-        row.id !in ids && (row.randomId == null || row.randomId !in randomIds)
-    }.distinctBy { it.id }.map { it.toModel() }.sortedByDescending { it.date }
+    val unmatchedConfirmed = messages.filterTo(mutableListOf()) {
+        it.isConfirmedOutgoing() && (it.randomId == null || it.randomId == 0L)
+    }
+    val missing = pending.asSequence()
+        .filter { row -> row.id !in ids && (row.randomId == null || row.randomId !in randomIds) }
+        .distinctBy { it.id }
+        .map { it.toModel() }
+        .filter { model ->
+            val matchIndex = unmatchedConfirmed.indexOfFirst { confirmed ->
+                findMatchingPendingOutgoing(
+                    candidates = listOf(model),
+                    confirmed = confirmed,
+                    maxDateDeltaSeconds = 600L,
+                ) != null
+            }
+            if (matchIndex >= 0) {
+                unmatchedConfirmed.removeAt(matchIndex)
+                false
+            } else {
+                true
+            }
+        }
+        .sortedByDescending { it.date }
+        .toList()
     return (missing + messages).sortedByDescending { it.date }
 }
 

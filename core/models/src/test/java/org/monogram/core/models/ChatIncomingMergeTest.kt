@@ -59,6 +59,15 @@ class ChatIncomingMergeTest {
     }
 
     @Test
+    fun anotherJournalCanApplyTheSameChatWithASmallerGeneration() {
+        chat.mergeIncomingMessage(message(11), accountGeneration = 100, acceptedOrder = 20)
+        val other = chat.mergeIncomingMessage(message(12), accountGeneration = 10, acceptedOrder = 1)
+
+        assertEquals(12, other.lastMessageId)
+        assertEquals(3, other.unreadCount)
+    }
+
+    @Test
     fun outgoingAndAlreadyReadMessagesDoNotAddUnread() {
         assertEquals(2, chat.mergeIncomingMessage(message(11, outgoing = true)).unreadCount)
         assertEquals(2, chat.mergeIncomingMessage(message(4)).unreadCount)

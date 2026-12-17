@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -33,6 +34,7 @@ fun Modifier.shimmerBackground(
 ): Modifier {
     val base = MaterialTheme.colorScheme.surfaceContainerHighest
     val highlight = MaterialTheme.colorScheme.surfaceContainerLow
+    val colors = remember(base, highlight) { listOf(base, highlight, base) }
     val transition = rememberInfiniteTransition(label = "shared_shimmer")
     val offset = transition.animateFloat(
         initialValue = initialOffset,
@@ -49,7 +51,7 @@ fun Modifier.shimmerBackground(
             val shimmerOffset = offset.value
             drawRect(
                 brush = Brush.linearGradient(
-                    colors = listOf(base, highlight, base),
+                    colors = colors,
                     start = Offset(shimmerOffset, 0f),
                     end = Offset(shimmerOffset + shimmerWidthPx, 0f),
                 ),

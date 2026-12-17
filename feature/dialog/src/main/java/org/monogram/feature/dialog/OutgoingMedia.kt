@@ -1,6 +1,7 @@
 package org.monogram.feature.dialog
 
 import org.monogram.core.common.telegram.TelegramError
+import org.monogram.core.models.parseUpdateMessageIdMarker
 import java.io.File
 
 internal const val LOCAL_MEDIA_PREFIX = "local:"
@@ -24,16 +25,8 @@ internal fun releaseAttachCopy(path: String) {
 }
 
 /** Native emits `UpdateMessageId:{random_id}:{id}` through the existing Ignored event. */
-internal fun parseUpdateMessageId(kind: String): Pair<Long, Int>? {
-    val prefix = "UpdateMessageId:"
-    if (!kind.startsWith(prefix)) return null
-    val parts = kind.removePrefix(prefix).split(':')
-    if (parts.size != 2) return null
-    val randomId = parts[0].toLongOrNull() ?: return null
-    val messageId = parts[1].toIntOrNull() ?: return null
-    if (randomId == 0L || messageId <= 0) return null
-    return randomId to messageId
-}
+internal fun parseUpdateMessageId(kind: String): Pair<Long, Int>? =
+    parseUpdateMessageIdMarker(kind)
 
 /** The row stays pending until `updateMessageID` assigns a positive server id. */
 internal fun staysPendingUntilMessageId(pending: Boolean, messageId: Int): Boolean =

@@ -54,6 +54,24 @@ internal sealed interface Msg {
     data class IsGroup(val value: Boolean) : Msg
     data class IsChannel(val value: Boolean) : Msg
     data class IsBot(val value: Boolean) : Msg
+    data class CachedChatMeta(
+        val title: String?,
+        val isSelf: Boolean,
+        val isGroup: Boolean,
+        val isChannel: Boolean,
+        val isBot: Boolean?,
+        val isForum: Boolean,
+        val rights: ChatAccess?,
+        val muted: Boolean?,
+        val unreadCount: Int?,
+        val readInboxMaxId: Int?,
+        val readOutboxMaxId: Int?,
+        val peerStatus: String?,
+        val peerStatusAt: Long?,
+        val emojiStatusDocumentId: Long?,
+        val photoCacheKey: String?,
+        val anchorMessageId: Int?,
+    ) : Msg
     data class Senders(val value: Map<PeerId, Profile>) : Msg
     data class SenderTags(val value: Map<PeerId, String>) : Msg
     data class CloudDraftRestored(

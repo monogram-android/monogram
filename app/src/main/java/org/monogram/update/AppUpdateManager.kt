@@ -62,12 +62,16 @@ class AppUpdateManager(
         }
         if (!started.compareAndSet(false, true)) return
         scope.launch(ioDispatcher) {
+            var authPollDelayMs = AUTH_CHECK_INTERVAL_MS
             while (isActive) {
                 if (betaUpdates() || isAuthorized()) {
+                    authPollDelayMs = AUTH_CHECK_INTERVAL_MS
                     checkForUpdatesInternal()
                     if (checkSettled()) break
+                } else {
+                    authPollDelayMs = (authPollDelayMs * 2).coerceAtMost(MAX_AUTH_CHECK_INTERVAL_MS)
                 }
-                delay(AUTH_CHECK_INTERVAL_MS)
+                delay(authPollDelayMs)
             }
             var wasSupporter = isSupporter()
             SponsorRegistry.sponsorIds.collect {
@@ -337,6 +341,7 @@ class AppUpdateManager(
     private companion object {
         const val TAG = "update"
         const val AUTH_CHECK_INTERVAL_MS = 5_000L
+        const val MAX_AUTH_CHECK_INTERVAL_MS = 60_000L
         const val SPONSOR_WAIT_MS = 5_000L
     }
 }

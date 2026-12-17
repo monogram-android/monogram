@@ -42,8 +42,16 @@ data class DurableUpdateBatch(
     val channelCursors: Map<Long, Int>,
 )
 
+data class DurableUpdateCommit(
+    val committed: Boolean,
+    val chatRows: List<Chat> = emptyList(),
+)
+
 fun interface DurableUpdateSink {
     suspend fun commit(batch: DurableUpdateBatch): Boolean
+
+    /** Rows must come from the same transaction as a new message-only batch. Replayed receipts return no rows. */
+    suspend fun commitWithChatRows(batch: DurableUpdateBatch): DurableUpdateCommit = DurableUpdateCommit(commit(batch))
 }
 
 sealed class MtprotoUpdate {
@@ -55,6 +63,13 @@ sealed class MtprotoUpdate {
         val message: Message,
         val accountGeneration: Long = 0,
         val acceptedOrder: Long = 0,
+        val projectedInChatList: Boolean = false,
+    ) : MtprotoUpdate()
+
+    data class CommittedChatRows(
+        val accountGeneration: Long,
+        val batchId: Long,
+        val chats: List<Chat>,
     ) : MtprotoUpdate()
 
     data class OutgoingMessageAcknowledged(
@@ -188,6 +203,7 @@ sealed class MtprotoUpdate {
     data class UnreadMentionsDelta(
         val chatId: PeerId,
         val delta: Int,
+        val projectedInChatList: Boolean = false,
     ) : MtprotoUpdate()
 
     data class UnreadReactionsDelta(

@@ -15,6 +15,8 @@ import org.monogram.network.bridge.message.toModel as toMessageModel
 internal fun UpdateEventDto.toMtprotoUpdates(): List<MtprotoUpdate> = when (val event = this) {
     is UpdateEventDto.ChatsChanged,
     is UpdateEventDto.FoldersChanged,
+    is UpdateEventDto.FolderChanged,
+    is UpdateEventDto.FolderOrderChanged,
     is UpdateEventDto.DialogPinsChanged,
     is UpdateEventDto.PeerDisplayNameChanged -> {
         emptyList()

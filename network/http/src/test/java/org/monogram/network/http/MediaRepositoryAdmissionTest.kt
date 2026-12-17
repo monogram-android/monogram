@@ -4,6 +4,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -130,6 +132,87 @@ class MediaRepositoryAdmissionTest {
             } finally {
                 release.complete(Unit)
                 repo.shutdown()
+            }
+        }
+
+    @Test
+    fun premiumTierWakesFourLargeTransfersForOnlyItsOwnRepository() =
+        runBlocking {
+            val tiers = Channel<Pair<Boolean, CompletableDeferred<Unit>>>()
+            val premium =
+                flow {
+                    for ((value, applied) in tiers) {
+                        emit(value)
+                        applied.complete(Unit)
+                    }
+                }
+            val release = CompletableDeferred<Unit>()
+            val freeStarts = Channel<Int>(Channel.UNLIMITED)
+            val premiumStarts = Channel<Int>(Channel.UNLIMITED)
+
+            fun fetcher(starts: Channel<Int>) =
+                TelegramMediaFetcher { _, id, dest, _, _ ->
+                    if (id <= 5) {
+                        starts.send(id)
+                        release.await()
+                    }
+                    File(dest).writeBytes(byteArrayOf(1))
+                    Outcome.Ok(dest)
+                }
+
+            val freeRepo = MediaRepository(tmp.newFolder(), telegramFetcher = fetcher(freeStarts))
+            val premiumRepo = MediaRepository(
+                tmp.newFolder(),
+                telegramFetcher = fetcher(premiumStarts),
+                accountPremium = premium,
+            )
+
+            suspend fun applyTier(value: Boolean) {
+                val applied = CompletableDeferred<Unit>()
+                tiers.send(value to applied)
+                applied.await()
+            }
+
+            try {
+                withTimeout(5_000) {
+                    val chat = PeerId(4)
+                    val jobs =
+                        listOf(freeRepo, premiumRepo).flatMap { repository ->
+                            (1..5).map { id ->
+                                async(start = CoroutineStart.UNDISPATCHED) {
+                                    repository.ensureLocalMessageMedia(
+                                        photo(chat, id, "large-$id").copy(fileSize = 25_000_000),
+                                        MediaPriority.IDLE,
+                                    )
+                                }
+                            }
+                        }
+                    repeat(2) {
+                        freeStarts.receive()
+                        premiumStarts.receive()
+                    }
+                    applyTier(true)
+                    repeat(2) { premiumStarts.receive() }
+
+                    // The full-worker pool still has room for small foreground work.
+                    assertTrue(
+                        premiumRepo.ensureLocalMessageMedia(
+                            photo(chat, 6, "small").copy(fileSize = 1_000),
+                            MediaPriority.VISIBLE,
+                        ) is Outcome.Ok,
+                    )
+                    assertTrue(premiumStarts.tryReceive().isFailure)
+                    assertTrue(freeStarts.tryReceive().isFailure)
+
+                    applyTier(false)
+                    release.complete(Unit)
+                    assertTrue(jobs.awaitAll().all { it is Outcome.Ok })
+                }
+            } finally {
+                release.complete(Unit)
+                freeRepo.shutdown()
+                premiumRepo.shutdown()
+                tiers.close()
             }
         }
 

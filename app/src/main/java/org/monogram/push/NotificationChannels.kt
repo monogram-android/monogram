@@ -15,6 +15,9 @@ import org.monogram.push.NotificationChannels.channelFor
 
 object NotificationChannels {
     private const val FOLDER_PREFIX = "folder"
+    private val ensureLock = Any()
+    private var baseChannelsEnsured = false
+    private val ensuredFolderTitles = HashMap<Int, String>()
 
     const val PRIVATE = "private_messages"
     const val GROUPS = "group_messages"
@@ -34,82 +37,92 @@ object NotificationChannels {
 
     fun ensure(context: Context, folders: List<Folder> = emptyList()) {
         if (Build.VERSION.SDK_INT < 26) return
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        // One channel group per category, mirroring Telegram's `ensureGroupsCreated` layout.
-        manager.createNotificationChannelGroup(
-            NotificationChannelGroup(
-                GROUP_PRIVATE, context.getString(org.monogram.R.string.push_channel_private)
-            )
-        )
-        manager.createNotificationChannelGroup(
-            NotificationChannelGroup(
-                GROUP_GROUPS, context.getString(org.monogram.R.string.push_channel_groups)
-            )
-        )
-        manager.createNotificationChannelGroup(
-            NotificationChannelGroup(
-                GROUP_CHANNELS, context.getString(org.monogram.R.string.push_channel_channels)
-            )
-        )
-        manager.createNotificationChannelGroup(
-            NotificationChannelGroup(
-                GROUP_OTHER, context.getString(org.monogram.R.string.push_channel_other)
-            )
-        )
-        manager.createNotificationChannelGroup(
-            NotificationChannelGroup(
-                GROUP_FOLDERS, context.getString(org.monogram.R.string.push_group_folders)
-            )
-        )
-        manager.createNotificationChannelGroup(
-            NotificationChannelGroup(
-                GROUP_STORIES, context.getString(org.monogram.R.string.push_group_stories)
-            )
-        )
-        manager.createNotificationChannelGroup(
-            NotificationChannelGroup(
-                GROUP_REACTIONS, context.getString(org.monogram.R.string.push_group_reactions)
-            )
-        )
-        ensureChannel(
-            manager, context, PRIVATE, org.monogram.R.string.push_channel_private, GROUP_PRIVATE
-        )
-        ensureChannel(
-            manager, context, GROUPS, org.monogram.R.string.push_channel_groups, GROUP_GROUPS
-        )
-        ensureChannel(
-            manager, context, CHANNELS, org.monogram.R.string.push_channel_channels, GROUP_CHANNELS
-        )
-        ensureChannel(
-            manager, context, STORIES, org.monogram.R.string.push_channel_stories, GROUP_STORIES
-        )
-        ensureChannel(
-            manager,
-            context,
-            REACTIONS,
-            org.monogram.R.string.push_channel_reactions,
-            GROUP_REACTIONS
-        )
-        ensureChannel(
-            manager, context, OTHER, org.monogram.R.string.push_channel_other, GROUP_OTHER
-        )
-        ensureChannel(
-            manager, context, CALLS, org.monogram.R.string.push_channel_calls, GROUP_OTHER
-        )
-        folders.forEach { folder ->
-            ensureChannel(
-                manager,
-                context,
-                folderChannel(folder.id),
-                folder.title.ifBlank {
-                    context.getString(
-                        org.monogram.R.string.push_folder, folder.id
+        synchronized(ensureLock) {
+            val missingBase = !baseChannelsEnsured
+            val pendingFolders =
+                folders.filter { folder ->
+                    val title = folder.title.ifBlank { context.getString(org.monogram.R.string.push_folder, folder.id) }
+                    ensuredFolderTitles[folder.id] != title
+                }
+            if (!missingBase && pendingFolders.isEmpty()) return
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            if (missingBase) {
+                // One channel group per category, mirroring Telegram's `ensureGroupsCreated` layout.
+                manager.createNotificationChannelGroup(
+                    NotificationChannelGroup(
+                        GROUP_PRIVATE, context.getString(org.monogram.R.string.push_channel_private)
                     )
-                },
-                GROUP_FOLDERS,
-            )
+                )
+                manager.createNotificationChannelGroup(
+                    NotificationChannelGroup(
+                        GROUP_GROUPS, context.getString(org.monogram.R.string.push_channel_groups)
+                    )
+                )
+                manager.createNotificationChannelGroup(
+                    NotificationChannelGroup(
+                        GROUP_CHANNELS, context.getString(org.monogram.R.string.push_channel_channels)
+                    )
+                )
+                manager.createNotificationChannelGroup(
+                    NotificationChannelGroup(
+                        GROUP_OTHER, context.getString(org.monogram.R.string.push_channel_other)
+                    )
+                )
+                manager.createNotificationChannelGroup(
+                    NotificationChannelGroup(
+                        GROUP_FOLDERS, context.getString(org.monogram.R.string.push_group_folders)
+                    )
+                )
+                manager.createNotificationChannelGroup(
+                    NotificationChannelGroup(
+                        GROUP_STORIES, context.getString(org.monogram.R.string.push_group_stories)
+                    )
+                )
+                manager.createNotificationChannelGroup(
+                    NotificationChannelGroup(
+                        GROUP_REACTIONS, context.getString(org.monogram.R.string.push_group_reactions)
+                    )
+                )
+                ensureChannel(
+                    manager, context, PRIVATE, org.monogram.R.string.push_channel_private, GROUP_PRIVATE
+                )
+                ensureChannel(
+                    manager, context, GROUPS, org.monogram.R.string.push_channel_groups, GROUP_GROUPS
+                )
+                ensureChannel(
+                    manager, context, CHANNELS, org.monogram.R.string.push_channel_channels, GROUP_CHANNELS
+                )
+                ensureChannel(
+                    manager, context, STORIES, org.monogram.R.string.push_channel_stories, GROUP_STORIES
+                )
+                ensureChannel(
+                    manager,
+                    context,
+                    REACTIONS,
+                    org.monogram.R.string.push_channel_reactions,
+                    GROUP_REACTIONS
+                )
+                ensureChannel(
+                    manager, context, OTHER, org.monogram.R.string.push_channel_other, GROUP_OTHER
+                )
+                ensureChannel(
+                    manager, context, CALLS, org.monogram.R.string.push_channel_calls, GROUP_OTHER
+                )
+                baseChannelsEnsured = true
+            }
+            pendingFolders.forEach { folder ->
+                val title = folder.title.ifBlank { context.getString(org.monogram.R.string.push_folder, folder.id) }
+                ensureChannel(
+                    manager,
+                    context,
+                    folderChannel(folder.id),
+                    title,
+                    GROUP_FOLDERS,
+                )
+                ensuredFolderTitles[folder.id] = title
+            }
+            // Folder channel IDs are shared across accounts; one account cannot safely prune them.
         }
-        // Folder channel IDs are shared across accounts; one account cannot safely prune them.
     }
 
     /**

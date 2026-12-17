@@ -1,5 +1,8 @@
 package org.monogram.feature.dialog
 
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import org.monogram.core.models.Checklists
 import org.monogram.core.models.CompactJson
 import org.monogram.core.models.Message
@@ -34,18 +37,20 @@ internal data class ChecklistEditState(
         )
     }
 
-    fun encode(): String {
-        fun quote(value: String?) = value?.let { "\"${CompactJson.escape(it)}\"" } ?: "null"
-        return "{\"v\":1,\"chat\":$chatId,\"thread\":$threadId,\"id\":$messageId,\"date\":$date," + "\"list\":${
-            quote(
-                checklistJson
-            )
-        },\"item\":$itemId,\"text\":${quote(draft)},\"entities\":${
-            quote(
-                entitiesJson
-            )
-        },\"markdown\":$markdown}"
-    }
+    fun encode(): String = Json.encodeToString(
+        StoredChecklistEditState(
+            version = 1,
+            chatId = chatId,
+            threadId = threadId,
+            messageId = messageId,
+            date = date,
+            checklistJson = checklistJson,
+            itemId = itemId,
+            draft = draft,
+            entitiesJson = entitiesJson,
+            markdown = markdown,
+        )
+    )
 
     companion object {
         fun decode(raw: String?): ChecklistEditState? {
@@ -82,6 +87,20 @@ internal data class ChecklistEditState(
         }
     }
 }
+
+@Serializable
+private data class StoredChecklistEditState(
+    @SerialName("v") val version: Int,
+    @SerialName("chat") val chatId: Long,
+    @SerialName("thread") val threadId: Int,
+    @SerialName("id") val messageId: Int,
+    val date: Long,
+    @SerialName("list") val checklistJson: String,
+    @SerialName("item") val itemId: Int?,
+    @SerialName("text") val draft: String,
+    @SerialName("entities") val entitiesJson: String?,
+    val markdown: Boolean,
+)
 
 internal fun DialogStore.State.checklistEditEntities(): List<TextEntity> =
     (draftEntities + draftMentions.map {

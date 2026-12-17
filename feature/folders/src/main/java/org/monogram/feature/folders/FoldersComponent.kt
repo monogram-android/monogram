@@ -19,10 +19,10 @@ class FoldersComponent(
     client: MtprotoClient,
     warmup: OfflineWarmup?,
 ) : ComponentContext by componentContext {
-
-    private val store = instanceKeeper.getStore {
-        FoldersStoreFactory(storeFactory, client, warmup).create()
-    }
+    private val store =
+        instanceKeeper.getStore {
+            FoldersStoreFactory(storeFactory, client, warmup).create()
+        }
 
     val state: StateFlow<FoldersStore.State> = store.stateFlow
 
@@ -31,9 +31,16 @@ class FoldersComponent(
     val editing: StateFlow<Folder?> = editingState.asStateFlow()
 
     fun onRefresh() = store.accept(FoldersStore.Intent.Refresh)
+
     fun onHydrateChats() = store.accept(FoldersStore.Intent.HydrateChats)
-    fun onMoveFolder(from: Int, to: Int) =
-        store.accept(FoldersStore.Intent.Move(from = from, to = to))
+
+    fun onMoveFolder(
+        from: Int,
+        to: Int,
+    ) = store.accept(FoldersStore.Intent.Move(from = from, to = to))
+
+    fun onCommitFolderOrder() = store.accept(FoldersStore.Intent.CommitOrder)
+
     fun onEditFolder(folder: Folder) {
         editingState.value = folder
     }

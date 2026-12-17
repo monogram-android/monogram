@@ -40,7 +40,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -101,13 +100,7 @@ fun SettingsContent(
     gestureDispatcher: BackDispatcher? = null,
     folders: SettingsFolderHost? = null,
 ) {
-    val state by component.state.collectAsState()
-    val accountDetails by component.accountDetails.collectAsStateWithLifecycle()
-    val updateState by component.updateState.collectAsState()
-    val sponsorIds by SponsorRegistry.sponsorIds.collectAsState()
-    val notifications by component.notifications.collectAsState()
-    val appearance by AppearanceSettings.state.collectAsStateWithLifecycle()
-    val download by DownloadSettings.state.collectAsStateWithLifecycle()
+    val state by component.state.collectAsStateWithLifecycle()
     var confirmLogout by rememberSaveable { mutableStateOf(false) }
     var confirmRemoveAccount by remember { mutableStateOf<Long?>(null) }
     var confirmClearLogs by rememberSaveable { mutableStateOf(false) }
@@ -118,14 +111,6 @@ fun SettingsContent(
     var clearSelection by remember { mutableStateOf<Set<String>?>(null) }
     var confirmChatId by remember { mutableStateOf<Long?>(null) }
     var pickingLimit by remember { mutableStateOf(false) }
-    val cacheLimit by MediaCacheLimitStore.current.collectAsStateWithLifecycle()
-    val cacheLimitText = cacheLimitLabel(cacheLimit)
-    val activeDeviceCount by component.devices.collectAsStateWithLifecycle()
-    LaunchedEffect(component) {
-        if (activeDeviceCount.sessions.isEmpty()) {
-            component.onDevices(DevicesStore.Intent.Refresh)
-        }
-    }
     var debugStatsExpanded by rememberSaveable { mutableStateOf("") }
     val pages by component.pages.subscribeAsState()
     val page = pages.active.instance
@@ -163,55 +148,6 @@ fun SettingsContent(
     }
     val pageStates = rememberSaveableStateHolder()
     val profile = state.profile
-    val cacheGeneration = rememberCacheGeneration(
-        remember(component.mediaRepository, profile?.id, profile?.avatarCacheKey) {
-            profile?.id?.let { peer ->
-                component.mediaRepository?.cacheGeneration(
-                    listOf(
-                        peerAvatarCacheKey(peer, profile.avatarCacheKey),
-                        peerAvatarCacheKey(peer),
-                    ),
-                )
-            }
-        },
-    )
-    val selfAvatarPreview = rememberStrippedPreview(
-        Triple(
-            component.mediaRepository,
-            profile?.id,
-            profile?.avatarCacheKey,
-        ),
-    ) {
-        profile?.id?.let {
-            component.mediaRepository?.peerInlineThumbJpeg(
-                it,
-                profile.avatarCacheKey,
-            )
-        }
-    }
-    val avatarFile = rememberEnsuredFile(
-        generation = cacheGeneration,
-        identity = profile?.id?.value to profile?.avatarCacheKey,
-        resolve = {
-            profile?.avatarCacheKey?.let { component.mediaRepository?.cachedFile(it) }
-        },
-        ensure = {
-            val repo = component.mediaRepository ?: return@rememberEnsuredFile null
-            val peer = profile?.id ?: return@rememberEnsuredFile null
-            val key = peerAvatarCacheKey(peer, profile.avatarCacheKey)
-            when (val result = repo.ensureLocalAvatar(peer, key)) {
-                is Outcome.Ok -> result.value
-                is Outcome.Err -> null
-            }
-        },
-    )
-
-    val accountTitle = profile?.title ?: stringResource(R.string.settings_account)
-    val accountSubtitle = profileSubtitle(
-        username = profile?.username,
-        phone = profile?.phone,
-        loaded = profile != null,
-    )
     val title = when (page) {
         SettingsPage.Home -> {
             stringResource(R.string.settings_title)
@@ -445,11 +381,65 @@ fun SettingsContent(
                         }
 
                         SettingsPage.Home -> {
+                            val accountDetails by component.accountDetails.collectAsStateWithLifecycle()
+                            val updateState by component.updateState.collectAsStateWithLifecycle()
+                            val sponsorIds by SponsorRegistry.sponsorIds.collectAsStateWithLifecycle()
+                            val cacheGeneration = rememberCacheGeneration(
+                                remember(component.mediaRepository, profile?.id, profile?.avatarCacheKey) {
+                                    profile?.id?.let { peer ->
+                                        component.mediaRepository?.cacheGeneration(
+                                            listOf(
+                                                peerAvatarCacheKey(peer, profile.avatarCacheKey),
+                                                peerAvatarCacheKey(peer),
+                                            ),
+                                        )
+                                    }
+                                },
+                            )
+                            val avatarFile = rememberEnsuredFile(
+                                generation = cacheGeneration,
+                                identity = Triple(component.mediaRepository, profile?.id?.value, profile?.avatarCacheKey),
+                                resolve = {
+                                    val peer = profile?.id ?: return@rememberEnsuredFile null
+                                    val cacheKey = profile.avatarCacheKey ?: return@rememberEnsuredFile null
+                                    component.mediaRepository?.cachedFile(peerAvatarCacheKey(peer, cacheKey))
+                                },
+                                ensure = {
+                                    val repo = component.mediaRepository ?: return@rememberEnsuredFile null
+                                    val peer = profile?.id ?: return@rememberEnsuredFile null
+                                    val key = peerAvatarCacheKey(peer, profile.avatarCacheKey)
+                                    when (val result = repo.ensureLocalAvatar(peer, key)) {
+                                        is Outcome.Ok -> result.value
+                                        is Outcome.Err -> null
+                                    }
+                                },
+                            )
+                            val selfAvatarPreview = rememberStrippedPreview(
+                                identity = Triple(
+                                    component.mediaRepository,
+                                    profile?.id,
+                                    profile?.avatarCacheKey,
+                                ),
+                                demand = avatarFile == null && profile?.avatarCacheKey != null,
+                            ) {
+                                profile?.id?.let {
+                                    component.mediaRepository?.peerInlineThumbJpeg(
+                                        it,
+                                        profile.avatarCacheKey,
+                                    )
+                                }
+                            }
+                            val accountTitle = profile?.title ?: stringResource(R.string.settings_account)
+                            val accountSubtitle = profileSubtitle(
+                                username = profile?.username,
+                                phone = profile?.phone,
+                                loaded = profile != null,
+                            )
                             val avatarPoster =
                                 rememberAvatarVideoPoster(avatarFile, cacheGeneration)
                             SettingsPageList(innerPadding) {
                                 if (state.error != null) {
-                                    item {
+                                    item(key = "settings-home-error") {
                                         AppStatusBanner(
                                             sync = AppSyncStatus.Hidden,
                                             error = state.error,
@@ -473,8 +463,7 @@ fun SettingsContent(
                                     selfPeerId = state.profile?.id?.value,
                                     updateState = updateState,
                                     updatesEnabled = component.updatesEnabled,
-                                    devicesSubtitle = activeDeviceCount.sessions.count { !it.current && !it.passwordPending }
-                                        .takeIf { it > 0 },
+                                    devicesSubtitle = null,
                                     apiLayer = state.apiLayer,
                                     accountUserIds = component.accountUserIds,
                                     accountDetails = accountDetails,
@@ -494,6 +483,10 @@ fun SettingsContent(
                         }
 
                         SettingsPage.Data -> {
+                            LaunchedEffect(component) { component.onRefreshCache() }
+                            val download by DownloadSettings.state.collectAsStateWithLifecycle()
+                            val cacheLimit by MediaCacheLimitStore.current.collectAsStateWithLifecycle()
+                            val cacheLimitText = cacheLimitLabel(cacheLimit)
                             SettingsPageList(innerPadding) {
                                 dataItems(
                                     cacheBytes = state.cacheBytes,
@@ -567,15 +560,18 @@ fun SettingsContent(
                         }
 
                         is SettingsPage.AutoDownload -> {
+                            val download by DownloadSettings.state.collectAsStateWithLifecycle()
+                            val network = parseAutoDownloadNetwork(visiblePage.network)
                             SettingsPageList(innerPadding) {
                                 autoDownloadItems(
-                                    network = parseAutoDownloadNetwork(visiblePage.network),
-                                    preset = download.presetFor(parseAutoDownloadNetwork(visiblePage.network)),
+                                    network = network,
+                                    preset = download.presetFor(network),
                                 )
                             }
                         }
 
                         SettingsPage.Appearance -> {
+                            val appearance by AppearanceSettings.state.collectAsStateWithLifecycle()
                             SettingsPageList(innerPadding) {
                                 appearanceItems(
                                     appearance = appearance,
@@ -593,6 +589,7 @@ fun SettingsContent(
                         }
 
                         SettingsPage.Notifications -> {
+                            val notifications by component.notifications.collectAsStateWithLifecycle()
                             SettingsPageList(innerPadding) {
                                 notificationsItems(
                                     component,
@@ -608,6 +605,7 @@ fun SettingsContent(
                         }
 
                         is SettingsPage.NotificationCategory -> {
+                            val notifications by component.notifications.collectAsStateWithLifecycle()
                             SettingsPageList(innerPadding) {
                                 notificationCategoryItems(
                                     component,
@@ -619,6 +617,7 @@ fun SettingsContent(
                         }
 
                         SettingsPage.NotificationExceptions -> {
+                            val notifications by component.notifications.collectAsStateWithLifecycle()
                             var editingChatId by remember { mutableStateOf<Long?>(null) }
                             SettingsPageList(innerPadding) {
                                 notificationExceptionItems(
@@ -638,6 +637,7 @@ fun SettingsContent(
                         }
 
                         SettingsPage.NotificationDebug -> {
+                            val notifications by component.notifications.collectAsStateWithLifecycle()
                             SettingsPageList(innerPadding) {
                                 notificationDebugItems(component, notifications)
                             }
@@ -731,6 +731,7 @@ fun SettingsContent(
     }
 
     if (pickingLimit) {
+        val cacheLimit by MediaCacheLimitStore.current.collectAsStateWithLifecycle()
         CacheLimitPickerDialog(
             current = cacheLimit,
             onSelect = { limit ->

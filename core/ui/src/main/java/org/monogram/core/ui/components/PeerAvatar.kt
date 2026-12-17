@@ -10,6 +10,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -18,6 +20,7 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -30,7 +33,12 @@ import coil.fetch.SourceResult
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.Options
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.monogram.core.ui.FileRenderMeta
 import org.monogram.core.ui.mp4File
+import org.monogram.core.ui.peekCachedFileRenderMeta
+import org.monogram.core.ui.resolveFileRenderMeta
 import org.monogram.core.ui.webmFile
 import java.io.File
 
@@ -71,6 +79,8 @@ fun ServiceAvatar(
         )
     }
 }
+
+private val DefaultPreviewBlur = PreviewBlurTransformation()
 
 private object AvatarVideoDecoder : Decoder.Factory {
     override fun create(
@@ -113,6 +123,40 @@ fun PeerAvatar(
     val avatarBg = remember(title) {
         org.monogram.core.ui.ColorUtils.generateColorFromHash(title)
     }
+    val fileMeta by produceState<FileRenderMeta?>(
+        initialValue = peekCachedFileRenderMeta(imageFile),
+        key1 = imageFile,
+    ) {
+        value = if (imageFile == null) null else withContext(Dispatchers.IO) { resolveFileRenderMeta(imageFile) }
+    }
+    val context = LocalContext.current
+    val sizePx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(1) }
+    val resolvedMeta = fileMeta
+    val avatarRequest = remember(context, resolvedMeta?.path, resolvedMeta?.length, resolvedMeta?.lastModified, sizePx) {
+        resolvedMeta?.takeIf { !it.isVideo }?.let { meta ->
+            val key = "${meta.path}:${meta.length}:${meta.lastModified}:$sizePx"
+            ImageRequest.Builder(context)
+                .data(meta.file)
+                .memoryCacheKey(key)
+                .diskCacheKey(key)
+                .size(sizePx)
+                .crossfade(false)
+                .build()
+        }
+    }
+    val preview = previewBytes?.takeIf { resolvedMeta == null && it.isNotEmpty() }
+    val previewRequest = remember(context, preview) {
+        preview?.let { bytes ->
+            ImageRequest.Builder(context)
+                .data(bytes)
+                .memoryCacheKey("peer-stripped:${bytes.size}:${bytes.contentHashCode()}")
+                .diskCachePolicy(CachePolicy.DISABLED)
+                .crossfade(false)
+                .size(128)
+                .transformations(DefaultPreviewBlur)
+                .build()
+        }
+    }
     Box(
         modifier = modifier
             .size(size)
@@ -136,24 +180,18 @@ fun PeerAvatar(
                 contentScale = ContentScale.Crop,
             )
         }
-        val file = imageFile?.takeIf { it.exists() && it.length() > 0L }
-        val preview = previewBytes?.takeIf { file == null && it.isNotEmpty() }
-        if (file != null) {
-            if (webmFile(file) || mp4File(file)) {
+        if (resolvedMeta != null) {
+            if (resolvedMeta.isVideo) {
                 LoopingVideo(
-                    file = file,
+                    file = resolvedMeta.file,
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(CircleShape),
                     crop = true,
                 )
-            } else {
-                val context = LocalContext.current
+            } else if (avatarRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context).data(file)
-                        .memoryCacheKey("${file.absolutePath}:${file.length()}:${file.lastModified()}")
-                        .diskCacheKey("${file.absolutePath}:${file.length()}:${file.lastModified()}")
-                        .crossfade(false).build(),
+                    model = avatarRequest,
                     contentDescription = null,
                     modifier = Modifier
                         .fillMaxSize()
@@ -161,13 +199,9 @@ fun PeerAvatar(
                     contentScale = ContentScale.Crop,
                 )
             }
-        } else if (preview != null) {
-            val context = LocalContext.current
+        } else if (previewRequest != null) {
             AsyncImage(
-                model = ImageRequest.Builder(context).data(preview)
-                    .memoryCacheKey("peer-stripped:${preview.size}:${preview.contentHashCode()}")
-                    .diskCachePolicy(CachePolicy.DISABLED).crossfade(false).size(128)
-                    .transformations(PreviewBlurTransformation()).build(),
+                model = previewRequest,
                 contentDescription = null,
                 modifier = Modifier
                     .fillMaxSize()

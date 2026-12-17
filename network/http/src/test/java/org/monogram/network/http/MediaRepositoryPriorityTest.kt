@@ -449,4 +449,37 @@ class MediaRepositoryPriorityTest {
             assertTrue(job.await() is Outcome.Ok)
             repo.shutdown()
         }
+
+    @Test
+    fun nativeProgressBurstIsThrottledPerKey(): Unit =
+        runBlocking {
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            lateinit var repo: MediaRepository
+            repo =
+                MediaRepository(
+                    cacheRoot = tmp.newFolder("cache-progress-throttle"),
+                    telegramFetcher =
+                        TelegramMediaFetcher { _, _, destPath, _, _ ->
+                            started.complete(Unit)
+                            repo.onNativeProgress(destPath, 8192)
+                            repo.onNativeProgress(destPath, 16384)
+                            repo.onNativeProgress(destPath, 32768)
+                            release.await()
+                            File(destPath).writeBytes(byteArrayOf(1, 2, 3))
+                            Outcome.Ok(destPath)
+                        },
+                    maxConcurrentTelegram = 1,
+                )
+            val job =
+                async(Dispatchers.IO) {
+                    repo.ensureIndexedMedia(PeerId(1), 0, "photo:throttle", priority = MediaPriority.USER)
+                }
+            started.await()
+            delay(20)
+            assertEquals(8192L, repo.downloadProgress.value["photo:throttle"])
+            release.complete(Unit)
+            assertTrue(job.await() is Outcome.Ok)
+            repo.shutdown()
+        }
 }

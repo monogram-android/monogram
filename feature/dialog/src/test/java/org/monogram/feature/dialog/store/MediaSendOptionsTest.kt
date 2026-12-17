@@ -8,7 +8,7 @@ import org.monogram.feature.dialog.DialogStore
 
 class MediaSendOptionsTest {
     private val photo = UploadItem("synthetic-photo", "photo")
-    private val state = DialogStore.State(PeerId(7), pendingAttach = listOf(photo))
+    private val state = DialogStore.State(PeerId(7), pendingAttach = listOf(photo), accessKnown = true)
 
     @Test
     fun attachmentOnlyAndPhotoOnlyPermissionsAreSupported() {
@@ -44,6 +44,7 @@ class MediaSendOptionsTest {
         assertFalse(mediaOptionsAllowed(state.copy(pendingAttach = emptyList())))
         assertFalse(mediaOptionsAllowed(state.copy(sending = true)))
         assertFalse(mediaOptionsAllowed(state.copy(draftUnsupported = true)))
+        assertFalse(mediaOptionsAllowed(state.copy(accessKnown = false)))
         assertFalse(mediaOptionsAllowed(state.copy(left = true)))
         assertFalse(mediaOptionsAllowed(state.copy(blockedByMe = true)))
         assertFalse(mediaOptionsAllowed(state.copy(canView = false)))

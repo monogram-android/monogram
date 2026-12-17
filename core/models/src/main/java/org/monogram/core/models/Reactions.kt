@@ -1,9 +1,26 @@
 package org.monogram.core.models
 
+import kotlinx.serialization.Required
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
+
+@Serializable
 data class MessageReaction(
+    @SerialName("e")
     val emoticon: String? = null,
+    @SerialName("d")
     val documentId: Long? = null,
+    @SerialName("c")
     val count: Int,
+    @Required
+    @SerialName("me")
     val chosen: Boolean = false,
 )
 
@@ -44,15 +61,7 @@ fun reactionPickerChoices(
 }
 
 fun encodeReactionsJson(rows: List<MessageReaction>): String =
-    rows.joinToString(separator = ",", prefix = "[", postfix = "]") { row ->
-        buildString {
-            append('{')
-            if (row.emoticon != null) append("\"e\":\"${row.emoticon}\",")
-            if (row.documentId != null) append("\"d\":${row.documentId},")
-            append("\"c\":${row.count},\"me\":${row.chosen}")
-            append('}')
-        }
-    }
+    Json.encodeToString(rows)
 
 fun toggleChosenReaction(raw: String?, emoticon: String, documentId: Long): String {
     val rows = parseReactionsJson(raw).toMutableList()
@@ -80,15 +89,17 @@ fun toggleChosenReaction(raw: String?, emoticon: String, documentId: Long): Stri
 
 fun parseReactionsJson(raw: String?): List<MessageReaction> {
     if (raw.isNullOrBlank()) return emptyList()
-    val body = raw.trim().removePrefix("[").removeSuffix("]")
-    if (body.isBlank()) return emptyList()
-    return body.split("},{").mapNotNull { chunk ->
-        val obj = chunk.trim().trimStart('{').trimEnd('}')
-        if (obj.isBlank()) return@mapNotNull null
-        val emoji = field(obj, "e")
-        val document = field(obj, "d")?.toLongOrNull()
-        val count = field(obj, "c")?.toIntOrNull() ?: 0
-        val chosen = field(obj, "me") == "true"
+    val rows = try {
+        Json.parseToJsonElement(raw) as? JsonArray
+    } catch (_: IllegalArgumentException) {
+        null
+    } ?: return emptyList()
+    return rows.mapNotNull { element ->
+        val obj = element as? JsonObject ?: return@mapNotNull null
+        val emoji = (obj["e"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val document = (obj["d"] as? JsonPrimitive)?.longOrNull
+        val count = (obj["c"] as? JsonPrimitive)?.intOrNull ?: 0
+        val chosen = (obj["me"] as? JsonPrimitive)?.booleanOrNull == true
         if (emoji == null && document == null) return@mapNotNull null
         MessageReaction(
             emoticon = emoji,
@@ -96,22 +107,5 @@ fun parseReactionsJson(raw: String?): List<MessageReaction> {
             count = count,
             chosen = chosen,
         )
-    }
-}
-
-private fun field(obj: String, key: String): String? {
-    val needle = "\"$key\":"
-    val at = obj.indexOf(needle)
-    if (at < 0) return null
-    var i = at + needle.length
-    while (i < obj.length && obj[i].isWhitespace()) i++
-    if (i >= obj.length) return null
-    return if (obj[i] == '"') {
-        val end = obj.indexOf('"', i + 1)
-        if (end < 0) null else obj.substring(i + 1, end)
-    } else {
-        val end = obj.indexOf(',', i).let { if (it < 0) obj.indexOf('}', i) else it }
-            .let { if (it < 0) obj.length else it }
-        obj.substring(i, end).trim().trimEnd('}')
     }
 }

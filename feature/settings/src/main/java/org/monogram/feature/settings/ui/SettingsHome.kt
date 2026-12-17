@@ -32,8 +32,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalUriHandler
@@ -53,6 +53,7 @@ import org.monogram.core.ui.components.ItemPosition
 import org.monogram.core.ui.components.PeerAvatar
 import org.monogram.core.ui.components.SectionHeader
 import org.monogram.core.ui.components.SettingsTile
+import org.monogram.core.ui.rememberCacheGeneration
 import org.monogram.core.ui.rememberEnsuredFile
 import org.monogram.core.ui.rememberStrippedPreview
 import org.monogram.feature.settings.R
@@ -88,7 +89,7 @@ internal fun LazyListScope.homeItems(
     onRemoveAccount: (Long) -> Unit = {},
     onAddAccount: () -> Unit = {},
 ) {
-    item {
+    item(key = "settings-account-header") {
         AccountHeader(
             title = stateTitle,
             subtitle = stateSubtitle,
@@ -98,7 +99,7 @@ internal fun LazyListScope.homeItems(
             onClick = component::onOpenProfile,
         )
     }
-    item { SectionHeader(stringResource(R.string.settings_section_account)) }
+    item(key = "settings-section-account") { SectionHeader(stringResource(R.string.settings_section_account)) }
     accountUserIds.forEachIndexed { index, userId ->
         item(key = "settings-account-$userId") {
             val active = userId == activeAccountUserId
@@ -160,7 +161,7 @@ internal fun LazyListScope.homeItems(
             )
         }
     }
-    item {
+    item(key = "settings-add-account") {
         SettingsTile(
             icon = Icons.Outlined.Add,
             title = stringResource(R.string.settings_add_account),
@@ -169,8 +170,8 @@ internal fun LazyListScope.homeItems(
             onClick = onAddAccount,
         )
     }
-    item { SectionHeader(stringResource(R.string.settings_section_settings)) }
-    item {
+    item(key = "settings-section-settings") { SectionHeader(stringResource(R.string.settings_section_settings)) }
+    item(key = "settings-appearance") {
         SettingsTile(
             icon = Icons.Outlined.Palette,
             title = stringResource(R.string.settings_storage_chats),
@@ -181,7 +182,7 @@ internal fun LazyListScope.homeItems(
             trailingContent = { Chevron() },
         )
     }
-    item {
+    item(key = "settings-folders") {
         SettingsTile(
             icon = Icons.Outlined.Folder,
             title = stringResource(R.string.settings_folders),
@@ -192,7 +193,7 @@ internal fun LazyListScope.homeItems(
             trailingContent = { Chevron() },
         )
     }
-    item {
+    item(key = "settings-notifications") {
         SettingsTile(
             icon = Icons.Outlined.Notifications,
             title = stringResource(R.string.settings_notifications),
@@ -203,7 +204,7 @@ internal fun LazyListScope.homeItems(
             trailingContent = { Chevron() },
         )
     }
-    item {
+    item(key = "settings-proxy") {
         SettingsTile(
             icon = Icons.Outlined.VpnKey,
             title = stringResource(R.string.settings_proxy),
@@ -214,7 +215,7 @@ internal fun LazyListScope.homeItems(
             trailingContent = { Chevron() },
         )
     }
-    item {
+    item(key = "settings-devices") {
         SettingsTile(
             icon = Icons.Outlined.Devices,
             title = stringResource(R.string.settings_devices),
@@ -227,7 +228,7 @@ internal fun LazyListScope.homeItems(
             trailingContent = { Chevron() },
         )
     }
-    item {
+    item(key = "settings-data") {
         SettingsTile(
             icon = Icons.Outlined.Storage,
             title = stringResource(R.string.settings_data),
@@ -238,8 +239,8 @@ internal fun LazyListScope.homeItems(
             trailingContent = { Chevron() },
         )
     }
-    item { SectionHeader(stringResource(R.string.settings_section_sponsors)) }
-    item {
+    item(key = "settings-section-sponsors") { SectionHeader(stringResource(R.string.settings_section_sponsors)) }
+    item(key = "settings-sponsors") {
         val uriHandler = LocalUriHandler.current
         val selfIsSponsor = selfPeerId != null && selfPeerId in sponsorIds
         SettingsTile(
@@ -253,7 +254,7 @@ internal fun LazyListScope.homeItems(
         )
     }
     if (selfPeerId == null || selfPeerId !in sponsorIds) {
-        item {
+        item(key = "settings-sponsor-promo") {
             val uriHandler = LocalUriHandler.current
             SettingsTile(
                 icon = Icons.Outlined.Star,
@@ -266,8 +267,8 @@ internal fun LazyListScope.homeItems(
             )
         }
     }
-    item { SectionHeader(stringResource(R.string.settings_section_help)) }
-    item {
+    item(key = "settings-section-help") { SectionHeader(stringResource(R.string.settings_section_help)) }
+    item(key = "settings-channel") {
         val uri = LocalUriHandler.current
         SettingsTile(
             icon = Icons.Outlined.Campaign,
@@ -279,7 +280,7 @@ internal fun LazyListScope.homeItems(
             trailingContent = { Chevron() },
         )
     }
-    item {
+    item(key = "settings-chat") {
         val uri = LocalUriHandler.current
         SettingsTile(
             icon = Icons.AutoMirrored.Outlined.Chat,
@@ -291,7 +292,7 @@ internal fun LazyListScope.homeItems(
             trailingContent = { Chevron() },
         )
     }
-    item {
+    item(key = "settings-faq") {
         val uri = LocalUriHandler.current
         SettingsTile(
             icon = Icons.AutoMirrored.Outlined.Help,
@@ -303,7 +304,7 @@ internal fun LazyListScope.homeItems(
             trailingContent = { Chevron() },
         )
     }
-    item {
+    item(key = "settings-ask") {
         val uri = LocalUriHandler.current
         SettingsTile(
             icon = Icons.AutoMirrored.Outlined.Chat,
@@ -317,9 +318,9 @@ internal fun LazyListScope.homeItems(
     }
     if (updatesEnabled) {
         val supporter = selfPeerId != null && selfPeerId in sponsorIds
-        item { SectionHeader(stringResource(R.string.settings_section_about)) }
-        item {
-            val betaPref by AppUpdateSettings.betaUpdates.collectAsState()
+        item(key = "settings-section-about") { SectionHeader(stringResource(R.string.settings_section_about)) }
+        item(key = "settings-update-beta") {
+            val betaPref by AppUpdateSettings.betaUpdates.collectAsStateWithLifecycle()
             val beta = supporter && betaPref
             SettingsTile(
                 icon = Icons.Outlined.Science,
@@ -384,8 +385,8 @@ internal fun LazyListScope.homeItems(
             }
         }
     }
-    item { SectionHeader(stringResource(R.string.settings_section_session)) }
-    item {
+    item(key = "settings-section-session") { SectionHeader(stringResource(R.string.settings_section_session)) }
+    item(key = "settings-logout") {
         SettingsTile(
             icon = Icons.AutoMirrored.Outlined.Logout,
             title = stringResource(R.string.settings_logout),
@@ -396,7 +397,7 @@ internal fun LazyListScope.homeItems(
             onClick = onLogout,
         )
     }
-    item {
+    item(key = "settings-about") {
         val about = buildString {
             append(stringResource(R.string.settings_about))
             append(' ')
@@ -515,12 +516,12 @@ private fun SettingsAccountAvatar(
         PeerAvatar(title = title, size = 40.dp)
         return
     }
-    val peerId = PeerId(userId)
+    val peerId = remember(userId) { PeerId(userId) }
     val avatarCacheKey = peerAvatarCacheKey(peerId, details.avatarCacheKey)
-    val generation by repo.cacheGeneration.collectAsStateWithLifecycle()
+    val generation = rememberCacheGeneration(
+        remember(repo, avatarCacheKey) { repo.cacheGeneration(avatarCacheKey) },
+    )
     val identity = Triple(repo, userId, avatarCacheKey)
-    val preview =
-        rememberStrippedPreview(identity) { repo.peerInlineThumbJpeg(peerId, avatarCacheKey) }
     val file = rememberEnsuredFile(
         generation = generation,
         identity = identity,
@@ -533,6 +534,10 @@ private fun SettingsAccountAvatar(
         },
         demand = canDownload,
     )
+    val preview = rememberStrippedPreview(
+        identity = identity,
+        demand = file == null && details.avatarCacheKey != null,
+    ) { repo.peerInlineThumbJpeg(peerId, avatarCacheKey) }
     ImageCache.AccountScope(repo.cacheRoot) {
         PeerAvatar(title = title, size = 40.dp, imageFile = file, previewBytes = preview)
     }
@@ -598,7 +603,7 @@ internal fun profileSubtitle(
     loaded: Boolean,
 ): String {
     val handle = username?.takeIf { it.isNotBlank() }?.let { "@$it" }
-    val number = phone?.takeIf { it.isNotBlank() }?.let(::displayPhone)
+    val number = remember(phone) { phone?.takeIf { it.isNotBlank() }?.let(::displayPhone) }
     return when {
         handle != null && number != null -> "$handle\n$number"
         handle != null -> handle

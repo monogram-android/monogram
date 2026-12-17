@@ -1,8 +1,13 @@
 package org.monogram.feature.dialog
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.monogram.core.database.SessionMetadataStore
 import org.monogram.core.models.CompactJson
+import org.monogram.core.models.NotifyDefaults
+import org.monogram.core.models.ReactionChoice
 import org.monogram.core.models.SavedGif
 import org.monogram.core.models.StickerPack
 import org.monogram.network.bridge.MtprotoClient
@@ -140,7 +145,14 @@ internal class DialogMemory(
     val pins: PinnedBarCache = PinnedBarCache(),
     val tags: SenderTagCache = SenderTagCache(),
     val topics: TopicListCache = TopicListCache(),
+    val cacheAccountGlobals: Boolean = true,
 ) {
+    @Volatile
+    var notifyDefaults: NotifyDefaults? = null
+
+    @Volatile
+    var recentReactions: List<ReactionChoice>? = null
+
     companion object {
         val legacy = DialogMemory(
             StickerCatalogMemory,
@@ -148,7 +160,8 @@ internal class DialogMemory(
             SavedGifMemory,
             PinnedBarMemory,
             SenderTagMemory,
-            TopicListMemory
+            TopicListMemory,
+            cacheAccountGlobals = false,
         )
         private val accounts = WeakHashMap<MtprotoClient, DialogMemory>()
 
@@ -225,10 +238,9 @@ internal object PickerDisk {
         store.writeMeta(KEY_GIFS, encodeGifs(gifs))
     }
 
-    internal fun encodeCatalog(snapshot: StickerCatalogSnapshot): String {
-        val sets = snapshot.sets.joinToString(",") { encodePack(it) }
-        return "{" + "\"hash\":" + snapshot.hash + ",\"sets\":[" + sets + "]}"
-    }
+    internal fun encodeCatalog(snapshot: StickerCatalogSnapshot): String = Json.encodeToString(
+        StoredStickerCatalog(snapshot.hash, snapshot.sets.map { it.toStoredPack() }),
+    )
 
     internal fun decodeCatalog(raw: String): StickerCatalogSnapshot {
         val json = CompactJson.parse(raw) as? Map<*, *> ?: error("catalog")
@@ -239,13 +251,9 @@ internal object PickerDisk {
         )
     }
 
-    internal fun encodeGifs(gifs: List<SavedGif>): String {
-        val rows = gifs.joinToString(",") { gif ->
-            val thumb = gif.thumbCacheKey?.let { ",\"thumbCacheKey\":" + it.jsonString() } ?: ""
-            "{" + "\"documentId\":" + gif.documentId + ",\"cacheKey\":" + gif.cacheKey.jsonString() + thumb + "}"
-        }
-        return "{\"gifs\":[$rows]}"
-    }
+    internal fun encodeGifs(gifs: List<SavedGif>): String = Json.encodeToString(
+        StoredGifs(gifs.map { StoredGif(it.documentId, it.cacheKey, it.thumbCacheKey) }),
+    )
 
     internal fun decodeGifs(raw: String): List<SavedGif> {
         val json = CompactJson.parse(raw) as? Map<*, *> ?: return emptyList()
@@ -260,10 +268,44 @@ internal object PickerDisk {
         }
     }
 
-    private fun encodePack(pack: StickerPack): String {
-        val ids = pack.previewDocumentIds.joinToString(",")
-        return "{" + "\"id\":" + pack.id + ",\"title\":" + pack.title.jsonString() + ",\"shortName\":" + pack.shortName.jsonString() + ",\"count\":" + pack.count + ",\"isEmoji\":" + pack.isEmoji + ",\"accessHash\":" + pack.accessHash + ",\"previewDocumentIds\":[" + ids + "]}"
-    }
+    private fun encodePack(pack: StickerPack): String = Json.encodeToString(pack.toStoredPack())
+
+    private fun StickerPack.toStoredPack(): StoredStickerPack = StoredStickerPack(
+        id = id,
+        title = title,
+        shortName = shortName,
+        count = count,
+        isEmoji = isEmoji,
+        accessHash = accessHash,
+        previewDocumentIds = previewDocumentIds,
+    )
+
+    @Serializable
+    private data class StoredStickerCatalog(
+        val hash: Long,
+        val sets: List<StoredStickerPack>,
+    )
+
+    @Serializable
+    private data class StoredStickerPack(
+        val id: Long,
+        val title: String,
+        val shortName: String,
+        val count: Int,
+        val isEmoji: Boolean,
+        val accessHash: Long,
+        val previewDocumentIds: List<Long>,
+    )
+
+    @Serializable
+    private data class StoredGifs(val gifs: List<StoredGif>)
+
+    @Serializable
+    private data class StoredGif(
+        val documentId: Long,
+        val cacheKey: String,
+        val thumbCacheKey: String? = null,
+    )
 
     private fun Map<*, *>.toPack(): StickerPack {
         val ids = this["previewDocumentIds"] as? List<*> ?: emptyList<Any?>()
@@ -281,8 +323,6 @@ internal object PickerDisk {
     private fun Map<*, *>.long(key: String): Long = (this[key] as? Number)?.toLong() ?: 0L
 
     private fun Map<*, *>.string(key: String): String = this[key] as? String ?: ""
-
-    private fun String.jsonString(): String = "\"" + CompactJson.escape(this) + "\""
 }
 
 /** Fill process memory from disk so the first picker frame can reuse a snapshot. */

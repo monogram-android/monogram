@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.Check
@@ -47,14 +48,14 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -81,7 +82,6 @@ import org.monogram.core.ui.components.SettingsTile
 import org.monogram.core.ui.components.listItemMotion
 import org.monogram.feature.folders.FoldersStore
 import org.monogram.feature.folders.R
-import androidx.compose.foundation.shape.RoundedCornerShape
 
 private val FolderRowIconSize = 40.dp
 private val FolderRowHeight = 64.dp
@@ -91,95 +91,117 @@ fun FoldersListScreen(
     state: FoldersStore.State,
     innerPadding: PaddingValues,
     onMove: (Int, Int) -> Unit,
+    onCommitOrder: () -> Unit,
     onOpen: (Folder) -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val appearance by AppearanceSettings.state.collectAsState()
+    val appearance by AppearanceSettings.state.collectAsStateWithLifecycle()
     Column(modifier.fillMaxSize()) {
         Spacer(Modifier.height(innerPadding.calculateTopPadding()))
         AppStatusBanner(sync = AppSyncStatus.Hidden, error = state.error, onRetry = onRetry)
         val rows = state.reorderableFolders
         Box(Modifier.weight(1f)) {
             when {
-                !state.loaded -> FoldersSkeleton()
-                state.folders.isEmpty() && state.error == null -> FoldersEmptyState()
-                else -> LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .wrapContentWidth(Alignment.CenterHorizontally)
-                        .widthIn(max = 720.dp),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        top = 8.dp,
-                        end = 16.dp,
-                        bottom = WindowInsets.navigationBars.asPaddingValues()
-                            .calculateBottomPadding() + 16.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(SettingsGroupGap),
-                ) {
-                    item(key = "folders-heading") {
-                        SectionHeader(
-                            text = stringResource(R.string.folders_list_heading),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    item(key = "folders-show-all-toggle") {
-                        SettingsCard(position = ItemPosition.STANDALONE) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = FolderRowHeight)
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(FolderRowIconSize)
-                                        .background(
-                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                                            shape = CircleShape,
-                                        ),
-                                    contentAlignment = Alignment.Center,
+                !state.loaded -> {
+                    FoldersSkeleton()
+                }
+
+                state.folders.isEmpty() && state.error == null -> {
+                    FoldersEmptyState()
+                }
+
+                else -> {
+                    LazyColumn(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .wrapContentWidth(Alignment.CenterHorizontally)
+                                .widthIn(max = 720.dp),
+                        contentPadding =
+                            PaddingValues(
+                                start = 16.dp,
+                                top = 8.dp,
+                                end = 16.dp,
+                                bottom =
+                                    WindowInsets.navigationBars
+                                        .asPaddingValues()
+                                        .calculateBottomPadding() + 16.dp,
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(SettingsGroupGap),
+                    ) {
+                        item(key = "folders-heading") {
+                            SectionHeader(
+                                text = stringResource(R.string.folders_list_heading),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        item(key = "folders-show-all-toggle") {
+                            SettingsCard(position = ItemPosition.STANDALONE) {
+                                Row(
+                                    modifier =
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = FolderRowHeight)
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Folder,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MaterialTheme.colorScheme.primary,
+                                    Box(
+                                        modifier =
+                                            Modifier
+                                                .size(FolderRowIconSize)
+                                                .background(
+                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                                    shape = CircleShape,
+                                                ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Folder,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp),
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                    Spacer(Modifier.width(16.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(R.string.folders_show_all_chats),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.folders_show_all_chats_sub),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = appearance.showAllChats,
+                                        onCheckedChange = { AppearanceSettings.setShowAllChats(it) },
                                     )
                                 }
-                                Spacer(Modifier.width(16.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = stringResource(R.string.folders_show_all_chats),
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.folders_show_all_chats_sub),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Switch(
-                                    checked = appearance.showAllChats,
-                                    onCheckedChange = { AppearanceSettings.setShowAllChats(it) },
-                                )
                             }
                         }
-                    }
-                    rows.forEachIndexed { index, folder ->
-                        if (folder.id == 0 && !appearance.showAllChats) return@forEachIndexed
-                        item(key = "folder-${folder.id}") {
-                            FolderRow(
-                                folder = folder,
-                                count = if (folder.id == 0) state.allChatsCount else state.count(folder),
-                                canReorder = rows.size > 1,
-                                onMove = { delta -> onMove(index, index + delta) },
-                                onOpen = if (folder.id > 1) ({ onOpen(folder) }) else null,
-                                modifier = listItemMotion(animateAppearance = false),
-                            )
+                        rows.forEachIndexed { index, folder ->
+                            if (folder.id == 0 && !appearance.showAllChats) return@forEachIndexed
+                            item(key = "folder-${folder.id}", contentType = "folder-row") {
+                                val count =
+                                    if (folder.id == 0) {
+                                        remember(state.chats) { state.allChatsCount }
+                                    } else {
+                                        remember(state.chats, folder) { state.count(folder) }
+                                    }
+                                FolderRow(
+                                    folder = folder,
+                                    count = count,
+                                    canReorder = rows.size > 1,
+                                    onMove = { delta -> onMove(index, index + delta) },
+                                    onCommitOrder = onCommitOrder,
+                                    onOpen = if (folder.id > 1) ({ onOpen(folder) }) else null,
+                                    modifier = listItemMotion(animateAppearance = false),
+                                )
+                            }
                         }
                     }
                 }
@@ -194,32 +216,37 @@ private fun FolderRow(
     count: Int,
     canReorder: Boolean,
     onMove: (Int) -> Unit,
+    onCommitOrder: () -> Unit,
     onOpen: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val dragAccumulator = remember { mutableFloatStateOf(0f) }
     val move = rememberUpdatedState(onMove)
+    val commitOrder = rememberUpdatedState(onCommitOrder)
     val threshold = with(androidx.compose.ui.platform.LocalDensity.current) { FolderRowHeight.toPx() / 2f }
-    val title = if (folder.id == 0) {
-        stringResource(R.string.folders_all_chats)
-    } else {
-        folder.label.ifBlank { stringResource(R.string.folders_add) }
-    }
+    val title =
+        if (folder.id == 0) {
+            stringResource(R.string.folders_all_chats)
+        } else {
+            folder.label.ifBlank { stringResource(R.string.folders_add) }
+        }
     SettingsCard(modifier = modifier, position = ItemPosition.STANDALONE) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = FolderRowHeight)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = FolderRowHeight)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                modifier = Modifier
-                    .size(FolderRowIconSize)
-                    .background(
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                        shape = CircleShape,
-                    ),
+                modifier =
+                    Modifier
+                        .size(FolderRowIconSize)
+                        .background(
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            shape = CircleShape,
+                        ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -231,9 +258,10 @@ private fun FolderRow(
             }
             Spacer(Modifier.width(16.dp))
             Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier),
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .then(if (onOpen != null) Modifier.clickable(onClick = onOpen) else Modifier),
             ) {
                 Text(
                     text = title,
@@ -248,31 +276,36 @@ private fun FolderRow(
             }
             if (canReorder) {
                 Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .pointerInput(folder.id, threshold) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                down.consume()
-                                dragAccumulator.value = 0f
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull() ?: break
-                                    if (!change.pressed) break
-                                    val dy = change.positionChange().y
-                                    change.consume()
-                                    dragAccumulator.value += dy
-                                    if (dragAccumulator.value <= -threshold) {
+                    modifier =
+                        Modifier
+                            .size(40.dp)
+                            .pointerInput(folder.id, threshold) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    down.consume()
+                                    dragAccumulator.value = 0f
+                                    try {
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull() ?: break
+                                            if (!change.pressed) break
+                                            val dy = change.positionChange().y
+                                            change.consume()
+                                            dragAccumulator.value += dy
+                                            if (dragAccumulator.value <= -threshold) {
+                                                dragAccumulator.value = 0f
+                                                move.value(-1)
+                                            } else if (dragAccumulator.value >= threshold) {
+                                                dragAccumulator.value = 0f
+                                                move.value(1)
+                                            }
+                                        }
+                                    } finally {
                                         dragAccumulator.value = 0f
-                                        move.value(-1)
-                                    } else if (dragAccumulator.value >= threshold) {
-                                        dragAccumulator.value = 0f
-                                        move.value(1)
+                                        commitOrder.value()
                                     }
                                 }
-                                dragAccumulator.value = 0f
-                            }
-                        },
+                            },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -291,9 +324,10 @@ private fun FolderRow(
 private fun FoldersSkeleton() {
     val description = stringResource(R.string.folders_loading)
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .semantics { contentDescription = description },
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .semantics { contentDescription = description },
     ) {
         SectionHeader(
             text = stringResource(R.string.folders_list_heading),
@@ -308,18 +342,20 @@ private fun FoldersSkeleton() {
                 repeat(4) { index ->
                     if (index > 0) {
                         Box(
-                            modifier = Modifier
-                                .padding(start = 16.dp)
-                                .fillMaxWidth()
-                                .height(1.dp)
-                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                            modifier =
+                                Modifier
+                                    .padding(start = 16.dp)
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
                         )
                     }
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(FolderRowHeight)
-                            .padding(horizontal = 16.dp),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .height(FolderRowHeight)
+                                .padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         MonogramPlaceholder(
@@ -348,9 +384,10 @@ private fun FoldersSkeleton() {
 @Composable
 private fun FoldersEmptyState() {
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 24.dp),
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -381,54 +418,66 @@ fun FoldersEditorScreen(
     modifier: Modifier = Modifier,
 ) {
     var includeQuery by rememberSaveable { mutableStateOf("") }
-    var excludeQuery by rememberSaveable { mutableStateOf("") }
+    val excludeQueryState = rememberSaveable { mutableStateOf("") }
+    var excludeQuery by excludeQueryState
+    val includeSelected = remember(folder.chatIds) { folder.chatIds.toSet() }
+    val includeRows = remember(chats, includeSelected, includeQuery) {
+        folderChatRows(chats, includeSelected, includeQuery)
+    }
+    val excludeSelected = remember(folder.excludeChatIds) { folder.excludeChatIds.toSet() }
+    val excludeRows = remember(chats, excludeSelected, excludeQuery) {
+        folderChatRows(chats, excludeSelected, excludeQuery)
+    }
     val includeHeading = stringResource(R.string.folders_include_chats)
     val includeEmpty = stringResource(R.string.folders_include_empty)
     val excludeHeading = stringResource(R.string.folders_exclude_chats)
     val excludeEmpty = stringResource(R.string.folders_exclude_empty)
-    val includeTypes = listOf(
-        FolderTypeChip(
-            label = stringResource(R.string.folders_include_contacts),
-            icon = Icons.Outlined.Person,
-            selected = folder.includeContacts,
-            onToggle = { onChange(folder.copy(includeContacts = !folder.includeContacts)) },
-        ),
-        FolderTypeChip(
-            label = stringResource(R.string.folders_include_non_contacts),
-            icon = Icons.Outlined.PersonAdd,
-            selected = folder.includeNonContacts,
-            onToggle = { onChange(folder.copy(includeNonContacts = !folder.includeNonContacts)) },
-        ),
-        FolderTypeChip(
-            label = stringResource(R.string.folders_include_groups),
-            icon = Icons.Outlined.Groups,
-            selected = folder.includeGroups,
-            onToggle = { onChange(folder.copy(includeGroups = !folder.includeGroups)) },
-        ),
-        FolderTypeChip(
-            label = stringResource(R.string.folders_include_channels),
-            icon = Icons.Outlined.Campaign,
-            selected = folder.includeChannels,
-            onToggle = { onChange(folder.copy(includeChannels = !folder.includeChannels)) },
-        ),
-        FolderTypeChip(
-            label = stringResource(R.string.folders_include_bots),
-            icon = Icons.Outlined.SmartToy,
-            selected = folder.includeBots,
-            onToggle = { onChange(folder.copy(includeBots = !folder.includeBots)) },
-        ),
-    )
+    val includeTypes =
+        listOf(
+            FolderTypeChip(
+                label = stringResource(R.string.folders_include_contacts),
+                icon = Icons.Outlined.Person,
+                selected = folder.includeContacts,
+                onToggle = { onChange(folder.copy(includeContacts = !folder.includeContacts)) },
+            ),
+            FolderTypeChip(
+                label = stringResource(R.string.folders_include_non_contacts),
+                icon = Icons.Outlined.PersonAdd,
+                selected = folder.includeNonContacts,
+                onToggle = { onChange(folder.copy(includeNonContacts = !folder.includeNonContacts)) },
+            ),
+            FolderTypeChip(
+                label = stringResource(R.string.folders_include_groups),
+                icon = Icons.Outlined.Groups,
+                selected = folder.includeGroups,
+                onToggle = { onChange(folder.copy(includeGroups = !folder.includeGroups)) },
+            ),
+            FolderTypeChip(
+                label = stringResource(R.string.folders_include_channels),
+                icon = Icons.Outlined.Campaign,
+                selected = folder.includeChannels,
+                onToggle = { onChange(folder.copy(includeChannels = !folder.includeChannels)) },
+            ),
+            FolderTypeChip(
+                label = stringResource(R.string.folders_include_bots),
+                icon = Icons.Outlined.SmartToy,
+                selected = folder.includeBots,
+                onToggle = { onChange(folder.copy(includeBots = !folder.includeBots)) },
+            ),
+        )
     LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .wrapContentWidth(Alignment.CenterHorizontally)
-            .widthIn(max = 720.dp),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            top = innerPadding.calculateTopPadding() + 8.dp,
-            end = 16.dp,
-            bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp,
-        ),
+        modifier =
+            modifier
+                .fillMaxSize()
+                .wrapContentWidth(Alignment.CenterHorizontally)
+                .widthIn(max = 720.dp),
+        contentPadding =
+            PaddingValues(
+                start = 16.dp,
+                top = innerPadding.calculateTopPadding() + 8.dp,
+                end = 16.dp,
+                bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp,
+            ),
         verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         item(key = "name-heading") { SectionHeader(stringResource(R.string.folders_name)) }
@@ -483,7 +532,7 @@ fun FoldersEditorScreen(
             }
         }
         item(key = "exclude-heading") { SectionHeader(stringResource(R.string.folders_exclude)) }
-        item {
+        item(key = "exclude-muted", contentType = "switch-row") {
             FolderSwitchRow(
                 icon = Icons.Outlined.NotificationsOff,
                 title = stringResource(R.string.folders_exclude_muted),
@@ -492,7 +541,7 @@ fun FoldersEditorScreen(
                 onToggle = { onChange(folder.copy(excludeMuted = it)) },
             )
         }
-        item {
+        item(key = "exclude-read", contentType = "switch-row") {
             FolderSwitchRow(
                 icon = Icons.Outlined.DoneAll,
                 title = stringResource(R.string.folders_exclude_read),
@@ -501,7 +550,7 @@ fun FoldersEditorScreen(
                 onToggle = { onChange(folder.copy(excludeRead = it)) },
             )
         }
-        item {
+        item(key = "exclude-archived", contentType = "switch-row") {
             FolderSwitchRow(
                 icon = Icons.Outlined.Inventory2,
                 title = stringResource(R.string.folders_exclude_archived),
@@ -515,18 +564,19 @@ fun FoldersEditorScreen(
             emptyHint = includeEmpty,
             query = includeQuery,
             onQueryChange = { includeQuery = it },
-            selectedIds = folder.chatIds,
-            chats = chats,
+            selected = includeSelected,
+            rows = includeRows,
             keyPrefix = "inc",
             onToggle = { chat ->
-                val included = folder.chatIds.any { it == chat.id }
+                val included = chat.id in includeSelected
                 onChange(
                     folder.copy(
-                        chatIds = if (included) {
-                            folder.chatIds.filterNot { it == chat.id }
-                        } else {
-                            folder.chatIds + chat.id
-                        },
+                        chatIds =
+                            if (included) {
+                                folder.chatIds.filterNot { it == chat.id }
+                            } else {
+                                folder.chatIds + chat.id
+                            },
                     ),
                 )
             },
@@ -536,18 +586,19 @@ fun FoldersEditorScreen(
             emptyHint = excludeEmpty,
             query = excludeQuery,
             onQueryChange = { excludeQuery = it },
-            selectedIds = folder.excludeChatIds,
-            chats = chats,
+            selected = excludeSelected,
+            rows = excludeRows,
             keyPrefix = "exc",
             onToggle = { chat ->
-                val excluded = folder.excludeChatIds.any { it == chat.id }
+                val excluded = chat.id in excludeSelected
                 onChange(
                     folder.copy(
-                        excludeChatIds = if (excluded) {
-                            folder.excludeChatIds.filterNot { it == chat.id }
-                        } else {
-                            folder.excludeChatIds + chat.id
-                        },
+                        excludeChatIds =
+                            if (excluded) {
+                                folder.excludeChatIds.filterNot { it == chat.id }
+                            } else {
+                                folder.excludeChatIds + chat.id
+                            },
                     ),
                 )
             },
@@ -601,15 +652,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.folderChatPicker(
     emptyHint: String,
     query: String,
     onQueryChange: (String) -> Unit,
-    selectedIds: List<PeerId>,
-    chats: List<Chat>,
+    selected: Set<PeerId>,
+    rows: List<Chat>,
     keyPrefix: String,
     onToggle: (Chat) -> Unit,
 ) {
-    val selected = selectedIds.toSet()
-    val rows = folderChatRows(chats, selected, query)
-    item(key = "$keyPrefix-heading") { SectionHeader(heading) }
-    item(key = "$keyPrefix-search") {
+    item(key = "$keyPrefix-heading", contentType = "section-header") { SectionHeader(heading) }
+    item(key = "$keyPrefix-search", contentType = "search-field") {
         SearchField(
             query = query,
             onQueryChanged = onQueryChange,
@@ -618,7 +667,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.folderChatPicker(
         )
     }
     if (rows.isEmpty()) {
-        item(key = "$keyPrefix-empty") {
+        item(key = "$keyPrefix-empty", contentType = "empty-hint") {
             Text(
                 text = emptyHint,
                 style = MaterialTheme.typography.bodyMedium,
@@ -627,7 +676,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.folderChatPicker(
             )
         }
     } else {
-        itemsIndexed(rows, key = { _, chat -> "$keyPrefix-${chat.id.value}" }) { index, chat ->
+        itemsIndexed(
+            rows,
+            key = { _, chat -> "$keyPrefix-${chat.id.value}" },
+            contentType = { _, _ -> "chat-picker-row" },
+        ) { index, chat ->
             val on = chat.id in selected
             SettingsTile(
                 icon = Icons.Outlined.Folder,
@@ -650,13 +703,19 @@ private fun folderChatRows(
     val needle = query.trim()
     if (needle.isEmpty()) return chosen
     val matches = chats.filter { it.title.contains(needle, ignoreCase = true) }
-    return (chosen.filter { it.title.contains(needle, ignoreCase = true) } +
-        matches.filter { it.id !in selected }).distinctBy { it.id.value }.take(24)
+    return (
+        chosen.filter { it.title.contains(needle, ignoreCase = true) } +
+            matches.filter { it.id !in selected }
+    ).distinctBy { it.id.value }.take(24)
 }
 
-private fun itemPos(index: Int, size: Int): ItemPosition = when {
-    size <= 1 -> ItemPosition.STANDALONE
-    index == 0 -> ItemPosition.TOP
-    index == size - 1 -> ItemPosition.BOTTOM
-    else -> ItemPosition.MIDDLE
-}
+private fun itemPos(
+    index: Int,
+    size: Int,
+): ItemPosition =
+    when {
+        size <= 1 -> ItemPosition.STANDALONE
+        index == 0 -> ItemPosition.TOP
+        index == size - 1 -> ItemPosition.BOTTOM
+        else -> ItemPosition.MIDDLE
+    }

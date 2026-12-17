@@ -1,5 +1,9 @@
 package org.monogram.core.models
 
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
 data class ChecklistItem(
     val id: Int,
     val text: String,
@@ -15,6 +19,25 @@ data class Checklist(
     val othersCanComplete: Boolean = false,
     val items: List<ChecklistItem> = emptyList(),
     val entities: List<TextEntity> = emptyList(),
+)
+
+@Serializable
+private data class ChecklistPayload(
+    @SerialName("t") val title: String,
+    @SerialName("e") val entities: String? = null,
+    @SerialName("a") val othersCanAppend: Boolean = false,
+    @SerialName("c") val othersCanComplete: Boolean = false,
+    @SerialName("i") val items: List<ChecklistItemPayload>,
+)
+
+@Serializable
+private data class ChecklistItemPayload(
+    val id: Int,
+    @SerialName("t") val text: String,
+    @SerialName("e") val entities: String? = null,
+    @SerialName("d") val done: Int = 0,
+    @SerialName("by") val completedBy: Long? = null,
+    @SerialName("at") val completedAt: Long? = null,
 )
 
 object Checklists {
@@ -46,31 +69,23 @@ object Checklists {
 
     fun serialize(checklist: Checklist?): String? {
         if (checklist == null) return null
-        return buildString {
-            append("{\"t\":\"").append(CompactJson.escape(checklist.title)).append('"')
-            if (checklist.entities.isNotEmpty()) append(",\"e\":\"").append(
-                CompactJson.escape(
-                    TextEntities.serialize(checklist.entities)!!
-                )
-            ).append('"')
-            if (checklist.othersCanAppend) append(",\"a\":true")
-            if (checklist.othersCanComplete) append(",\"c\":true")
-            append(",\"i\":[")
-            checklist.items.forEachIndexed { index, item ->
-                if (index > 0) append(',')
-                append("{\"id\":").append(item.id)
-                append(",\"t\":\"").append(CompactJson.escape(item.text)).append('"')
-                if (item.entities.isNotEmpty()) append(",\"e\":\"").append(
-                    CompactJson.escape(
-                        TextEntities.serialize(item.entities)!!
+        return Json.encodeToString(
+            ChecklistPayload(
+                title = checklist.title,
+                entities = TextEntities.serialize(checklist.entities),
+                othersCanAppend = checklist.othersCanAppend,
+                othersCanComplete = checklist.othersCanComplete,
+                items = checklist.items.map { item ->
+                    ChecklistItemPayload(
+                        id = item.id,
+                        text = item.text,
+                        entities = TextEntities.serialize(item.entities),
+                        done = if (item.done) 1 else 0,
+                        completedBy = item.completedBy,
+                        completedAt = item.completedAt,
                     )
-                ).append('"')
-                if (item.done) append(",\"d\":1")
-                item.completedBy?.let { append(",\"by\":").append(it) }
-                item.completedAt?.let { append(",\"at\":").append(it) }
-                append('}')
-            }
-            append("]}")
-        }
+                },
+            ),
+        )
     }
 }

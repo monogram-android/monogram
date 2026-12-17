@@ -471,7 +471,7 @@ internal class DialogTextTools(
                             }
 
                             else -> {
-                                when (val profile = executor.client.getProfile(PeerId(0))) {
+                                when (val profile = executor.client.getProfileInBackground(PeerId(0))) {
                                     is Outcome.Ok -> {
                                         if (profile.value.id.value == account) {
                                             profile.value.isPremium

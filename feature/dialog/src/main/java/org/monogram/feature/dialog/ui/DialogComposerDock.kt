@@ -204,11 +204,6 @@ internal fun DialogComposerDock(
             value = TextFieldValue(draft, TextRange(draft.length))
         }
     }
-    LaunchedEffect(value.text) {
-        if (value.text == draft) return@LaunchedEffect
-        delay(100)
-        component.onDraftChanged(value.text)
-    }
     if (accessKnown && !canView) {
         RestrictionBar(text = stringResource(R.string.dialog_cant_view))
         return
@@ -431,6 +426,9 @@ internal fun DialogComposerDock(
                 onSendLongClick = if (sendOptionsEnabled) ({ showSendOptions = true }) else null,
                 onSend = {
                     val sent = value.text
+                    if (!editing && !sending && sent.isNotBlank() && (pendingAttach.isNotEmpty() || canSendPlain)) {
+                        value = TextFieldValue("")
+                    }
                     component.onSend(sent)
                 },
                 onSlot = { action ->

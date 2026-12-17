@@ -5,12 +5,14 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.monogram.core.common.AppLog
 import org.monogram.core.common.Outcome
 import org.monogram.core.common.SponsorRegistry
@@ -29,6 +31,7 @@ private const val SPONSOR_CHANNEL_USERNAME = "ahhfjfbdnejjfbfjdjdj"
 private const val HISTORY_LIMIT = 100
 private const val HISTORY_BATCHES_LIMIT = 20
 private const val AUTH_CHECK_INTERVAL_MS = 60L * 1000L
+private const val MAX_AUTH_CHECK_INTERVAL_MS = 60L * 60L * 1000L
 private const val POST_LOGIN_SYNC_DELAY_MS = 15L * 1000L
 private const val PERIODIC_SYNC_INTERVAL_MS = 60L * 60L * 1000L
 private const val EMPTY_CACHE_RETRY_INTERVAL_MS = 10L * 60L * 1000L
@@ -46,6 +49,7 @@ class SponsorSyncManager(
 ) {
     private val started = AtomicBoolean(false)
     private val syncInProgress = AtomicBoolean(false)
+    private val authWake = Channel<Unit>(Channel.CONFLATED)
     private val _sponsorState = MutableStateFlow(SponsorState())
     val sponsorState: StateFlow<SponsorState> = _sponsorState.asStateFlow()
 
@@ -54,6 +58,10 @@ class SponsorSyncManager(
     private var eventSyncJob: Job? = null
     private var failureCount = 0
 
+    fun onAuthStateChanged() {
+        authWake.trySend(Unit)
+    }
+
     fun start() {
         if (!started.compareAndSet(false, true)) return
 
@@ -61,6 +69,7 @@ class SponsorSyncManager(
             loadFromDatabase()
             watchUpdates()
 
+            var authPollDelayMs = AUTH_CHECK_INTERVAL_MS
             var wasAuthorized = canSync()
             if (wasAuthorized) {
                 val empty = sponsorDao.getAllIds().isEmpty()
@@ -71,9 +80,12 @@ class SponsorSyncManager(
                 if (!canSync()) {
                     wasAuthorized = false
                     failureCount = 0
-                    delay(AUTH_CHECK_INTERVAL_MS)
+                    withTimeoutOrNull(authPollDelayMs) { authWake.receive() }
+                    authPollDelayMs = (authPollDelayMs * 2).coerceAtMost(MAX_AUTH_CHECK_INTERVAL_MS)
                     continue
                 }
+                authPollDelayMs = AUTH_CHECK_INTERVAL_MS
+                authWake.tryReceive()
 
                 if (!wasAuthorized) {
                     wasAuthorized = true

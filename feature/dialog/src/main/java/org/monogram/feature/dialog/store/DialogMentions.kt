@@ -294,7 +294,7 @@ internal suspend fun DialogExecutor.loadMentions(handle: String, append: Boolean
         }
         val hydrate = merged.values.filter { it.isBot }.toList().takeLast(8).map { candidate ->
             async {
-                when (val profile = client.getProfile(candidate.peerId)) {
+                when (val profile = client.getProfileInBackground(candidate.peerId)) {
                     is Outcome.Ok -> candidate.peerId to profile.value
                     is Outcome.Err -> null
                 }

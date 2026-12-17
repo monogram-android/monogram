@@ -23,15 +23,16 @@ data class TelegramError(
 ) {
     val message: String get() = description.ifBlank { type.ifBlank { "Request failed" } }
 
-    fun logLine(): String = buildString {
-        append("kind=").append(kind)
-        append(" http=").append(httpCode)
-        append(" type=").append(type)
-        if (recognized) append(" catalog=1") else append(" catalog=0")
-        argument?.let { append(" arg=").append(it) }
-        retryAfterSeconds?.let { append(" wait=").append(it) }
-        migrateDcId?.let { append(" dc=").append(it) }
-    }
+    fun logLine(): String =
+        buildString {
+            append("kind=").append(kind)
+            append(" http=").append(httpCode)
+            append(" type=").append(type)
+            if (recognized) append(" catalog=1") else append(" catalog=0")
+            argument?.let { append(" arg=").append(it) }
+            retryAfterSeconds?.let { append(" wait=").append(it) }
+            migrateDcId?.let { append(" dc=").append(it) }
+        }
 
     val canAutoRetry: Boolean
         get() = kind == Kind.Flood && (retryAfterSeconds ?: 0) in 1..SHORT_FLOOD_RETRY_SECONDS
@@ -41,7 +42,20 @@ data class TelegramError(
         get() = kind == Kind.Session && type != "AUTH_KEY_UNSYNCHRONIZED" && type != "AUTH_KEY_PERM_EMPTY"
 
     enum class Kind {
-        Flood, Auth, Session, Network, FileReference, Peer, Media, Privacy, SeeOther, NotFound, FreshAuthorization, NotAcceptable, Internal, Generic,
+        Flood,
+        Auth,
+        Session,
+        Network,
+        FileReference,
+        Peer,
+        Media,
+        Privacy,
+        SeeOther,
+        NotFound,
+        FreshAuthorization,
+        NotAcceptable,
+        Internal,
+        Generic,
     }
 
     companion object {
@@ -53,7 +67,11 @@ data class TelegramError(
             throwable: Throwable,
             fallback: String = "Request failed",
         ): TelegramError {
-            val raw = throwable.message?.removePrefix("v1=")?.trim().orEmpty()
+            val raw =
+                throwable.message
+                    ?.removePrefix("v1=")
+                    ?.trim()
+                    .orEmpty()
             return parse(raw.ifBlank { fallback }, fallback)
         }
 
@@ -73,8 +91,9 @@ data class TelegramError(
                     pattern = row?.pattern,
                     argument = hit?.second,
                     kind = kind,
-                    description = row?.let { formatDescription(it, hit.second) }
-                        ?: "Telegram took too long to respond. Try again.",
+                    description =
+                        row?.let { formatDescription(it, hit.second) }
+                            ?: "Telegram took too long to respond. Try again.",
                     recognized = row != null,
                 )
             }
@@ -90,21 +109,23 @@ data class TelegramError(
             val http = httpFromRpc ?: row?.httpCode ?: 400
             val resolvedType = type.uppercase().ifBlank { row?.pattern ?: "UNKNOWN" }
             val kind = classify(http, resolvedType)
-            val description = when {
-                row != null -> formatDescription(row, argument)
-                type.isNotBlank() && type != fallback -> type
-                else -> fallback
-            }
+            val description =
+                when {
+                    row != null -> formatDescription(row, argument)
+                    type.isNotBlank() && type != fallback -> type
+                    else -> fallback
+                }
             val retry = argument.takeIf { kind == Kind.Flood || resolvedType.contains("WAIT") }
             val migrate = argument.takeIf { kind == Kind.SeeOther }
             val premiumFlood = resolvedType.contains("FLOOD_PREMIUM")
-            val migrateKind = when {
-                resolvedType.startsWith("FILE_MIGRATE") -> "FILE"
-                resolvedType.startsWith("USER_MIGRATE") -> "USER"
-                resolvedType.startsWith("PHONE_MIGRATE") -> "PHONE"
-                resolvedType.startsWith("NETWORK_MIGRATE") -> "NETWORK"
-                else -> null
-            }
+            val migrateKind =
+                when {
+                    resolvedType.startsWith("FILE_MIGRATE") -> "FILE"
+                    resolvedType.startsWith("USER_MIGRATE") -> "USER"
+                    resolvedType.startsWith("PHONE_MIGRATE") -> "PHONE"
+                    resolvedType.startsWith("NETWORK_MIGRATE") -> "NETWORK"
+                    else -> null
+                }
             return TelegramError(
                 httpCode = http,
                 type = resolvedType,
@@ -127,42 +148,53 @@ data class TelegramError(
             val t = type.uppercase()
             if (t == "FRESH_RESET_AUTHORISATION_FORBIDDEN") return Kind.FreshAuthorization
             if (t.contains("MIGRATE")) return Kind.SeeOther
-            if (httpCode == 420 || t.contains("FLOOD_WAIT") || t.contains("FLOOD_PREMIUM") || t.contains(
-                    "SLOWMODE_WAIT"
-                ) || t.contains("2FA_CONFIRM_WAIT") || t.contains("TAKEOUT_INIT_DELAY") || t.contains(
-                    "STORY_SEND_FLOOD"
+            if (httpCode == 420 || t.contains("FLOOD_WAIT") || t.contains("FLOOD_PREMIUM") ||
+                t.contains(
+                    "SLOWMODE_WAIT",
+                ) || t.contains("2FA_CONFIRM_WAIT") || t.contains("TAKEOUT_INIT_DELAY") ||
+                t.contains(
+                    "STORY_SEND_FLOOD",
                 )
             ) {
                 return Kind.Flood
             }
             if (t.contains("FILE_REFERENCE") || t == "FILEREF_EXPIRED" || t.startsWith("FILEREF_INVALID")) return Kind.FileReference
-            if (t.contains("AUTH_KEY") || t == "SESSION_REVOKED" || t == "SESSION_EXPIRED" || t == "USER_DEACTIVATED" || t == "USER_DEACTIVATED_BAN" || t == "AUTH_KEY_DUPLICATED") {
+            if (t.contains("AUTH_KEY") || t == "SESSION_REVOKED" || t == "SESSION_EXPIRED" || t == "USER_DEACTIVATED" ||
+                t == "USER_DEACTIVATED_BAN" ||
+                t == "AUTH_KEY_DUPLICATED"
+            ) {
                 return Kind.Session
             }
-            if (t.startsWith("PHONE_") || t.startsWith("PASSWORD_") || t.contains("AUTH_RESTART") || t == "SESSION_PASSWORD_NEEDED" || t.startsWith(
-                    "CODE_"
+            if (t.startsWith("PHONE_") || t.startsWith("PASSWORD_") || t.contains("AUTH_RESTART") || t == "SESSION_PASSWORD_NEEDED" ||
+                t.startsWith(
+                    "CODE_",
                 ) || t.startsWith("API_ID") || t.contains("SIGN_UP") || t == "PHONE_NUMBER_UNOCCUPIED"
             ) {
                 return Kind.Auth
             }
-            if (t.contains("PEER_ID") || t.contains("CHAT_ID") || t.contains("UNKNOWN PEER") || t == "USER_ID_INVALID" || t.contains(
-                    "CHANNEL_INVALID"
+            if (t.contains("PEER_ID") || t.contains("CHAT_ID") || t.contains("UNKNOWN PEER") || t == "USER_ID_INVALID" ||
+                t.contains(
+                    "CHANNEL_INVALID",
                 ) || t.contains("CHANNEL_ID") || t == "CHAT_INVALID" || t == "INPUT_USER_DEACTIVATED" || t == "OFFSET_PEER_ID_INVALID"
             ) {
                 return Kind.Peer
             }
-            if (t.contains("FILE_PART") || t.startsWith("MEDIA_") || t.startsWith("PHOTO_") || t.startsWith(
-                    "VIDEO_"
-                ) || t.startsWith("STICKER_") || t.startsWith("CDN_") || t.startsWith("FILE_TOKEN") || t.startsWith(
-                    "FILE_ID"
+            if (t.contains("FILE_PART") || t.startsWith("MEDIA_") || t.startsWith("PHOTO_") ||
+                t.startsWith(
+                    "VIDEO_",
+                ) || t.startsWith("STICKER_") || t.startsWith("CDN_") || t.startsWith("FILE_TOKEN") ||
+                t.startsWith(
+                    "FILE_ID",
                 ) || t.startsWith("FILE_TITLE")
             ) {
                 return Kind.Media
             }
-            if (httpCode == 403 || t.contains("PRIVACY") || t == "CHAT_WRITE_FORBIDDEN" || t == "CHAT_ADMIN_REQUIRED" || t.contains(
-                    "USER_BANNED"
-                ) || t == "CHANNEL_PRIVATE" || t == "CHAT_FORBIDDEN" || t == "CHAT_RESTRICTED" || t.contains(
-                    "USER_BLOCKED"
+            if (httpCode == 403 || t.contains("PRIVACY") || t == "CHAT_WRITE_FORBIDDEN" || t == "CHAT_ADMIN_REQUIRED" ||
+                t.contains(
+                    "USER_BANNED",
+                ) || t == "CHANNEL_PRIVATE" || t == "CHAT_FORBIDDEN" || t == "CHAT_RESTRICTED" ||
+                t.contains(
+                    "USER_BLOCKED",
                 )
             ) {
                 return Kind.Privacy
@@ -203,11 +235,13 @@ data class TelegramError(
 
         private fun localSkip(raw: String): TelegramError? {
             val lower = raw.lowercase()
-            val type = when {
-                lower.contains("no downloadable thumb") -> "NO_THUMB"
-                lower == "media deferred" -> "MEDIA_DEFERRED"
-                else -> return null
-            }
+            val type =
+                when {
+                    lower.contains("no downloadable thumb") -> "NO_THUMB"
+                    lower == "no avatar" -> "NO_AVATAR"
+                    lower == "media deferred" -> "MEDIA_DEFERRED"
+                    else -> return null
+                }
             return TelegramError(
                 httpCode = 0,
                 type = type,
@@ -221,18 +255,22 @@ data class TelegramError(
 
         private fun transportKind(raw: String): Kind? {
             val lower = raw.lowercase()
-            if (lower.contains("unknown mtproto constructor") || lower.contains("updates recovery required") || lower.contains(
-                    "updates queue overflow"
-                ) || lower.contains("invalid mtproto") || lower.contains("msg_key") || lower.contains(
-                    "invalid inbound message"
+            if (lower.contains("unknown mtproto constructor") || lower.contains("updates recovery required") ||
+                lower.contains(
+                    "updates queue overflow",
+                ) || lower.contains("invalid mtproto") || lower.contains("msg_key") ||
+                lower.contains(
+                    "invalid inbound message",
                 )
             ) {
                 return Kind.Network
             }
-            if (lower.contains("rpc timeout") || lower == "timeout" || lower.contains("connection closed") || lower.contains(
-                    "connection error"
-                ) || lower.contains("failed to connect") || lower.contains("network is unreachable") || lower.contains(
-                    "os error"
+            if (lower.contains("rpc timeout") || lower == "timeout" || lower.contains("connection closed") ||
+                lower.contains(
+                    "connection error",
+                ) || lower.contains("failed to connect") || lower.contains("network is unreachable") ||
+                lower.contains(
+                    "os error",
                 )
             ) {
                 return Kind.Network
@@ -248,10 +286,11 @@ private const val SESSION_INVALIDATED_PREFIX = "session invalidated:"
 private const val SESSION_INVALIDATED_TYPE = "SESSION_INVALIDATED"
 private const val SESSION_INVALIDATED_HINT = "Session invalidated. Sign in again."
 
-internal val SESSION_INVALIDATED = Regex(
-    """^$SESSION_INVALIDATED_PREFIX\s*([A-Za-z][A-Za-z0-9_]{2,63})$""",
-    RegexOption.IGNORE_CASE,
-)
+internal val SESSION_INVALIDATED =
+    Regex(
+        """^$SESSION_INVALIDATED_PREFIX\s*([A-Za-z][A-Za-z0-9_]{2,63})$""",
+        RegexOption.IGNORE_CASE,
+    )
 
 private val SESSION_REASON = Regex("^[A-Za-z][A-Za-z0-9_]{2,63}$")
 
@@ -260,16 +299,19 @@ private val exactIndex: Map<String, TelegramErrorCatalog.Row> by lazy {
 }
 
 private val parameterized: List<Pair<Regex, TelegramErrorCatalog.Row>> by lazy {
-    TelegramErrorCatalog.rows.filter { it.pattern.contains("%d") }
-        .sortedByDescending { it.pattern.length }.map { row -> patternToRegex(row.pattern) to row }
+    TelegramErrorCatalog.rows
+        .filter { it.pattern.contains("%d") }
+        .sortedByDescending { it.pattern.length }
+        .map { row -> patternToRegex(row.pattern) to row }
 }
 
 private val regexCache = ConcurrentHashMap<String, Regex>()
 
-private fun patternToRegex(pattern: String): Regex = regexCache.getOrPut(pattern) {
-    val body = pattern.split("%d").joinToString("(\\d+)") { Regex.escape(it) }
-    Regex("^$body$", RegexOption.IGNORE_CASE)
-}
+private fun patternToRegex(pattern: String): Regex =
+    regexCache.getOrPut(pattern) {
+        val body = pattern.split("%d").joinToString("(\\d+)") { Regex.escape(it) }
+        Regex("^$body$", RegexOption.IGNORE_CASE)
+    }
 
 private fun match(type: String): Pair<TelegramErrorCatalog.Row, Int?>? {
     val key = type.trim()
@@ -293,11 +335,12 @@ private fun formatDescription(
     argument: Int?,
 ): String {
     val raw = row.description.ifBlank { row.pattern }
-    val filled = if (argument != null && raw.contains("%d")) {
-        raw.replace("%d", argument.toString())
-    } else {
-        raw
-    }
+    val filled =
+        if (argument != null && raw.contains("%d")) {
+            raw.replace("%d", argument.toString())
+        } else {
+            raw
+        }
     return sanitizeDescription(filled)
 }
 
@@ -307,5 +350,11 @@ private val WHITESPACE = Regex("\\s+")
 private val DIGITS = Regex("(\\d+)")
 
 internal fun sanitizeDescription(raw: String): String =
-    raw.replace(MARKDOWN_LINK, "$1").replace("**", "").replace("&raquo;", ">>")
-        .replace("&nbsp;", " ").replace(HTML_TAG, "").replace(WHITESPACE, " ").trim()
+    raw
+        .replace(MARKDOWN_LINK, "$1")
+        .replace("**", "")
+        .replace("&raquo;", ">>")
+        .replace("&nbsp;", " ")
+        .replace(HTML_TAG, "")
+        .replace(WHITESPACE, " ")
+        .trim()

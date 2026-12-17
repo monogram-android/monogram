@@ -2,11 +2,13 @@ package org.monogram
 
 import android.content.Context
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.monogram.core.common.AppLog
 import org.monogram.core.common.Outcome
 import org.monogram.core.common.TelegramCredentials
@@ -15,6 +17,7 @@ import org.monogram.core.database.MonogramDatabase
 import org.monogram.core.database.OfflineWarmup
 import org.monogram.core.database.OutgoingMediaFiles
 import org.monogram.core.database.SessionMetadataStore
+import org.monogram.core.models.Profile
 import org.monogram.network.bridge.BridgedMtprotoClient
 import org.monogram.network.bridge.ClientInitInfo
 import java.io.File
@@ -30,6 +33,27 @@ class AccountRuntimeManager(
     private val mutex = Mutex()
     private val runtimes = LinkedHashMap<Long, AccountRuntime>()
     private val failedTeardowns = mutableSetOf<Long>()
+    private var updatesForeground = false
+
+    suspend fun setUpdatesForeground(foreground: Boolean) =
+        mutex.withLock {
+            updatesForeground = foreground
+            applyUpdatesForegroundLocked()
+        }
+
+    suspend fun wakeUpdatesOnReconnect() =
+        mutex.withLock {
+            targetReconnectWakeUserIds(runtimes.keys, failedTeardowns, activeUserId).forEach { userId ->
+                runtimes[userId]?.client?.wakeUpdates()
+            }
+        }
+
+    private fun applyUpdatesForegroundLocked() {
+        val currentActive = activeUserId
+        runtimes.forEach { (userId, runtime) ->
+            runtime.client.setUpdatesForeground(isAccountForeground(updatesForeground, currentActive, userId))
+        }
+    }
 
     @Volatile
     private var activeGeneration = 0L
@@ -37,10 +61,39 @@ class AccountRuntimeManager(
     @Volatile
     private var activeUserId: Long? = null
 
-    suspend fun open(account: AccountRecord): AccountRuntime = mutex.withLock {
-        checkTeardown(account.userId)
-        runtimes[account.userId] ?: create(account).also { runtimes[account.userId] = it }
-    }
+    suspend fun open(account: AccountRecord): AccountRuntime =
+        mutex.withLock {
+            checkTeardown(account.userId)
+            runtimes[account.userId] ?: openLocked(account)
+        }
+
+    suspend fun openIfPresent(userId: Long): AccountRuntime? =
+        mutex.withLock {
+            checkTeardown(userId)
+            runtimes[userId]
+        }
+
+    suspend fun readMetadata(account: AccountRecord): Pair<Boolean, Profile?> =
+        withContext(Dispatchers.IO) {
+            openIfPresent(account.userId)?.let { runtime ->
+                val authorized =
+                    runtime.status != AccountRuntimeStatus.SignInRequired && runtime.sessionStore.isAuthorized()
+                return@withContext authorized to runtime.sessionStore.readProfile(account.userId)
+            }
+            val database =
+                if (account.databaseName == "monogram.db") {
+                    DatabaseProvider.get(context)
+                } else {
+                    DatabaseProvider.get(context, account.userId)
+                }
+            val store = SessionMetadataStore(database)
+            store.isAuthorized() to store.readProfile(account.userId)
+        }
+
+    private suspend fun openLocked(account: AccountRecord): AccountRuntime =
+        withContext(Dispatchers.IO) {
+            create(account).also { runtimes[account.userId] = it }
+        }
 
     suspend fun adopt(
         account: AccountRecord,
@@ -48,61 +101,74 @@ class AccountRuntimeManager(
         database: MonogramDatabase,
         sessionStore: SessionMetadataStore,
         warmup: OfflineWarmup,
-    ) = mutex.withLock {
-        checkTeardown(account.userId)
-        runtimes[account.userId]?.takeIf { it.client !== client }?.let(::closeRuntime)
-        runtimes[account.userId] = AccountRuntime(account, database, sessionStore, warmup, client)
-        if (registry.activeUserId == account.userId) {
-            activeUserId = account.userId
-            activeGeneration++
+    ) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            checkTeardown(account.userId)
+            runtimes[account.userId]?.takeIf { it.client !== client }?.let(::closeRuntime)
+            runtimes[account.userId] = AccountRuntime(account, database, sessionStore, warmup, client)
+            if (registry.activeUserId == account.userId) {
+                activeUserId = account.userId
+                activeGeneration++
+            }
+            applyUpdatesForegroundLocked()
         }
     }
 
-    suspend fun switchTo(userId: Long): AccountRuntime = mutex.withLock {
-        checkTeardown(userId)
-        val account = registry.get(userId) ?: error("Unknown account: $userId")
-        val runtime = runtimes[userId] ?: create(account).also { runtimes[userId] = it }
-        registry.setActive(userId)
-        activeUserId = userId
-        activeGeneration++
-        runtime
-    }
+    suspend fun switchTo(userId: Long): AccountRuntime =
+        mutex.withLock {
+            checkTeardown(userId)
+            val account = registry.get(userId) ?: error("Unknown account: $userId")
+            val runtime = runtimes[userId] ?: openLocked(account)
+            withContext(Dispatchers.IO) {
+                registry.setActive(userId)
+                activeUserId = userId
+                activeGeneration++
+            }
+            applyUpdatesForegroundLocked()
+            runtime
+        }
 
-    suspend fun startAll(readyUserIds: Set<Long>) = coroutineScope {
-        registry.all().filter { it.userId in readyUserIds }.map { account ->
-            async {
-                try {
-                    val runtime = mutex.withLock {
-                        val registered = registry.get(account.userId) ?: return@async
-                        checkTeardown(registered.userId)
-                        runtimes[registered.userId] ?: create(registered).also {
-                            runtimes[registered.userId] = it
+    suspend fun startAll(readyUserIds: Set<Long>) =
+        coroutineScope {
+            val targetIds = startupConnectUserIds(readyUserIds, activeUserId ?: registry.activeUserId).toSet()
+            registry
+                .all()
+                .filter { it.userId in targetIds }
+                .map { account ->
+                    async {
+                        try {
+                            val runtime =
+                                mutex.withLock {
+                                    val registered = registry.get(account.userId) ?: return@async
+                                    checkTeardown(registered.userId)
+                                    runtimes[registered.userId] ?: openLocked(registered)
+                                }
+                            if (runtime.sessionStore.readMeta(SessionMetadataStore.KEY_AUTHORIZED) == "0") return@async
+                            if (runtime.client.connect() is Outcome.Err) {
+                                AppLog.warn("startup", "account client connection failed")
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            AppLog.warn("startup", "account client connection failed unexpectedly")
                         }
                     }
-                    if (runtime.sessionStore.readMeta(SessionMetadataStore.KEY_AUTHORIZED) == "0") return@async
-                    if (runtime.client.connect() is Outcome.Err) {
-                        AppLog.warn("startup", "account client connection failed")
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    AppLog.warn("startup", "account client connection failed unexpectedly")
-                }
-            }
-        }.awaitAll()
-    }
-
-    suspend fun hibernateAll() = mutex.withLock {
-        runtimes.values.filter { it.account.userId !in failedTeardowns }
-            .forEach { it.client.hibernate() }
-    }
+                }.awaitAll()
+        }
 
     suspend fun requireAvailable(userId: Long) = mutex.withLock { checkTeardown(userId) }
 
     suspend fun close(
         userId: Long,
         removeStorage: Boolean,
-    ) = mutex.withLock {
+    ) = withContext(Dispatchers.IO) {
+        mutex.withLock { closeLocked(userId, removeStorage) }
+    }
+
+    private fun closeLocked(
+        userId: Long,
+        removeStorage: Boolean,
+    ) {
         checkTeardown(userId)
         val runtime = runtimes[userId]
         runtime?.let(::closeRuntime)
@@ -117,6 +183,7 @@ class AccountRuntimeManager(
             activeUserId = registry.all().firstOrNull { it.userId != userId }?.userId
             activeUserId?.let(registry::setActive)
             activeGeneration++
+            applyUpdatesForegroundLocked()
         }
         if (removeStorage) {
             if (account?.databaseName == "monogram.db") {
@@ -167,43 +234,77 @@ class AccountRuntimeManager(
 
     fun activeUserId(): Long? = activeUserId
 
-    suspend fun active(): AccountRuntime? = mutex.withLock {
-        activeUserId?.takeIf { it !in failedTeardowns }?.let(runtimes::get)
-    }
+    suspend fun active(): AccountRuntime? =
+        mutex.withLock {
+            activeUserId?.takeIf { it !in failedTeardowns }?.let(runtimes::get)
+        }
 
-    suspend fun all(): List<AccountRuntime> = mutex.withLock {
-        runtimes.values.filter { it.account.userId !in failedTeardowns }
-    }
+    suspend fun all(): List<AccountRuntime> =
+        mutex.withLock {
+            runtimes.values.filter { it.account.userId !in failedTeardowns }
+        }
 
     private fun create(account: AccountRecord): AccountRuntime {
-        val database = if (account.databaseName == "monogram.db") {
-            DatabaseProvider.get(context)
-        } else {
-            DatabaseProvider.get(context, account.userId)
-        }
+        val database =
+            if (account.databaseName == "monogram.db") {
+                DatabaseProvider.get(context)
+            } else {
+                DatabaseProvider.get(context, account.userId)
+            }
         val session = SessionMetadataStore(database)
-        val warmup = OfflineWarmup(
-            database,
-            outgoingMediaFiles = OutgoingMediaFiles(
-                File(
-                    context.noBackupFilesDir,
-                    if (account.databaseName == "monogram.db") {
-                        "outgoing-media"
-                    } else {
-                        "outgoing-media/${account.userId}"
-                    },
-                ),
-            ),
-        )
-        val client = BridgedMtprotoClient(
-            credentials = credentials,
-            sessionPath = account.sessionPath.absolutePath,
-            initConnection = initConnection,
-            providerAccountId = account.userId,
-        )
+        val warmup =
+            OfflineWarmup(
+                database,
+                outgoingMediaFiles =
+                    OutgoingMediaFiles(
+                        File(
+                            context.noBackupFilesDir,
+                            if (account.databaseName == "monogram.db") {
+                                "outgoing-media"
+                            } else {
+                                "outgoing-media/${account.userId}"
+                            },
+                        ),
+                    ),
+            )
+        val client =
+            BridgedMtprotoClient(
+                credentials = credentials,
+                sessionPath = account.sessionPath.absolutePath,
+                initConnection = initConnection,
+                providerAccountId = account.userId,
+            )
+        client.setUpdatesForeground(isAccountForeground(updatesForeground, activeUserId, account.userId))
         return AccountRuntime(account, database, session, warmup, client)
     }
 }
+
+internal fun isAccountForeground(
+    appForeground: Boolean,
+    activeUserId: Long?,
+    userId: Long,
+): Boolean = appForeground && (activeUserId == null || activeUserId == userId)
+
+internal fun targetReconnectWakeUserIds(
+    runtimeUserIds: Collection<Long>,
+    failedTeardowns: Set<Long>,
+    activeUserId: Long?,
+): List<Long> =
+    if (activeUserId != null) {
+        if (activeUserId in runtimeUserIds && activeUserId !in failedTeardowns) listOf(activeUserId) else emptyList()
+    } else {
+        runtimeUserIds.filter { it !in failedTeardowns }
+    }
+
+internal fun startupConnectUserIds(
+    readyUserIds: Set<Long>,
+    activeUserId: Long?,
+): List<Long> =
+    if (activeUserId != null) {
+        if (activeUserId in readyUserIds) listOf(activeUserId) else emptyList()
+    } else {
+        readyUserIds.toList()
+    }
 
 internal fun requireVacantAccountStorage(
     filesDir: File,
@@ -211,15 +312,16 @@ internal fun requireVacantAccountStorage(
     database: File,
     userId: Long,
 ) {
-    val paths = listOf(
-        File(filesDir, "accounts/$userId"),
-        File(filesDir, "session-identity-$userId.json"),
-        File(noBackupFilesDir, "outgoing-media/$userId"),
-        database,
-        File("${database.path}-journal"),
-        File("${database.path}-wal"),
-        File("${database.path}-shm"),
-    )
+    val paths =
+        listOf(
+            File(filesDir, "accounts/$userId"),
+            File(filesDir, "session-identity-$userId.json"),
+            File(noBackupFilesDir, "outgoing-media/$userId"),
+            database,
+            File("${database.path}-journal"),
+            File("${database.path}-wal"),
+            File("${database.path}-shm"),
+        )
     check(paths.none(File::exists)) { "Existing account storage requires recovery" }
 }
 
@@ -244,9 +346,11 @@ internal fun deleteLegacyOutgoingMedia(directory: File) {
     files.forEach { file ->
         val name = file.name.removeSuffix(".part")
         val id = name.removeSuffix(".bin")
-        val validName = name.endsWith(".bin") && runCatching {
-            UUID.fromString(id).toString() == id
-        }.getOrDefault(false)
+        val validName =
+            name.endsWith(".bin") &&
+                runCatching {
+                    UUID.fromString(id).toString() == id
+                }.getOrDefault(false)
         if (validName && file.isFile && file.canonicalFile == file.absoluteFile) {
             check(file.delete()) { "Unable to remove legacy outgoing media" }
         }
@@ -254,7 +358,8 @@ internal fun deleteLegacyOutgoingMedia(directory: File) {
 }
 
 enum class AccountRuntimeStatus {
-    Authorized, SignInRequired,
+    Authorized,
+    SignInRequired,
 }
 
 data class AccountRuntime(

@@ -22,33 +22,54 @@ fun DialogContent(component: DialogComponent, modifier: Modifier = Modifier) {
     val receiptHolder = remember { ReadReceiptHolder() }
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     CompositionLocalProvider(LocalMarkupParser provides component.markup, LocalReadReceiptHolder provides receiptHolder) {
+        val canReply = state.canSendPlain || state.canSendPhotos
+        val onDelete = remember(component) {
+            { messages: List<Message>, revoke: Boolean ->
+                messages.forEach { component.onDelete(it.id.id, revoke) }
+            }
+        }
+        val deleteOfferFn = remember(component) {
+            { messages: List<Message> ->
+                deleteOffer(component.state.value, messages, System.currentTimeMillis() / 1000)
+            }
+        }
+        val onShowInChat = remember(component) {
+            { message: Message -> component.onJumpToMessage(message.id.id) }
+        }
+        val onReply = remember(component, canReply) {
+            if (canReply) {
+                { message: Message ->
+                    if (messageMenuActions(component.state.value, message).canReply) {
+                        component.onReply(message, focusComposer = true)
+                    }
+                }
+            } else {
+                null
+            }
+        }
+        val onEnsureReceipts = remember(component) {
+            { message: Message -> component.onLoadReadReceipts(message.id.id) }
+        }
+        val knownAlbumMessages = remember(component) {
+            { message: Message ->
+                component.state.value.messages.filter {
+                    it.id.chatId == message.id.chatId && it.groupedId == message.groupedId
+                }
+            }
+        }
         MessageMediaViewerScope(
             repository = component.mediaRepository,
             onCaptionUrl = { url -> absoluteLink(url)?.let { runCatching { uriHandler.openUri(it) } } },
             onCaptionMention = { target -> runCatching { uriHandler.openUri(target) } },
             chatCanForward = state.canForward,
             onForward = component::onForwardMessages,
-            onDelete = { messages, revoke ->
-                messages.forEach { component.onDelete(it.id.id, revoke) }
-            },
-            deleteOffer = { messages ->
-                deleteOffer(state, messages, System.currentTimeMillis() / 1000)
-            },
-            onShowInChat = { message -> component.onJumpToMessage(message.id.id) },
-            onReply = if (state.canSendPlain || state.canSendPhotos) {
-                { message ->
-                    if (messageMenuActions(state, message).canReply) {
-                        component.onReply(message, focusComposer = true)
-                    }
-                }
-            } else null,
-            onEnsureReceipts = { message -> component.onLoadReadReceipts(message.id.id) },
+            onDelete = onDelete,
+            deleteOffer = deleteOfferFn,
+            onShowInChat = onShowInChat,
+            onReply = onReply,
+            onEnsureReceipts = onEnsureReceipts,
             onOpenSeenBy = { message -> mediaViewerSeenBy = message },
-            knownAlbumMessages = { message ->
-                state.messages.filter {
-                    it.id.chatId == message.id.chatId && it.groupedId == message.groupedId
-                }
-            },
+            knownAlbumMessages = knownAlbumMessages,
         ) {
             DialogScreen(component, modifier)
         }

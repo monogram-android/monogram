@@ -17,6 +17,10 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -212,6 +216,8 @@ private fun SizeLimitCard(
     val title = stringResource(titleRes)
     val steps = AutoDownloadPreset.SIZE_STEPS
     val index = steps.indexOfFirst { it >= bytes }.let { if (it < 0) steps.lastIndex else it }
+    var draftIndex by remember(index) { mutableFloatStateOf(index.toFloat()) }
+    val draftBytes = steps[draftIndex.toInt().coerceIn(0, steps.lastIndex)]
     SettingsCard(position = position, enabled = enabled) {
         Column(
             modifier = Modifier
@@ -219,15 +225,16 @@ private fun SizeLimitCard(
                 .padding(horizontal = 16.dp, vertical = 4.dp),
         ) {
             Slider(
-                value = index.toFloat(),
-                onValueChange = { value ->
-                    onBytesChange(steps[value.toInt().coerceIn(0, steps.lastIndex)])
+                value = draftIndex,
+                onValueChange = { draftIndex = it },
+                onValueChangeFinished = {
+                    onBytesChange(steps[draftIndex.toInt().coerceIn(0, steps.lastIndex)])
                 },
                 valueRange = 0f..steps.lastIndex.toFloat(),
                 steps = (steps.size - 2).coerceAtLeast(0),
                 enabled = enabled,
                 modifier = Modifier.semantics {
-                    contentDescription = "$title, ${formatAutoDownloadLimit(bytes)}"
+                    contentDescription = "$title, ${formatAutoDownloadLimit(draftBytes)}"
                 },
             )
         }

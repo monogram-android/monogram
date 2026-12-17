@@ -83,8 +83,7 @@ internal fun DevicesSettingsContent(
     modifier: Modifier = Modifier,
 ) {
     var revokeHash by remember { mutableStateOf<Long?>(null) }
-    val current = state.sessions.filter { it.current }
-    val others = state.sessions.filterNot { it.current }
+    val (current, others) = remember(state.sessions) { state.sessions.partition { it.current } }
     val snackbar = remember { SnackbarHostState() }
     val title = stringResource(R.string.settings_devices_linked)
     val terminate = stringResource(R.string.settings_devices_terminate_action)
@@ -269,6 +268,10 @@ private fun DeviceCard(
     onRevoke: () -> Unit,
 ) {
     val brand = session.platformColor()
+    val lastActive = remember(session.dateActive) {
+        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+            .format(Date(session.dateActive * 1000L))
+    }
     SettingsCard(modifier = modifier) {
         SettingsCardRow(
             icon = session.platformIcon(),
@@ -289,11 +292,7 @@ private fun DeviceCard(
                         else ->
                             stringResource(
                                 R.string.settings_devices_last_active,
-                                DateFormat.getDateTimeInstance(
-                                    DateFormat.MEDIUM,
-                                    DateFormat.SHORT,
-                                )
-                                    .format(Date(session.dateActive * 1000L)),
+                                lastActive,
                             )
                     },
                 )

@@ -1,11 +1,13 @@
 package org.monogram.feature.dialog
 
 import org.monogram.core.database.SessionMetadataStore
-import org.monogram.core.models.CompactJson
 import org.monogram.core.models.ForumTopic
 import org.monogram.core.models.Message
 import org.monogram.core.models.PeerId
 import org.monogram.core.models.Profile
+import org.monogram.core.models.findMatchingPendingOutgoing
+import org.monogram.core.models.isConfirmedOutgoing
+import org.monogram.core.models.isLocalPendingOrUnsent
 import org.monogram.core.ui.components.AppSyncStatus
 
 /** https://core.telegram.org/api/offsets — `add_offset = unreadCount - 1` for the next unread mention/reaction. */
@@ -21,11 +23,12 @@ fun visibleUnreadBadgeCount(
     unreadCount: Int,
     readInboxMaxId: Int,
     hasNewer: Boolean = false,
-): Int = if (unreadDividerIndex(messages, unreadCount, readInboxMaxId, hasNewer) != null) {
-    unreadCount
-} else {
-    0
-}
+): Int =
+    if (unreadDividerIndex(messages, unreadCount, readInboxMaxId, hasNewer) != null) {
+        unreadCount
+    } else {
+        0
+    }
 
 fun unreadDividerIndex(
     messages: List<Message>,
@@ -33,11 +36,12 @@ fun unreadDividerIndex(
     readInboxMaxId: Int,
     hasNewer: Boolean = false,
 ): Int? {
-    val raw = if (readInboxMaxId > 0) {
-        messages.indexOfLast { !it.outgoing && it.id.id > readInboxMaxId }.takeIf { it >= 0 }
-    } else {
-        oldestUnreadIndex(messages, unreadCount, hasNewer)
-    } ?: return null
+    val raw =
+        if (readInboxMaxId > 0) {
+            messages.indexOfLast { !it.outgoing && it.id.id > readInboxMaxId }.takeIf { it >= 0 }
+        } else {
+            oldestUnreadIndex(messages, unreadCount, hasNewer)
+        } ?: return null
     return albumHeadIndex(messages, raw)
 }
 
@@ -193,15 +197,16 @@ internal open class SenderTagCache {
     fun put(
         chatId: Long,
         tags: Map<PeerId, String>,
-    ): Long? = synchronized(byChat) {
-        if (tags.isEmpty()) {
-            byChat.remove(chatId)
-            return@synchronized null
+    ): Long? =
+        synchronized(byChat) {
+            if (tags.isEmpty()) {
+                byChat.remove(chatId)
+                return@synchronized null
+            }
+            val eldest = byChat.entries.firstOrNull()?.key
+            byChat[chatId] = tags
+            if (eldest != null && eldest != chatId && !byChat.containsKey(eldest)) eldest else null
         }
-        val eldest = byChat.entries.firstOrNull()?.key
-        byChat[chatId] = tags
-        if (eldest != null && eldest != chatId && !byChat.containsKey(eldest)) eldest else null
-    }
 
     fun clear() = synchronized(byChat) { byChat.clear() }
 }
@@ -216,15 +221,16 @@ internal open class TopicListCache {
     fun put(
         chatId: Long,
         topics: List<ForumTopic>,
-    ): Long? = synchronized(byChat) {
-        if (topics.isEmpty()) {
-            byChat.remove(chatId)
-            return@synchronized null
+    ): Long? =
+        synchronized(byChat) {
+            if (topics.isEmpty()) {
+                byChat.remove(chatId)
+                return@synchronized null
+            }
+            val eldest = byChat.entries.firstOrNull()?.key
+            byChat[chatId] = topics
+            if (eldest != null && eldest != chatId && !byChat.containsKey(eldest)) eldest else null
         }
-        val eldest = byChat.entries.firstOrNull()?.key
-        byChat[chatId] = topics
-        if (eldest != null && eldest != chatId && !byChat.containsKey(eldest)) eldest else null
-    }
 
     fun clear() = synchronized(byChat) { byChat.clear() }
 }
@@ -240,18 +246,20 @@ internal open class PinnedBarCache {
         chatId: Long,
         messages: List<Message>,
         index: Int,
-    ): Long? = synchronized(byChat) {
-        if (messages.isEmpty()) {
-            byChat.remove(chatId)
-            return@synchronized null
+    ): Long? =
+        synchronized(byChat) {
+            if (messages.isEmpty()) {
+                byChat.remove(chatId)
+                return@synchronized null
+            }
+            val eldest = byChat.entries.firstOrNull()?.key
+            byChat[chatId] =
+                PinnedBarSnapshot(
+                    messages = messages,
+                    index = index.coerceIn(0, messages.lastIndex),
+                )
+            if (eldest != null && eldest != chatId && !byChat.containsKey(eldest)) eldest else null
         }
-        val eldest = byChat.entries.firstOrNull()?.key
-        byChat[chatId] = PinnedBarSnapshot(
-            messages = messages,
-            index = index.coerceIn(0, messages.lastIndex),
-        )
-        if (eldest != null && eldest != chatId && !byChat.containsKey(eldest)) eldest else null
-    }
 
     fun clear() = synchronized(byChat) { byChat.clear() }
 }
@@ -260,8 +268,7 @@ private const val DIALOG_MEMORY_CHATS = 32
 
 private fun <T> dialogChatMemory(): java.util.LinkedHashMap<Long, T> =
     object : java.util.LinkedHashMap<Long, T>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, T>?) =
-            size > DIALOG_MEMORY_CHATS
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, T>?) = size > DIALOG_MEMORY_CHATS
     }
 
 fun pinnedMetaKey(chatId: Long): String = "pinned.$chatId"
@@ -278,95 +285,7 @@ internal suspend fun forgetEvictedDialogMeta(
     if (evicted != null) store?.deleteMeta(key(evicted))
 }
 
-fun parsePinnedIds(raw: String?): List<Int> =
-    raw?.split(',')?.mapNotNull { it.trim().toIntOrNull() }.orEmpty()
-
-fun encodeSenderTags(tags: Map<PeerId, String>): String {
-    val body = tags.entries.joinToString(",") { (id, tag) ->
-        "\"${id.value}\":\"${CompactJson.escape(tag)}\""
-    }
-    return "{$body}"
-}
-
-fun parseSenderTags(raw: String?): Map<PeerId, String> {
-    val obj = CompactJson.parse(raw.orEmpty()) as? Map<*, *> ?: return emptyMap()
-    val out = LinkedHashMap<PeerId, String>()
-    obj.forEach { (key, value) ->
-        val id = key.toString().toLongOrNull() ?: return@forEach
-        val tag = value as? String ?: return@forEach
-        if (tag.isNotEmpty()) out[PeerId(id)] = tag
-    }
-    return out
-}
-
-fun encodeForumTopics(topics: List<ForumTopic>): String {
-    val rows = topics.joinToString(",") { topic ->
-        buildString {
-            append("{\"id\":").append(topic.id)
-            append(",\"title\":\"").append(CompactJson.escape(topic.title)).append('"')
-            append(",\"iconColor\":").append(topic.iconColor)
-            topic.iconEmojiId?.let { append(",\"iconEmojiId\":").append(it) }
-            append(",\"top\":").append(topic.topMessageId)
-            append(",\"date\":").append(topic.date)
-            append(",\"unread\":").append(topic.unreadCount)
-            append(",\"mentions\":").append(topic.unreadMentionsCount)
-            append(",\"reactions\":").append(topic.unreadReactionsCount)
-            append(",\"readInbox\":").append(topic.readInboxMaxId)
-            if (topic.pinned) append(",\"pinned\":true")
-            if (topic.closed) append(",\"closed\":true")
-            if (topic.hidden) append(",\"hidden\":true")
-            if (topic.short) append(",\"short\":true")
-            if (topic.deleted) append(",\"deleted\":true")
-            topic.lastMessagePreview?.takeIf { it.isNotEmpty() }?.let {
-                append(",\"preview\":\"").append(CompactJson.escape(it)).append('"')
-            }
-            append('}')
-        }
-    }
-    return "[$rows]"
-}
-
-fun parseForumTopics(raw: String?): List<ForumTopic> {
-    val rows = CompactJson.parse(raw.orEmpty()) as? List<*> ?: return emptyList()
-    return rows.mapNotNull { row ->
-        val obj = row as? Map<*, *> ?: return@mapNotNull null
-        val id = obj.jsonInt("id") ?: return@mapNotNull null
-        ForumTopic(
-            id = id,
-            title = obj["title"] as? String ?: "",
-            iconColor = obj.jsonInt("iconColor") ?: 0,
-            iconEmojiId = obj.jsonLong("iconEmojiId"),
-            topMessageId = obj.jsonInt("top") ?: 0,
-            date = obj.jsonInt("date") ?: 0,
-            unreadCount = obj.jsonInt("unread") ?: 0,
-            unreadMentionsCount = obj.jsonInt("mentions") ?: 0,
-            unreadReactionsCount = obj.jsonInt("reactions") ?: 0,
-            readInboxMaxId = obj.jsonInt("readInbox") ?: 0,
-            pinned = obj["pinned"] == true,
-            closed = obj["closed"] == true,
-            hidden = obj["hidden"] == true,
-            short = obj["short"] == true,
-            deleted = obj["deleted"] == true,
-            lastMessagePreview = obj["preview"] as? String,
-        )
-    }
-}
-
-private fun Map<*, *>.jsonInt(key: String): Int? = when (val value = this[key]) {
-    is Int -> value
-    is Long -> value.toInt()
-    is Double -> value.toInt()
-    is String -> value.toIntOrNull()
-    else -> null
-}
-
-private fun Map<*, *>.jsonLong(key: String): Long? = when (val value = this[key]) {
-    is Long -> value
-    is Int -> value.toLong()
-    is Double -> value.toLong()
-    is String -> value.toLongOrNull()
-    else -> null
-}
+fun parsePinnedIds(raw: String?): List<Int> = raw?.split(',')?.mapNotNull { it.trim().toIntOrNull() }.orEmpty()
 
 fun shouldAutoscrollToNewest(
     firstVisibleIndex: Int,
@@ -454,25 +373,28 @@ fun shouldPageNewer(
     firstVisibleIndex: Int,
     hasNewer: Boolean,
     loadingNewer: Boolean,
-): Boolean = hasNewer && !loadingNewer && firstVisibleIndex <= 3
+): Boolean = hasNewer && !loadingNewer && firstVisibleIndex <= 10
 
 fun applyMessageEdit(
     messages: List<Message>,
     edited: Message,
-): List<Message> = messages.map { current ->
-    if (current.id != edited.id) {
-        current
-    } else {
-        val reactionOnly =
-            current.text == edited.text && current.mediaKind == edited.mediaKind && current.mediaCacheKey == edited.mediaCacheKey && current.reactionsJson != edited.reactionsJson && current.editDate == null
-        edited.copy(
-            pending = current.pending,
-            read = current.read,
-            failed = current.failed,
-            editDate = if (reactionOnly) null else (edited.editDate ?: current.editDate),
-        )
+): List<Message> =
+    messages.map { current ->
+        if (current.id != edited.id) {
+            current
+        } else {
+            val reactionOnly =
+                current.text == edited.text && current.mediaKind == edited.mediaKind && current.mediaCacheKey == edited.mediaCacheKey &&
+                    current.reactionsJson != edited.reactionsJson &&
+                    current.editDate == null
+            edited.copy(
+                pending = current.pending,
+                read = current.read,
+                failed = current.failed,
+                editDate = if (reactionOnly) null else (edited.editDate ?: current.editDate),
+            )
+        }
     }
-}
 
 fun removeDeletedMessages(
     messages: List<Message>,
@@ -500,25 +422,89 @@ fun dialogSyncStatus(
     @Suppress("UNUSED_PARAMETER") loadingOlder: Boolean,
     @Suppress("UNUSED_PARAMETER") loadingNewer: Boolean,
     @Suppress("UNUSED_PARAMETER") prefetchingOlder: Boolean,
-): AppSyncStatus = when {
-    loading && messagesEmpty -> AppSyncStatus.Connecting
-    loading || searching -> AppSyncStatus.Syncing
-    else -> AppSyncStatus.Hidden
-}
+): AppSyncStatus =
+    when {
+        loading && messagesEmpty -> AppSyncStatus.Connecting
+        loading || searching -> AppSyncStatus.Syncing
+        else -> AppSyncStatus.Hidden
+    }
 
 const val SEARCH_DEBOUNCE_MS = 300L
+
+private data class LocalReconciliation(
+    val keptLocal: List<Message>,
+    val reconciledIncoming: List<Message>,
+    val matchedLocalIds: Set<Int>,
+)
+
+private fun reconcileLocalAgainstIncoming(
+    localCandidates: List<Message>,
+    incoming: List<Message>,
+): LocalReconciliation {
+    if (localCandidates.isEmpty() || incoming.isEmpty()) {
+        return LocalReconciliation(localCandidates, incoming, emptySet())
+    }
+    val incomingIds = incoming.mapTo(HashSet()) { it.id.id }
+    val updatedIncoming = incoming.toMutableList()
+    val remainingConfirmedIndices = incoming.indices.filterTo(mutableListOf()) { idx ->
+        incoming[idx].isConfirmedOutgoing()
+    }
+    val keptLocal = mutableListOf<Message>()
+    val matchedLocalIds = HashSet<Int>()
+    for (local in localCandidates) {
+        if (local.id.id in incomingIds) {
+            matchedLocalIds += local.id.id
+            continue
+        }
+        val localRandomId = local.randomId?.takeIf { it != 0L }
+        var matchedPos = -1
+        if (localRandomId != null) {
+            matchedPos = remainingConfirmedIndices.indexOfFirst { idx ->
+                updatedIncoming[idx].randomId == localRandomId
+            }
+        }
+        if (matchedPos < 0) {
+            matchedPos = remainingConfirmedIndices.indexOfFirst { idx ->
+                val candidate = updatedIncoming[idx]
+                (candidate.randomId == null || candidate.randomId == 0L) &&
+                    findMatchingPendingOutgoing(
+                        candidates = listOf(local),
+                        confirmed = candidate,
+                        maxDateDeltaSeconds = 600L,
+                    ) != null
+            }
+        }
+        if (matchedPos >= 0) {
+            val matchedIndex = remainingConfirmedIndices.removeAt(matchedPos)
+            val matched = updatedIncoming[matchedIndex]
+            if ((matched.randomId == null || matched.randomId == 0L) && localRandomId != null) {
+                updatedIncoming[matchedIndex] = matched.copy(randomId = localRandomId)
+            }
+            matchedLocalIds += local.id.id
+        } else {
+            keptLocal += local
+        }
+    }
+    return LocalReconciliation(keptLocal, updatedIncoming, matchedLocalIds)
+}
 
 fun mergeOrReplaceMessages(
     current: List<Message>,
     incoming: List<Message>,
     replace: Boolean,
 ): List<Message> {
-    val merged = if (replace || current.isEmpty()) incoming else incoming + current
-    val incomingIds = merged.mapTo(HashSet()) { it.id.id }
-    val local = current.filter { message ->
-        (message.pending || message.failed || message.id.id <= 0) && message.id.id !in incomingIds
-    }
-    return if (local.isEmpty()) merged else local + merged
+    val localCandidates = current.filter { it.isLocalPendingOrUnsent() }
+    val (local, reconciledIncoming, matchedLocalIds) =
+        reconcileLocalAgainstIncoming(localCandidates, incoming)
+    val base =
+        if (replace || current.isEmpty()) {
+            reconciledIncoming
+        } else {
+            val remainingCurrent =
+                if (matchedLocalIds.isEmpty()) current else current.filterNot { it.id.id in matchedLocalIds }
+            reconciledIncoming + remainingCurrent
+        }
+    return if (local.isEmpty()) base else local + base
 }
 
 fun mergeLiveEdgeMessages(
@@ -530,15 +516,31 @@ fun mergeLiveEdgeMessages(
     val minIncoming = incoming.minOf { it.id.id }
     val maxIncoming = incoming.maxOf { it.id.id }
     val incomingIds = incoming.mapTo(HashSet()) { it.id.id }
-    val keep = current.filter { message ->
-        message.id.id < minIncoming || message.id.id > maxIncoming || ((message.pending || message.failed || message.id.id <= 0) && message.id.id !in incomingIds)
-    }
-    return incoming + keep
+    val localCandidates =
+        current.filter { message ->
+            message.isLocalPendingOrUnsent() && message.id.id !in incomingIds
+        }
+    val (keptLocal, reconciledIncoming, _) = reconcileLocalAgainstIncoming(localCandidates, incoming)
+    val keptLocalIds = keptLocal.mapTo(HashSet()) { it.id.id }
+    val keep =
+        current.filter { message ->
+            if (message.isLocalPendingOrUnsent()) {
+                message.id.id in keptLocalIds
+            } else {
+                message.id.id < minIncoming || message.id.id > maxIncoming
+            }
+        }
+    return reconciledIncoming + keep
 }
 
 /** Median adjacent-ID gap among the newest rows, padded so a sparse cache island is not next. */
 fun typicalOlderIdSlack(window: List<Message>): Int {
-    val ids = window.map { it.id.id }.filter { it > 0 }.sortedDescending().take(16)
+    val ids =
+        window
+            .map { it.id.id }
+            .filter { it > 0 }
+            .sortedDescending()
+            .take(16)
     if (ids.size < 2) return HISTORY_ID_SLACK_MIN
     val gaps = ids.zipWithNext { a, b -> a - b }.filter { it > 0 }
     if (gaps.isEmpty()) return HISTORY_ID_SLACK_MIN
@@ -567,9 +569,10 @@ fun contiguousOlderCache(
     window: List<Message>,
 ): List<Message> {
     val slack = typicalOlderIdSlack(window)
-    val ordered = historyOrder(
-        cachedOlder.filter { it.id.id in 1 until oldestVisible.id.id },
-    )
+    val ordered =
+        historyOrder(
+            cachedOlder.filter { it.id.id in 1 until oldestVisible.id.id },
+        )
     if (ordered.isEmpty()) return emptyList()
     val run = ArrayList<Message>(ordered.size)
     var prev = oldestVisible
@@ -617,17 +620,19 @@ fun dateJumpCacheWindow(
     val before = historyOrder(cached.filter { it.id.id > 0 && it.date <= target })
     val newest = before.firstOrNull() ?: return emptyList()
     if (target - newest.date > DATE_JUMP_CACHE_MAX_SKEW_SEC) return emptyList()
-    val older = contiguousOlderCache(
-        oldestVisible = newest,
-        cachedOlder = before.drop(1),
-        window = before.take(16),
-    )
+    val older =
+        contiguousOlderCache(
+            oldestVisible = newest,
+            cachedOlder = before.drop(1),
+            window = before.take(16),
+        )
     return (listOf(newest) + older).take(limit)
 }
 
-fun historyOrder(messages: List<Message>): List<Message> = messages.sortedWith(
-    compareByDescending<Message> { it.pending || it.id.id <= 0 }.thenByDescending { it.id.id },
-)
+fun historyOrder(messages: List<Message>): List<Message> =
+    messages.sortedWith(
+        compareByDescending<Message> { it.pending || it.id.id <= 0 }.thenByDescending { it.id.id },
+    )
 
 /** Newest-first: first row of an album is the newest member. */
 fun isAlbumHead(
@@ -673,24 +678,25 @@ internal fun visibleAlbumMessageIds(
     messages: List<Message>,
     visibleRowKeys: Set<Any>,
     rowMessageIndicesByKey: Map<Any, Int>,
-): Set<Int> = buildSet {
-    visibleRowKeys.forEach { key ->
-        val index = rowMessageIndicesByKey[key] ?: return@forEach
-        albumSlice(messages, index).forEach { add(it.id.id) }
+): Set<Int> =
+    buildSet {
+        visibleRowKeys.forEach { key ->
+            val index = rowMessageIndicesByKey[key] ?: return@forEach
+            albumSlice(messages, index).forEach { add(it.id.id) }
+        }
     }
-}
 
 private val ALBUM_VISUAL_KINDS = setOf("photo", "video", "gif")
 
-fun isVisualAlbum(album: List<Message>): Boolean =
-    album.size > 1 && album.any { it.mediaKind in ALBUM_VISUAL_KINDS }
+fun isVisualAlbum(album: List<Message>): Boolean = album.size > 1 && album.any { it.mediaKind in ALBUM_VISUAL_KINDS }
 
 fun isNonVisualAlbum(album: List<Message>): Boolean = album.size > 1 && !isVisualAlbum(album)
 
 /** Newest-first slice -> send order (oldest first) for Telegram mosaic cells. */
 fun albumVisualItems(album: List<Message>): List<Message> {
-    val visual = album.asReversed().filter { message ->
-        message.mediaKind in ALBUM_VISUAL_KINDS && !message.mediaCacheKey.isNullOrBlank()
-    }
+    val visual =
+        album.asReversed().filter { message ->
+            message.mediaKind in ALBUM_VISUAL_KINDS && !message.mediaCacheKey.isNullOrBlank()
+        }
     return visual.ifEmpty { album.asReversed() }
 }

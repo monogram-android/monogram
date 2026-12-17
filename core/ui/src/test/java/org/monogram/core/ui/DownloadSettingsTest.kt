@@ -13,18 +13,13 @@ class DownloadSettingsTest {
     }
 
     @Test
-    fun premiumDownloadKeepsLargeChunksWithConservativeConcurrency() {
-        val free = DownloadState(premium = false, lanes = 99)
-        assertEquals(DownloadConcurrency(2, 4), free.concurrency)
-        assertEquals(256, free.downloadChunkKib)
+    fun premiumDownloadUsesFourLanesWithTheSamePartWindow() {
+        val free = DownloadState(premium = false)
+        assertEquals(DownloadConcurrency(2, 8), free.concurrency)
         assertEquals(512, free.filePartKib)
-        val premium = DownloadState(premium = true, lanes = 7)
-        assertEquals(DownloadConcurrency(7, 4), premium.concurrency)
-        assertEquals(DownloadConcurrency(2, 4), DownloadState(premium = true).concurrency)
-        assertEquals(512, premium.downloadChunkKib)
+        val premium = DownloadState(premium = true)
+        assertEquals(DownloadConcurrency(4, 8), premium.concurrency)
         assertEquals(512, premium.filePartKib)
-        assertEquals(1, DownloadState(lanes = 1, premium = true).effectiveLanes)
-        assertEquals(8, DownloadState(lanes = 99, premium = true).effectiveLanes)
     }
 
     @Test

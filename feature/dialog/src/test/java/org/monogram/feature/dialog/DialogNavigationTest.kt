@@ -831,8 +831,10 @@ class DialogNavigationTest {
 
     @Test
     fun senderTagsRoundTrip() {
-        val tags = mapOf(PeerId(7) to "admin", PeerId(8) to "role:bot")
+        val tags = mapOf(PeerId(7) to "admin", PeerId(-8) to "role: \"bot\"\npath\\name")
         assertEquals(tags, parseSenderTags(encodeSenderTags(tags)))
+        assertEquals("""{"7":"admin","-8":"role: \"bot\"\npath\\name"}""", encodeSenderTags(tags))
+        assertEquals(mapOf(PeerId(7) to "admin"), parseSenderTags("""{"7":"admin","bad":"ignored","8":9,"9":""}"""))
         assertEquals(emptyMap<PeerId, String>(), parseSenderTags(null))
     }
 
@@ -844,24 +846,31 @@ class DialogNavigationTest {
                     id = 1,
                     title = "General",
                     iconColor = 12,
+                    iconEmojiId = Long.MAX_VALUE,
                     topMessageId = 44,
                     date = 9,
                     unreadCount = 2,
                     unreadMentionsCount = 1,
                     unreadReactionsCount = 3,
+                    readInboxMaxId = 40,
                     pinned = true,
                     lastMessagePreview = "hi \"there\"",
                 ),
-                ForumTopic(id = 3, title = "Dev", closed = true),
+                ForumTopic(id = 3, title = "Dev", closed = true, hidden = true, short = true, deleted = true),
             )
-        val parsed = parseForumTopics(encodeForumTopics(topics))
-        assertEquals(topics.map { it.id }, parsed.map { it.id })
-        assertEquals("General", parsed[0].title)
-        assertEquals(1, parsed[0].unreadMentionsCount)
-        assertEquals(3, parsed[0].unreadReactionsCount)
-        assertEquals(true, parsed[0].pinned)
-        assertEquals("hi \"there\"", parsed[0].lastMessagePreview)
-        assertEquals(true, parsed[1].closed)
+        assertEquals(topics, parseForumTopics(encodeForumTopics(topics)))
+        assertEquals(
+            """[{"id":3,"title":"Dev","iconColor":0,"top":0,"date":0,"unread":0,"mentions":0,"reactions":0,"readInbox":0}]""",
+            encodeForumTopics(listOf(ForumTopic(id = 3, title = "Dev", lastMessagePreview = ""))),
+        )
+    }
+
+    @Test
+    fun forumTopicsReadOlderCacheRowsIndependently() {
+        assertEquals(
+            listOf(ForumTopic(id = 3, title = "", topMessageId = 42, unreadCount = 4)),
+            parseForumTopics("""[null,{"title":"no id"},{"id":"3","title":false,"top":"42","unread":4,"other":123}]"""),
+        )
     }
 
     @Test
@@ -951,5 +960,29 @@ class DialogNavigationTest {
                 prefetchingOlder = false,
             ),
         )
+    }
+
+    @Test
+    fun historyAndLiveEdgeReconcileLocalPendingTwinsOneToOne() {
+        val pendingByRandomId = msg(-1, outgoing = true).copy(pending = true, text = "hello", randomId = 101L)
+        val pendingByText = msg(-2, outgoing = true).copy(pending = true, text = "hello", randomId = 102L)
+        val unmatched = msg(-3, outgoing = true).copy(pending = true, text = "unsent", randomId = 103L)
+        val confirmedByRandomId = msg(50, outgoing = true).copy(text = "hello", randomId = 101L)
+        val confirmedWithoutRandomId = msg(51, outgoing = true).copy(text = "hello\r\n", randomId = null)
+
+        val replaced = mergeOrReplaceMessages(
+            current = listOf(pendingByRandomId, pendingByText, unmatched, msg(40)),
+            incoming = listOf(confirmedWithoutRandomId, confirmedByRandomId, msg(40)),
+            replace = true,
+        )
+        assertEquals(listOf(-3, 51, 50, 40), replaced.map { it.id.id })
+        assertEquals(102L, replaced.first { it.id.id == 51 }.randomId)
+
+        val duplicateIdentical = msg(-4, outgoing = true).copy(pending = true, text = "hello", randomId = 104L)
+        val liveMerged = mergeLiveEdgeMessages(
+            current = listOf(duplicateIdentical, pendingByText, msg(40)),
+            incoming = listOf(confirmedWithoutRandomId, msg(40)),
+        )
+        assertEquals(listOf(51, 40, -2), liveMerged.map { it.id.id })
     }
 }

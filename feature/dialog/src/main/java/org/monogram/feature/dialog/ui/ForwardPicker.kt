@@ -128,7 +128,7 @@ private fun ForwardChatRow(
     val key = peerAvatarCacheKey(chat.id, chat.photoCacheKey)
     val avatarFile = rememberEnsuredFile(
         generation = cacheGeneration,
-        identity = chat.id.value to key,
+        identity = Triple(mediaRepository, chat.id.value, key),
         resolve = {
             mediaRepository?.cachedFile(key)
         },

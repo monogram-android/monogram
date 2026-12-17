@@ -6,6 +6,7 @@ import com.arkivanov.mvikotlin.core.store.Store
 import com.arkivanov.mvikotlin.core.store.StoreFactory
 import com.arkivanov.mvikotlin.extensions.coroutines.CoroutineExecutor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -24,6 +25,7 @@ import org.monogram.network.http.MediaRepository
 interface SettingsStore : Store<SettingsStore.Intent, SettingsStore.State, SettingsStore.Label> {
     sealed interface Intent {
         data object Refresh : Intent
+        data object RefreshCache : Intent
         data object ClearCache : Intent
         data class ClearChatCache(val chatId: Long) : Intent
         data class ClearKinds(val kinds: Set<String>) : Intent
@@ -73,6 +75,7 @@ internal class SettingsStoreFactory(
     private val clearKindCache: (String) -> Long = { kind ->
         mediaRepository?.clearKindCache(kind) ?: 0L
     },
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     fun create(): SettingsStore = object : SettingsStore,
         Store<SettingsStore.Intent, SettingsStore.State, SettingsStore.Label> by storeFactory.create(
@@ -82,7 +85,6 @@ internal class SettingsStoreFactory(
                 buildStamp = buildStamp,
                 nativeVersion = client.libraryVersion(),
                 apiLayer = client.apiLayer(),
-                cacheBytes = mediaRepository?.cacheSizeBytes() ?: 0L,
             ),
             bootstrapper = SimpleBootstrapper(Unit),
             executorFactory = ::ExecutorImpl,
@@ -112,17 +114,24 @@ internal class SettingsStoreFactory(
         override fun executeIntent(intent: SettingsStore.Intent) {
             when (intent) {
                 SettingsStore.Intent.Refresh -> refresh()
+                SettingsStore.Intent.RefreshCache -> refreshCache()
                 SettingsStore.Intent.ClearCache -> clearCache()
                 is SettingsStore.Intent.ClearChatCache -> {
-                    mediaRepository?.clearChatCache(intent.chatId)
-                    refreshCache()
+                    scope.launch {
+                        withContext(ioDispatcher) { mediaRepository?.clearChatCache(intent.chatId) }
+                        refreshCache()
+                    }
                 }
 
                 is SettingsStore.Intent.ClearKinds -> {
-                    kindsToClear(intent.kinds, confirmed = true).forEach { kind ->
-                        clearKindCache(kind)
+                    scope.launch {
+                        withContext(ioDispatcher) {
+                            kindsToClear(intent.kinds, confirmed = true).forEach { kind ->
+                                clearKindCache(kind)
+                            }
+                        }
+                        refreshCache()
                     }
-                    refreshCache()
                 }
 
                 SettingsStore.Intent.Logout -> logout()
@@ -138,7 +147,6 @@ internal class SettingsStoreFactory(
             dispatch(Msg.Error(null))
             dispatch(Msg.NativeVersion(client.libraryVersion()))
             dispatch(Msg.ApiLayer(client.apiLayer()))
-            refreshCache()
             scope.launch {
                 val cachedId = sessionStore?.readAuthorizedUserId()?.value
                 if (cachedId != null) {
@@ -148,7 +156,7 @@ internal class SettingsStoreFactory(
                 when (val result = client.getProfile(PeerId(0L))) {
                     is Outcome.Ok -> {
                         dispatch(Msg.ProfileLoaded(result.value))
-                        sessionStore?.upsertProfile(result.value)
+                        withContext(ioDispatcher) { sessionStore?.upsertProfile(result.value) }
                     }
 
                     is Outcome.Err -> {
@@ -163,20 +171,21 @@ internal class SettingsStoreFactory(
 
         private fun refreshCache() {
             scope.launch {
-                val bytes = withContext(Dispatchers.IO) { mediaRepository?.cacheSizeBytes() ?: 0L }
-                val byKind =
-                    withContext(Dispatchers.IO) { mediaRepository?.cacheByKind().orEmpty() }
-                val byChat =
-                    withContext(Dispatchers.IO) { mediaRepository?.cacheByChat().orEmpty() }
+                val (usage, chats) = withContext(ioDispatcher) {
+                    mediaRepository?.cacheUsageSnapshot() to warmup?.chats().orEmpty()
+                }
+                val bytes = usage?.totalBytes ?: 0L
+                val byKind = usage?.byKind.orEmpty()
+                val byChat = usage?.byChat.orEmpty()
                 dispatch(Msg.CacheBytes(bytes))
                 dispatch(Msg.CacheByKind(byKind))
-                dispatch(Msg.CacheChats(cacheChatRows(byChat, warmup?.chats().orEmpty())))
+                dispatch(Msg.CacheChats(cacheChatRows(byChat, chats)))
             }
         }
 
         private fun clearCache() {
             scope.launch {
-                val freed = withContext(Dispatchers.IO) {
+                val freed = withContext(ioDispatcher) {
                     val bytes = mediaRepository?.clearCache() ?: 0L
                     ImageCache.clear(mediaRepository?.cacheRoot)
                     bytes
@@ -207,7 +216,7 @@ internal class SettingsStoreFactory(
                 }
                 warmup?.clearAccountCache()
                 sessionStore?.clearSession()
-                withContext(Dispatchers.IO) {
+                withContext(ioDispatcher) {
                     mediaRepository?.clearCache()
                     ImageCache.clear(mediaRepository?.cacheRoot)
                 }
@@ -220,9 +229,12 @@ internal class SettingsStoreFactory(
         private fun exportDebugStats() {
             val self = state().profile?.id ?: return
             scope.launch {
-                val report = org.monogram.core.common.DebugStats.reportText()
-                val file = java.io.File.createTempFile("monogram-stats", ".txt")
-                file.writeText(report)
+                val file = withContext(ioDispatcher) {
+                    val report = org.monogram.core.common.DebugStats.reportText()
+                    java.io.File.createTempFile("monogram-stats", ".txt").apply {
+                        writeText(report)
+                    }
+                }
                 val item = org.monogram.core.models.UploadItem(
                     path = file.absolutePath,
                     kind = "document",
@@ -230,8 +242,11 @@ internal class SettingsStoreFactory(
                     fileName = "monogram-debug-stats.txt",
                     caption = "Monogram debug stats",
                 )
-                val result = client.sendUploadedMedia(self, item)
-                file.delete()
+                val result = try {
+                    client.sendUploadedMedia(self, item)
+                } finally {
+                    withContext(ioDispatcher) { file.delete() }
+                }
                 dispatch(
                     Msg.DebugExportMessage(
                         when (result) {

@@ -87,8 +87,8 @@ internal fun WebpagePreviewCard(
                         maxLines = 1,
                     )
                 }
-                val stillThumb = thumb?.takeIf { stillImageFile(it) }
-                val sharpStill = image?.takeIf { stillImageFile(it) }
+                val stillThumb = thumb
+                val sharpStill = image
                 if (stillThumb != null || sharpStill != null || loading) {
                     Box(
                         modifier = Modifier

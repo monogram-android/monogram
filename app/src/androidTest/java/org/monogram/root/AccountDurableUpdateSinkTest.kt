@@ -16,6 +16,10 @@ import org.monogram.core.database.OfflineWarmup
 import org.monogram.core.database.entity.MessageEntity
 import org.monogram.core.database.entity.MessageHoleEntity
 import org.monogram.core.database.entity.MetaEntity
+import org.monogram.core.models.Chat
+import org.monogram.core.models.Message
+import org.monogram.core.models.MessageId
+import org.monogram.core.models.PeerId
 import org.monogram.network.bridge.DurableUpdateBatch
 import org.monogram.network.bridge.MtprotoUpdate
 import org.monogram.network.bridge.UpdatesCursor
@@ -38,6 +42,95 @@ class AccountDurableUpdateSinkTest {
     fun close() {
         database.close()
         context.deleteDatabase(name)
+    }
+
+    @Test
+    fun freshMessageBatchReturnsFinalChatRowsAndOlderReceiptReplayReturnsNone() = runBlocking {
+        val first = Chat(PeerId(91_001), "First", unreadCount = 2, readInboxMaxId = 10, muted = true)
+        val second = Chat(PeerId(91_002), "Second", readInboxMaxId = 20)
+        val untouched = Chat(PeerId(91_003), "Untouched")
+        val cache = OfflineWarmup(database)
+        cache.upsertChats(listOf(first, second, untouched))
+        val sink = AccountDurableUpdateSink(cache)
+        val batch = DurableUpdateBatch(
+            accountGeneration = 4,
+            batchId = 12,
+            updates = listOf(
+                incoming(first.id, 11, "first message"),
+                incoming(second.id, 21, "other chat"),
+                incoming(first.id, 12, "final message"),
+            ),
+            cursor = null,
+            channelCursors = emptyMap(),
+        )
+
+        val fresh = sink.commitWithChatRows(batch)
+
+        assertTrue(fresh.committed)
+        assertEquals(listOf(first.id, second.id), fresh.chatRows.map { it.id }.sortedBy { it.value })
+        val firstRow = fresh.chatRows.single { it.id == first.id }
+        assertEquals(12, firstRow.lastMessageId)
+        assertEquals("final message", firstRow.lastMessagePreview)
+        assertEquals(4, firstRow.unreadCount)
+        val secondRow = fresh.chatRows.single { it.id == second.id }
+        assertEquals(21, secondRow.lastMessageId)
+        assertEquals("other chat", secondRow.lastMessagePreview)
+        assertEquals(1, secondRow.unreadCount)
+        val stored = cache.chats().associateBy { it.id }
+        assertEquals(stored.getValue(first.id), firstRow)
+        assertEquals(stored.getValue(second.id), secondRow)
+
+        val later = batch.copy(batchId = 13, updates = listOf(incoming(first.id, 13, "later message")))
+        assertTrue(sink.commit(later))
+        val replay = sink.commitWithChatRows(batch)
+
+        assertTrue(replay.committed)
+        assertTrue(replay.chatRows.isEmpty())
+        val current = cache.chats().single { it.id == first.id }
+        assertEquals(13, current.lastMessageId)
+        assertEquals("later message", current.lastMessagePreview)
+        assertEquals(5, current.unreadCount)
+    }
+
+    @Test
+    fun mixedMessageAndReadBatchCommitsWithoutReturningChatRows() = runBlocking {
+        val chat = Chat(PeerId(91_004), "Mixed", unreadCount = 1, readInboxMaxId = 10)
+        val cache = OfflineWarmup(database)
+        cache.upsertChats(listOf(chat))
+        val batch = DurableUpdateBatch(
+            accountGeneration = 4,
+            batchId = 14,
+            updates = listOf(
+                incoming(chat.id, 11, "message before read"),
+                MtprotoUpdate.ReadInbox(chat.id, maxId = 11, stillUnread = 0),
+            ),
+            cursor = null,
+            channelCursors = emptyMap(),
+        )
+
+        val result = AccountDurableUpdateSink(cache).commitWithChatRows(batch)
+
+        assertTrue(result.committed)
+        assertTrue(result.chatRows.isEmpty())
+        assertTrue(database.updateCursorDao().isBatchApplied(batch.accountGeneration, batch.batchId))
+        assertEquals(listOf(11), database.messageDao().latestForChat(chat.id.value, 10).map { it.id })
+        val stored = cache.chats().single()
+        assertEquals(11, stored.lastMessageId)
+        assertEquals(11, stored.readInboxMaxId)
+        assertEquals(0, stored.unreadCount)
+    }
+
+    @Test
+    fun messageAndMentionDeltaProjectionContainsCommittedAbsoluteCount() = runBlocking {
+        val chat = Chat(PeerId(91_005), "Mention", unreadMentionsCount = 2)
+        val cache = OfflineWarmup(database)
+        cache.upsertChats(listOf(chat))
+        val batch = DurableUpdateBatch(4, 15, listOf(incoming(chat.id, 1, "message"), MtprotoUpdate.UnreadMentionsDelta(chat.id, 1)), null, emptyMap())
+        val result = AccountDurableUpdateSink(cache).commitWithChatRows(batch)
+        assertTrue(result.committed)
+        assertEquals(3, result.chatRows.single().unreadMentionsCount)
+        assertEquals(3, cache.chats().single().unreadMentionsCount)
+        assertTrue(AccountDurableUpdateSink(cache).commitWithChatRows(batch).chatRows.isEmpty())
     }
 
     @Test
@@ -178,4 +271,9 @@ class AccountDurableUpdateSinkTest {
         assertEquals(100, cursor?.date)
         assertEquals(8, cursor?.seq)
     }
+
+    private fun incoming(chat: PeerId, id: Int, text: String): MtprotoUpdate.NewMessage =
+        MtprotoUpdate.NewMessage(
+            Message(MessageId(chat, id), senderId = chat, text = text, date = id.toLong(), outgoing = false),
+        )
 }

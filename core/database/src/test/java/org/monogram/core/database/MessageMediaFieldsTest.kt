@@ -1,5 +1,7 @@
 package org.monogram.core.database
 
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -13,14 +15,11 @@ import org.monogram.core.models.ReplyButtonType
 import org.monogram.core.models.ReplyMarkup
 import org.monogram.core.models.ReplyMarkupKind
 import org.monogram.core.models.TextEntity
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 
 class MessageMediaFieldsTest {
     @Test
     fun schemaVersionIsCurrent() {
-        assertEquals(12, DatabaseProvider.SCHEMA_VERSION)
+        assertEquals(13, DatabaseProvider.SCHEMA_VERSION)
     }
 
     @Test
@@ -40,15 +39,11 @@ class MessageMediaFieldsTest {
     }
 
     @Test
-    fun roomExecutorIsDedicated() {
-        val name = AtomicReference<String>()
-        val done = CountDownLatch(1)
-        DatabaseProvider.roomExecutor.execute {
-            name.set(Thread.currentThread().name)
-            done.countDown()
+    fun roomExecutorIsDedicated() = runBlocking {
+        val name = withTimeout(2_000L) {
+            DatabaseProvider.onRoom { Thread.currentThread().name }
         }
-        assertTrue(done.await(2, TimeUnit.SECONDS))
-        assertEquals("monogram-room", name.get())
+        assertEquals("monogram-room", name.substringBefore(" @coroutine#"))
     }
 
     @Test

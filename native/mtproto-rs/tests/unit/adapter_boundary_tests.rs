@@ -20,10 +20,23 @@ fn adapter_settings_controls_proxy_and_progress_preserve_boundary_behavior() {
     release_request_control(id);
     bind_request_control(0);
 
+    let path =
+        std::env::temp_dir().join(format!("monogram-adapter-{}.session", std::process::id()));
+    let handle = mono_proto_client::construct::create_client(
+        1,
+        "fixture".into(),
+        path.to_string_lossy().into_owned(),
+    );
+    let client = mono_proto_client::registry::get_client(handle).unwrap();
     set_download_concurrency(3, 7);
     assert_eq!(download_concurrency(), vec![3, 7]);
+    assert_eq!(client.policy.media_lanes(), 3);
+    assert_eq!(client.policy.pipeline_parts(), 7);
     set_download_concurrency(-2, 0);
     assert_eq!(download_concurrency(), vec![1, 1]);
+    assert_eq!(client.policy.media_lanes(), 1);
+    mono_proto_client::registry::destroy_client(handle);
+    let _ = std::fs::remove_file(path);
 
     set_download_chunk_kib(128);
     assert_eq!(download_chunk_kib(), 128);

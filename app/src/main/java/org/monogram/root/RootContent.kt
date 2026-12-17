@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -60,6 +61,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -122,18 +124,18 @@ fun RootContent(
     val stack by component.stack.subscribeAsState()
     AudioMessagePlaybackScope(
         enabled = !stack.active.instance.isSignedOut(),
-    ) { togglePlayback -> RootPlaybackContent(component, modifier, togglePlayback) }
+    ) { togglePlayback -> RootPlaybackContent(component, stack, modifier, togglePlayback) }
 }
 
 @Composable
 @OptIn(ExperimentalDecomposeApi::class, FaultyDecomposeApi::class)
 private fun RootPlaybackContent(
     component: RootComponent,
+    currentStack: com.arkivanov.decompose.router.stack.ChildStack<RootComponent.Config, RootComponent.Child>,
     modifier: Modifier,
     togglePlayback: () -> Unit,
 ) {
     RecompositionProbe("AppRoot")
-    val currentStack by component.stack.subscribeAsState()
     val playbackContext = LocalContext.current
     val playbackSession = remember(playbackContext) { MediaPlaybackHolder.session(playbackContext) }
     val authenticated = !currentStack.active.instance.isSignedOut()
@@ -244,12 +246,19 @@ private fun RootPlaybackContent(
             }
         }
     }
+    val accountSurface = home != null || currentStack.active.instance is RootComponent.Child.Settings
+    val view = LocalView.current
+    val accountMenuLoadPosted = remember(component, home, accountSurface) { booleanArrayOf(false) }
     CompositionLocalProvider(LocalUriHandler provides telegramUriHandler) {
         BoxWithConstraints(
             modifier
                 .fillMaxSize()
                 .drawWithContent {
                     drawContent()
+                    if (accountSurface && !accountMenuLoadPosted[0]) {
+                        accountMenuLoadPosted[0] = true
+                        view.post { component.loadAccountMenuAfterDraw() }
+                    }
                     PerfLog.noteUpdateFrame()
                 },
         ) {
@@ -707,12 +716,21 @@ private fun HomeContent(
     recipient: RecipientPickerComponent?,
 ) {
     val foldersState = collectWhenActive(component.folders.state, listActive)
-    val chatsState = collectWhenActive(component.chats.state, listActive)
     val selection = recipient?.state?.collectAsStateWithLifecycle()?.value
     val focusManager = LocalFocusManager.current
     LaunchedEffect(recipient) { focusManager.clearFocus() }
     LaunchedEffect(recipient, selection?.done) {
         if (selection?.done == true) recipient.onClose()
+    }
+    val onCancelSelection = remember(recipient) { { recipient?.onClose(); Unit } }
+    val onToggleRecipient = remember(recipient) { { id: Long -> recipient?.onToggle(id); Unit } }
+    val canSelectRecipient = remember(recipient, component) {
+        { chat: org.monogram.core.models.Chat ->
+            chat.canSelectAsForwardRecipient(
+                requiresPhotos = recipient?.request?.needsPhotoSendRight == true,
+                selfPeerId = component.chats.state.value.self?.id,
+            )
+        }
     }
     ChatsContent(
         component = component.chats,
@@ -720,16 +738,11 @@ private fun HomeContent(
         selectedChatId = selectedChatId,
         listActive = listActive,
         selectingRecipient = recipient != null,
-        onCancelSelection = { recipient?.onClose() },
+        onCancelSelection = onCancelSelection,
         recipientIds = selection?.selected.orEmpty(),
         recipientSelectionEnabled = selection?.started != true,
-        canSelectRecipient = { chat ->
-            chat.canSelectAsForwardRecipient(
-                requiresPhotos = recipient?.request?.needsPhotoSendRight == true,
-                selfPeerId = chatsState.self?.id,
-            )
-        },
-        onToggleRecipient = { id -> recipient?.onToggle(id) },
+        canSelectRecipient = canSelectRecipient,
+        onToggleRecipient = onToggleRecipient,
         selectionBottomBar = {
             if (recipient != null && selection != null) RecipientSelectionBar(recipient, selection)
         },

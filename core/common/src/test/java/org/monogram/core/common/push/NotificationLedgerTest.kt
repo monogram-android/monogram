@@ -17,6 +17,17 @@ class NotificationLedgerTest {
     }
 
     @Test
+    fun effectiveLedgerDetectsDuplicatesAndDismissalBeforeNewMessage() {
+        val stored = NotificationLedger().append(3, null)
+        assertEquals(stored, stored.append(3, null))
+        assertFalse(stored == stored.append(4, null))
+        val afterDismissAndNewMessage = stored.dismiss().append(4, null)
+        assertFalse(stored == afterDismissAndNewMessage)
+        assertFalse(afterDismissAndNewMessage.accepts(3))
+        assertEquals(setOf(4), afterDismissAndNewMessage.pending.keys)
+    }
+
+    @Test
     fun readAndDeleteMarkersPreventRedeliveryAcrossRestart() {
         val state = NotificationLedger().append(1, null).append(3, null).append(5, null)
             .retain(setOf(3), 1)

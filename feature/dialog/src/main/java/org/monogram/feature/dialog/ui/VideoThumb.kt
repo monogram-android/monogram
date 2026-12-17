@@ -47,8 +47,8 @@ internal fun VideoThumb(
 ) {
     val playSize = if (compact) 36.dp else 48.dp
     val iconSize = if (compact) 22.dp else 32.dp
-    val stillThumb = thumb?.takeIf { stillImageFile(it) }
-    val sharpStill = image?.takeIf { stillImageFile(it) }
+    val stillThumb = thumb
+    val sharpStill = image
     Box(
         modifier = modifier.then(MediaTapModifier(onTap = onPlay, onLongPress = onLongPress)),
         contentAlignment = Alignment.Center,

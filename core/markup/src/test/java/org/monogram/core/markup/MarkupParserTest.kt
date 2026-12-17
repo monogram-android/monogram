@@ -163,4 +163,14 @@ class MarkupParserTest {
         assertEquals("# Hi\n---\n**x**", paragraph.text)
         assertTrue(paragraph.entities.isEmpty())
     }
+
+    @Test
+    fun nativeParserFastPathsPlainTextWithoutJni() {
+        val parser = NativeMarkupParser()
+        assertTrue(parser.renderBlocks("", emptyList(), parseMarkdown = true).isEmpty())
+        val blocks = parser.renderBlocks("Plain **text**", emptyList(), parseMarkdown = false)
+        val paragraph = blocks.single() as RichBlock.Paragraph
+        assertEquals("Plain **text**", paragraph.text)
+        assertTrue(paragraph.entities.isEmpty())
+    }
 }

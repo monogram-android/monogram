@@ -1,12 +1,21 @@
 package org.monogram.feature.chats
 
+import com.arkivanov.decompose.DefaultComponentContext
+import com.arkivanov.essenty.lifecycle.LifecycleRegistry
+import com.arkivanov.essenty.lifecycle.destroy
+import com.arkivanov.essenty.lifecycle.resume
+import com.arkivanov.mvikotlin.extensions.coroutines.stateFlow
 import com.arkivanov.mvikotlin.main.store.DefaultStoreFactory
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -39,6 +48,7 @@ import org.monogram.core.models.NotifySettings
 import org.monogram.core.models.PeerId
 import org.monogram.core.models.Profile
 import org.monogram.core.models.SearchPeer
+import org.monogram.network.bridge.ConnectionStatus
 import org.monogram.network.bridge.DialogOffset
 import org.monogram.network.bridge.DialogPage
 import org.monogram.network.bridge.MtprotoClient
@@ -48,6 +58,553 @@ import java.util.ArrayDeque
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatsStoreCacheTest {
+    @Test
+    fun badgeTraversalRetriesTransientPageAndExplicitPeerErrors() =
+        runTest {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            val included = Chat(PeerId(8101), "Included", unreadCount = 1)
+            val warmup =
+                object : OfflineWarmup() {
+                    override val usesIoDispatcher = true
+
+                    override fun observeChatCatalog(): Flow<List<Chat>> = MutableStateFlow(emptyList())
+                }
+            var pages = 0
+            var peers = 0
+            val client =
+                object : StubClient(chats = Outcome.Ok(emptyList())) {
+                    override suspend fun loadDialogCatalogPage(
+                        folderId: Int,
+                        offsetDate: Int,
+                        offsetId: Int,
+                        offsetPeerId: Long,
+                    ): Outcome<DialogPage> {
+                        pages++
+                        return if (pages == 1) Outcome.Err("Timeout") else Outcome.Ok(DialogPage(emptyList(), null, true))
+                    }
+
+                    override suspend fun getFolderDialogs(ids: List<PeerId>): Outcome<List<Chat>> {
+                        peers++
+                        return if (peers == 1) Outcome.Err("Timeout") else Outcome.Ok(listOf(included))
+                    }
+                }
+            val store = ChatsStoreFactory(DefaultStoreFactory(), client, warmup, null).create()
+            try {
+                store.accept(ChatsStore.Intent.FolderBadgeFiltersChanged(listOf(Folder(7, "Work", chatIds = listOf(included.id)))))
+                advanceUntilIdle()
+                assertEquals(true, store.state.folderBadgeCatalogComplete)
+                assertEquals(3, pages)
+                assertEquals(2, peers)
+                assertEquals(listOf(included.id), store.state.folderBadgeCatalogRows.map { it.id })
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun projectedMentionDeltaUsesRoomCountWithoutSplittingBurst() =
+        runTest {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            val chat = Chat(PeerId(719), "Chat", lastMessageId = 1, unreadMentionsCount = 1)
+            val reads = MutableStateFlow(listOf(ChatReadState(chat.id.value, 0, 0, 1)))
+            val warmup =
+                object : OfflineWarmup() {
+                    override fun observeReadStates() = reads
+                }
+            val client = StubClient(chats = Outcome.Ok(listOf(chat)))
+            val store = ChatsStoreFactory(DefaultStoreFactory(), client, warmup, null).create()
+            try {
+                advanceUntilIdle()
+                val committed = chat.copy(lastMessageId = 2, lastMessageDate = 2, unreadMentionsCount = 2)
+                client.events.emit(MtprotoUpdate.CommittedChatRows(1, 1, listOf(committed)))
+                reads.value = listOf(ChatReadState(chat.id.value, 0, 0, 2))
+                runCurrent()
+                client.events.emit(MtprotoUpdate.NewMessage(Message(MessageId(chat.id, 2), null, "hi", 2, outgoing = false), 1, 1, true))
+                client.events.emit(MtprotoUpdate.UnreadMentionsDelta(chat.id, 1, projectedInChatList = true))
+                runCurrent()
+                assertEquals(
+                    1,
+                    store.state.chats
+                        .single()
+                        .lastMessageId,
+                )
+                advanceTimeBy(75)
+                runCurrent()
+                assertEquals(
+                    2,
+                    store.state.chats
+                        .single()
+                        .lastMessageId,
+                )
+                assertEquals(
+                    2,
+                    store.state.chats
+                        .single()
+                        .unreadMentionsCount,
+                )
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun committedRowsCoalesceAndKeepExistingReadState() =
+        runTest {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            val chat = Chat(PeerId(713), "Existing", unreadCount = 0, readInboxMaxId = 10, lastMessageId = 10, lastMessageDate = 10)
+            val client = StubClient(chats = Outcome.Ok(listOf(chat)))
+            val store = ChatsStoreFactory(DefaultStoreFactory(), client, null, null).create()
+            try {
+                advanceUntilIdle()
+                client.events
+                    .emit(
+                        MtprotoUpdate.CommittedChatRows(1, 1, listOf(chat.copy(unreadCount = 8, lastMessageId = 11, lastMessageDate = 11))),
+                    )
+                client.events
+                    .emit(MtprotoUpdate.NewMessage(Message(MessageId(chat.id, 11), null, "first", 11, outgoing = false), 1, 1, true))
+                client.events
+                    .emit(
+                        MtprotoUpdate.CommittedChatRows(1, 2, listOf(chat.copy(unreadCount = 9, lastMessageId = 12, lastMessageDate = 12))),
+                    )
+                client.events
+                    .emit(MtprotoUpdate.NewMessage(Message(MessageId(chat.id, 12), null, "second", 12, outgoing = false), 1, 2, true))
+                assertEquals(
+                    10,
+                    store.state.chats
+                        .single()
+                        .lastMessageId,
+                )
+                advanceTimeBy(75)
+                runCurrent()
+                assertEquals(
+                    12,
+                    store.state.chats
+                        .single()
+                        .lastMessageId,
+                )
+                assertEquals(
+                    0,
+                    store.state.chats
+                        .single()
+                        .unreadCount,
+                )
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun readStateEmissionsDoNotSplitCommittedPreviewBurst() =
+        runTest {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            val chat = Chat(PeerId(715), "Chat", unreadCount = 3, lastMessageId = 10, lastMessageDate = 10)
+            val reads = MutableStateFlow(listOf(ChatReadState(chat.id.value, 0, 3)))
+            val warmup =
+                object : OfflineWarmup() {
+                    override fun observeReadStates() = reads
+                }
+            val client = StubClient(chats = Outcome.Ok(listOf(chat)))
+            val store = ChatsStoreFactory(DefaultStoreFactory(), client, warmup, null).create()
+            try {
+                advanceUntilIdle()
+                val previews = mutableListOf<Int>()
+                val collector =
+                    launch {
+                        store.stateFlow
+                            .map { it.chats.firstOrNull { row -> row.id == chat.id }?.lastMessageId }
+                            .distinctUntilChanged()
+                            .collect { id -> if (id != null) previews += id }
+                    }
+                runCurrent()
+                client.events.emit(MtprotoUpdate.CommittedChatRows(1, 1, listOf(chat.copy(lastMessageId = 11, lastMessageDate = 11))))
+                reads.value = listOf(ChatReadState(chat.id.value, 1, 2))
+                runCurrent()
+                client.events.emit(MtprotoUpdate.CommittedChatRows(1, 2, listOf(chat.copy(lastMessageId = 12, lastMessageDate = 12))))
+                reads.value = listOf(ChatReadState(chat.id.value, 2, 1))
+                runCurrent()
+                assertEquals(listOf(10), previews)
+                advanceTimeBy(75)
+                runCurrent()
+                assertEquals(listOf(10, 12), previews)
+                assertEquals(
+                    1,
+                    store.state.chats
+                        .single()
+                        .unreadCount,
+                )
+                collector.cancel()
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun committedRowsFlushBeforeReadBarrierAndSeedNewChat() =
+        runTest {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            val chat = Chat(PeerId(714), "New", unreadCount = 2, lastMessageId = 5, lastMessageDate = 5)
+            val client = StubClient(chats = Outcome.Ok(emptyList()))
+            val store = ChatsStoreFactory(DefaultStoreFactory(), client, null, null).create()
+            try {
+                advanceUntilIdle()
+                client.events.emit(MtprotoUpdate.CommittedChatRows(1, 1, listOf(chat)))
+                client.events.emit(MtprotoUpdate.NewMessage(Message(MessageId(chat.id, 5), null, "new", 5, outgoing = false), 1, 1, true))
+                client.events.emit(MtprotoUpdate.ReadInbox(chat.id, 5, 0))
+                runCurrent()
+                assertEquals(
+                    5,
+                    store.state.chats
+                        .single()
+                        .lastMessageId,
+                )
+                assertEquals(
+                    0,
+                    store.state.chats
+                        .single()
+                        .unreadCount,
+                )
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun badgeTraversalRequiresTerminalPagesAndResolvesExplicitPeers() =
+        runTest {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            val main = Chat(PeerId(101), "Main")
+            val archive = Chat(PeerId(102), "Archive", archived = true)
+            val included = Chat(PeerId(103), "Included")
+            val excluded = PeerId(104)
+            val requests = mutableListOf<Pair<Int, Int>>()
+            val explicitRequests = mutableListOf<PeerId>()
+            val warmup =
+                object : OfflineWarmup() {
+                    override val usesIoDispatcher = true
+
+                    override fun observeChatCatalog(): Flow<List<Chat>> = MutableStateFlow(emptyList())
+                }
+            val client =
+                object : StubClient(chats = Outcome.Ok(emptyList())) {
+                    override suspend fun loadDialogCatalogPage(
+                        folderId: Int,
+                        offsetDate: Int,
+                        offsetId: Int,
+                        offsetPeerId: Long,
+                    ): Outcome<DialogPage> {
+                        requests += folderId to offsetDate
+                        return Outcome.Ok(
+                            when {
+                                folderId == 0 && offsetDate == 0 -> DialogPage(listOf(main), DialogOffset(10, 1, 101), false)
+                                folderId == 0 -> DialogPage(emptyList(), null, true)
+                                else -> DialogPage(listOf(archive), null, true)
+                            },
+                        )
+                    }
+
+                    override suspend fun getFolderDialogs(ids: List<PeerId>): Outcome<List<Chat>> {
+                        explicitRequests += ids
+                        return Outcome.Ok(listOf(included))
+                    }
+                }
+            val store = ChatsStoreFactory(DefaultStoreFactory(), client, warmup, null).create()
+            try {
+                val folder = Folder(7, "Work", chatIds = listOf(included.id, excluded), excludeChatIds = listOf(excluded))
+                store.accept(ChatsStore.Intent.FolderBadgeFiltersChanged(listOf(folder)))
+                advanceTimeBy(301)
+                runCurrent()
+                assertEquals(true, store.state.folderBadgeCatalogComplete)
+                assertEquals(
+                    setOf(main.id, archive.id, included.id),
+                    store.state.folderBadgeCatalogRows
+                        .map { it.id }
+                        .toSet(),
+                )
+                assertTrue(requests.containsAll(listOf(0 to 0, 0 to 10, 1 to 0)))
+                assertEquals(listOf(included.id), explicitRequests)
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun badgeTraversalCancelsWhileHiddenAndRestartsOnlyIfIncomplete() =
+        runTest {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            val row = Chat(PeerId(15), "Chat", unreadCount = 1)
+            val warmup =
+                object : OfflineWarmup() {
+                    override val usesIoDispatcher = true
+
+                    override fun observeChatCatalog(): Flow<List<Chat>> = MutableStateFlow(emptyList())
+                }
+            val firstPage = CompletableDeferred<Unit>()
+            val requests = mutableListOf<Pair<Int, Int>>()
+            val client =
+                object : StubClient(chats = Outcome.Err("offline")) {
+                    override suspend fun loadDialogCatalogPage(
+                        folderId: Int,
+                        offsetDate: Int,
+                        offsetId: Int,
+                        offsetPeerId: Long,
+                    ): Outcome<DialogPage> {
+                        requests += folderId to offsetId
+                        if (requests.size == 1) firstPage.await()
+                        val page =
+                            if (folderId == 0 && offsetId == 0) {
+                                DialogPage(listOf(row), DialogOffset(10, 10, row.id.value), false)
+                            } else {
+                                DialogPage(emptyList(), null, true)
+                            }
+                        return Outcome.Ok(page)
+                    }
+                }
+            val store = ChatsStoreFactory(DefaultStoreFactory(), client, warmup, null).create()
+            try {
+                store.accept(ChatsStore.Intent.FolderBadgeFiltersChanged(listOf(Folder(7, "Work"))))
+                advanceTimeBy(301)
+                assertEquals(listOf(0 to 0), requests)
+
+                store.accept(ChatsStore.Intent.FolderBadgeListVisible(false))
+                firstPage.complete(Unit)
+                store.accept(ChatsStore.Intent.ConnectionStatusChanged(ConnectionStatus.Connected))
+                advanceUntilIdle()
+                assertEquals(listOf(0 to 0), requests)
+                assertEquals(false, store.state.folderBadgeCatalogComplete)
+
+                store.accept(ChatsStore.Intent.FolderBadgeListVisible(true))
+                advanceUntilIdle()
+                val completedRequests = listOf(0 to 0, 0 to 0, 0 to 10, 1 to 0)
+                assertEquals(completedRequests, requests)
+                assertEquals(listOf(row), store.state.folderBadgeCatalogRows)
+                assertEquals(true, store.state.folderBadgeCatalogComplete)
+
+                store.accept(ChatsStore.Intent.FolderBadgeListVisible(false))
+                store.accept(ChatsStore.Intent.FolderBadgeListVisible(true))
+                advanceUntilIdle()
+                assertEquals(completedRequests, requests)
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun badgeTraversalDoesNotTreatStalledSliceAsComplete() =
+        runTest {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            val warmup =
+                object : OfflineWarmup() {
+                    override val usesIoDispatcher = true
+
+                    override fun observeChatCatalog(): Flow<List<Chat>> = MutableStateFlow(emptyList())
+                }
+            var terminalPagesAvailable = false
+            val client =
+                object : StubClient(chats = Outcome.Ok(emptyList())) {
+                    override suspend fun loadDialogCatalogPage(
+                        folderId: Int,
+                        offsetDate: Int,
+                        offsetId: Int,
+                        offsetPeerId: Long,
+                    ) = Outcome.Ok(DialogPage(emptyList(), null, terminalPagesAvailable))
+                }
+            val store = ChatsStoreFactory(DefaultStoreFactory(), client, warmup, null).create()
+            try {
+                store.accept(ChatsStore.Intent.FolderBadgeFiltersChanged(listOf(Folder(7, "Work"))))
+                advanceTimeBy(301)
+                runCurrent()
+                assertEquals(false, store.state.folderBadgeCatalogComplete)
+                terminalPagesAvailable = true
+                store.accept(ChatsStore.Intent.ConnectionStatusChanged(ConnectionStatus.Connected))
+                advanceTimeBy(301)
+                runCurrent()
+                assertEquals(true, store.state.folderBadgeCatalogComplete)
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun badgeTraversalRestartsForNewExplicitPeersAlreadyInCache() =
+        runTest {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            val included = Chat(PeerId(811), "Included", unreadCount = 2)
+            val pinned = Chat(PeerId(812), "Pinned", unreadCount = 3)
+            val explicitChats = listOf(included, pinned)
+            val warmup =
+                object : OfflineWarmup() {
+                    override val usesIoDispatcher = true
+
+                    override fun observeChatCatalog(): Flow<List<Chat>> = MutableStateFlow(explicitChats)
+                }
+            val releaseArchive = CompletableDeferred<Unit>()
+            val requests = mutableListOf<PeerId>()
+            var mainPages = 0
+            var archivePages = 0
+            // A successful startup refresh would also start an archive catalog prefetch.
+            val client =
+                object : StubClient(chats = Outcome.Err("offline")) {
+                    override suspend fun loadDialogCatalogPage(
+                        folderId: Int,
+                        offsetDate: Int,
+                        offsetId: Int,
+                        offsetPeerId: Long,
+                    ): Outcome<DialogPage> {
+                        if (folderId == 0) {
+                            mainPages++
+                        } else {
+                            archivePages++
+                            releaseArchive.await()
+                        }
+                        return Outcome.Ok(DialogPage(emptyList(), null, true))
+                    }
+
+                    override suspend fun getFolderDialogs(ids: List<PeerId>): Outcome<List<Chat>> {
+                        requests += ids
+                        return Outcome.Ok(explicitChats.filter { it.id in ids })
+                    }
+                }
+            val store = ChatsStoreFactory(DefaultStoreFactory(), client, warmup, null).create()
+            try {
+                val folder = Folder(7, "Work")
+                store.accept(ChatsStore.Intent.FolderBadgeFiltersChanged(listOf(folder)))
+                advanceTimeBy(301)
+                runCurrent()
+                assertEquals(1, archivePages)
+                assertEquals(false, store.state.folderBadgeCatalogComplete)
+                assertEquals(explicitChats, store.state.folderBadgeCatalogRows)
+                store.accept(
+                    ChatsStore.Intent.FolderBadgeFiltersChanged(
+                        listOf(folder.copy(chatIds = listOf(included.id), pinnedChatIds = listOf(pinned.id))),
+                    ),
+                )
+                releaseArchive.complete(Unit)
+                advanceUntilIdle()
+                assertEquals(true, store.state.folderBadgeCatalogComplete)
+                assertEquals(
+                    explicitChats.map { it.id }.toSet(),
+                    store.state.folderBadgeCatalogRows
+                        .map { it.id }
+                        .toSet(),
+                )
+                assertEquals(explicitChats.map { it.id }.toSet(), requests.toSet())
+                assertEquals(2, mainPages)
+                assertEquals(2, archivePages)
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun badgeCacheDeltasDoNotRestartCompletedTraversal() =
+        runTest {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            val chat = Chat(PeerId(15), "Chat", unreadCount = 1)
+            val cache = MutableStateFlow(listOf(chat))
+            val warmup =
+                object : OfflineWarmup() {
+                    override val usesIoDispatcher = true
+
+                    override fun observeChatCatalog(): Flow<List<Chat>> = cache
+                }
+            var calls = 0
+            val client =
+                object : StubClient(chats = Outcome.Ok(emptyList())) {
+                    override suspend fun loadDialogCatalogPage(
+                        folderId: Int,
+                        offsetDate: Int,
+                        offsetId: Int,
+                        offsetPeerId: Long,
+                    ): Outcome<DialogPage> {
+                        calls++
+                        return Outcome.Ok(DialogPage(if (folderId == 0) listOf(chat) else emptyList(), null, true))
+                    }
+                }
+            val store = ChatsStoreFactory(DefaultStoreFactory(), client, warmup, null).create()
+            try {
+                store.accept(ChatsStore.Intent.FolderBadgeFiltersChanged(listOf(Folder(7, "Work"))))
+                advanceTimeBy(301)
+                runCurrent()
+                assertEquals(true, store.state.folderBadgeCatalogComplete)
+                val completedCalls = calls
+                cache.value = listOf(chat.copy(unreadCount = 0, archived = true))
+                advanceTimeBy(500)
+                runCurrent()
+                assertEquals(completedCalls, calls)
+                assertEquals(true, store.state.folderBadgeCatalogComplete)
+                assertEquals(cache.value, store.state.folderBadgeCatalogRows)
+                cache.value = emptyList()
+                runCurrent()
+                assertTrue(store.state.folderBadgeCatalogRows.isEmpty())
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun scopedReadsUpdateOffWindowCatalogBadge() =
+        runTest {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            val offWindow = Chat(PeerId(812), "Off window", unreadCount = 2)
+            val catalog = MutableStateFlow(listOf(offWindow))
+            val reads = MutableStateFlow(listOf(ChatReadState(offWindow.id.value, 0, 2)))
+            val requested = mutableListOf<Set<Long>>()
+            val warmup =
+                object : OfflineWarmup() {
+                    override val usesIoDispatcher = true
+
+                    override fun observeChatCatalog(): Flow<List<Chat>> = catalog
+
+                    override fun observeReadStates(ids: Set<Long>): Flow<List<ChatReadState>> {
+                        requested += ids
+                        return reads.map { rows -> rows.filter { it.id in ids } }
+                    }
+                }
+            val store = ChatsStoreFactory(DefaultStoreFactory(), StubClient(chats = Outcome.Ok(emptyList())), warmup, null).create()
+            try {
+                store.accept(ChatsStore.Intent.FolderBadgeFiltersChanged(listOf(Folder(7, "Work", chatIds = listOf(offWindow.id)))))
+                store.stateFlow.first { it.folderBadgeCatalogRows.any { row -> row.id == offWindow.id } }
+                assertFalse(store.state.chats.any { it.id == offWindow.id })
+                reads.value = listOf(ChatReadState(offWindow.id.value, 1, 0))
+                store.stateFlow.first { state -> state.folderBadgeCatalogRows.any { it.id == offWindow.id && it.unreadCount == 0 } }
+                assertTrue(requested.any { offWindow.id.value in it })
+                assertEquals(0, folderUnreadBadge(store.state.folderBadgeCatalogRows).unmuted)
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun folderBadgeCatalogTracksCacheOnlyWhileCustomFiltersAreActive() =
+        runTest {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            val cached = Chat(PeerId(42), "Cached", unreadCount = 1)
+            val rows = MutableStateFlow(listOf(cached))
+            val warmup =
+                object : OfflineWarmup() {
+                    override val usesIoDispatcher = true
+
+                    override fun observeChatCatalog(): Flow<List<Chat>> = rows
+                }
+            val store = ChatsStoreFactory(DefaultStoreFactory(), StubClient(chats = Outcome.Ok(emptyList())), warmup, null).create()
+            try {
+                store.accept(ChatsStore.Intent.FolderBadgeFiltersChanged(listOf(Folder(0, "All"))))
+                assertNull(store.state.folderBadgeCatalogComplete)
+                store.accept(ChatsStore.Intent.FolderBadgeFiltersChanged(listOf(Folder(7, "Work"))))
+                runCurrent()
+                assertEquals(false, store.state.folderBadgeCatalogComplete)
+                assertEquals(listOf(cached), store.state.folderBadgeCatalogRows)
+                rows.value = listOf(cached.copy(unreadCount = 0, archived = true))
+                runCurrent()
+                assertEquals(rows.value, store.state.folderBadgeCatalogRows)
+                store.accept(ChatsStore.Intent.FolderBadgeFiltersChanged(emptyList()))
+                assertNull(store.state.folderBadgeCatalogComplete)
+                assertTrue(store.state.folderBadgeCatalogRows.isEmpty())
+            } finally {
+                store.dispose()
+            }
+        }
+
     private fun ChatsStoreFactory(
         storeFactory: com.arkivanov.mvikotlin.core.store.StoreFactory,
         client: MtprotoClient,
@@ -71,6 +628,121 @@ class ChatsStoreCacheTest {
     fun setUp() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
     }
+
+    @Test
+    fun badgeTraversalAppliesLiveReadsWithoutReplacingTheNetworkRowWithOlderCacheData() =
+        runTest {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            val cached = Chat(PeerId(101), "Cached", readInboxMaxId = 1, unreadCount = 9)
+            val server = cached.copy(archived = true, readInboxMaxId = 3)
+            val warmup =
+                object : OfflineWarmup() {
+                    override val usesIoDispatcher = true
+
+                    override fun observeChatCatalog(): Flow<List<Chat>> = MutableStateFlow(listOf(cached))
+                }
+            val releaseArchive = CompletableDeferred<Unit>()
+            val client =
+                object : StubClient(chats = Outcome.Ok(emptyList())) {
+                    override suspend fun loadDialogCatalogPage(
+                        folderId: Int,
+                        offsetDate: Int,
+                        offsetId: Int,
+                        offsetPeerId: Long,
+                    ): Outcome<DialogPage> {
+                        if (folderId == 0) return Outcome.Ok(DialogPage(emptyList(), null, true))
+                        releaseArchive.await()
+                        return Outcome.Ok(DialogPage(listOf(server), null, true))
+                    }
+                }
+            val store = ChatsStoreFactory(DefaultStoreFactory(), client, warmup, null).create()
+            try {
+                store.accept(ChatsStore.Intent.FolderBadgeFiltersChanged(listOf(Folder(7, "Work"))))
+                advanceTimeBy(301)
+                client.events.emit(MtprotoUpdate.ReadInbox(cached.id, 4, 0))
+                releaseArchive.complete(Unit)
+                runCurrent()
+                assertEquals(true, store.state.folderBadgeCatalogComplete)
+                assertEquals(server.copy(readInboxMaxId = 4, unreadCount = 0), store.state.folderBadgeCatalogRows.single())
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun folderBadgesPreserveArchiveMoveAndReadThroughTraversalCompletion() =
+        runTest {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            val cached = Chat(PeerId(101), "Moving group", isGroup = true, unreadCount = 3, lastMessageId = 4)
+            val moved = cached.copy(archived = true)
+            val discovered = Chat(PeerId(102), "Older group", isGroup = true, unreadCount = 2, archived = true)
+            val warmup =
+                object : OfflineWarmup() {
+                    override val usesIoDispatcher = true
+
+                    override fun observeChatCatalog(): Flow<List<Chat>> = MutableStateFlow(listOf(cached))
+                }
+            val archiveRequested = CompletableDeferred<Unit>()
+            val releaseArchive = CompletableDeferred<Unit>()
+            val client =
+                object : StubClient(chats = Outcome.Err("offline")) {
+                    override suspend fun loadDialogCatalogPage(
+                        folderId: Int,
+                        offsetDate: Int,
+                        offsetId: Int,
+                        offsetPeerId: Long,
+                    ): Outcome<DialogPage> {
+                        if (folderId == MAIN_FOLDER_WIRE_ID) return Outcome.Ok(DialogPage(listOf(cached), null, true))
+                        archiveRequested.complete(Unit)
+                        releaseArchive.await()
+                        return Outcome.Ok(DialogPage(listOf(discovered), null, true))
+                    }
+                }
+            val active = Folder(7, "Active groups", includeGroups = true, excludeArchived = true)
+            val all = Folder(8, "All groups", includeGroups = true)
+            val folders = listOf(active, all)
+            val counter = FolderBadgeCounter()
+            val store = ChatsStoreFactory(DefaultStoreFactory(), client, warmup, null).create()
+
+            fun assertBadges(
+                activeUnread: Int,
+                allUnread: Int,
+            ) {
+                val badges = counter.update(store.state.folderBadgeCatalogRows, folders)
+                assertEquals(FolderUnreadBadge(activeUnread, 0), badges[active.id])
+                assertEquals(FolderUnreadBadge(allUnread, 0), badges[all.id])
+            }
+
+            try {
+                store.accept(ChatsStore.Intent.FolderBadgeFiltersChanged(folders))
+                advanceTimeBy(301)
+                runCurrent()
+                assertTrue(archiveRequested.isCompleted)
+                assertEquals(false, store.state.folderBadgeCatalogComplete)
+                assertBadges(activeUnread = 1, allUnread = 1)
+
+                client.events.emit(MtprotoUpdate.ChatsChanged(listOf(moved)))
+                runCurrent()
+                assertEquals(false, store.state.folderBadgeCatalogComplete)
+                assertBadges(activeUnread = 0, allUnread = 1)
+
+                client.events.emit(MtprotoUpdate.ReadInbox(moved.id, maxId = moved.lastMessageId, stillUnread = 0))
+                runCurrent()
+                assertEquals(false, store.state.folderBadgeCatalogComplete)
+                assertBadges(activeUnread = 0, allUnread = 0)
+
+                releaseArchive.complete(Unit)
+                runCurrent()
+                assertEquals(true, store.state.folderBadgeCatalogComplete)
+                assertEquals(
+                    moved.copy(readInboxMaxId = moved.lastMessageId, unreadCount = 0),
+                    store.state.folderBadgeCatalogRows.single { it.id == moved.id },
+                )
+                assertBadges(activeUnread = 0, allUnread = 1)
+            } finally {
+                store.dispose()
+            }
+        }
 
     @After
     fun tearDown() {
@@ -99,12 +771,13 @@ class ChatsStoreCacheTest {
                         return Outcome.Err("FLOOD_WAIT_17")
                     }
                 }
-            val store = ChatsStoreFactory(
-                DefaultStoreFactory(),
-                client,
-                warmup,
-                sessionStore = null
-            ).create()
+            val store =
+                ChatsStoreFactory(
+                    DefaultStoreFactory(),
+                    client,
+                    warmup,
+                    sessionStore = null,
+                ).create()
             try {
                 advanceTimeBy(16_999)
                 runCurrent()
@@ -180,6 +853,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 advanceUntilIdle()
@@ -326,8 +1000,7 @@ class ChatsStoreCacheTest {
             val oldest = Chat(PeerId(1), "Old", lastMessageDate = 9, lastMessageId = 1)
             val warmup =
                 object : OfflineWarmup() {
-                    override suspend fun oldestListed(archived: Boolean): Chat? =
-                        if (archived) null else oldest
+                    override suspend fun oldestListed(archived: Boolean): Chat? = if (archived) null else oldest
                 }
             val client = StubClient(chats = Outcome.Ok(listOf(top)))
             val store =
@@ -348,30 +1021,33 @@ class ChatsStoreCacheTest {
     @Test
     fun catalogEndBeyondRoomGapsDoesNotExhaustForegroundPaging() =
         runTest {
-            val first = (100L downTo 61L).map { id ->
-                Chat(
-                    PeerId(id),
-                    "Main $id",
-                    lastMessageDate = id,
-                    lastMessageId = 1
-                )
-            }
+            val first =
+                (100L downTo 61L).map { id ->
+                    Chat(
+                        PeerId(id),
+                        "Main $id",
+                        lastMessageDate = id,
+                        lastMessageId = 1,
+                    )
+                }
             val member = Chat(PeerId(60), "Missing member", lastMessageDate = 60, lastMessageId = 1)
             val oldest = Chat(PeerId(10), "Cached main", lastMessageDate = 10, lastMessageId = 1)
-            val archived = Chat(
-                PeerId(50),
-                "Archived member",
-                archived = true,
-                lastMessageDate = 50,
-                lastMessageId = 1
-            )
-            val oldestArchive = Chat(
-                PeerId(5),
-                "Cached archive",
-                archived = true,
-                lastMessageDate = 5,
-                lastMessageId = 1
-            )
+            val archived =
+                Chat(
+                    PeerId(50),
+                    "Archived member",
+                    archived = true,
+                    lastMessageDate = 50,
+                    lastMessageId = 1,
+                )
+            val oldestArchive =
+                Chat(
+                    PeerId(5),
+                    "Cached archive",
+                    archived = true,
+                    lastMessageDate = 5,
+                    lastMessageId = 1,
+                )
             val folder = Folder(7, "Work", chatIds = listOf(member.id, archived.id))
             val warmup =
                 object : OfflineWarmup() {
@@ -387,8 +1063,7 @@ class ChatsStoreCacheTest {
                         limit: Int,
                     ) = if (cursor.id == first.last().id.value) listOf(oldest) else emptyList()
 
-                    override suspend fun oldestListed(archived: Boolean) =
-                        if (archived) oldestArchive else oldest
+                    override suspend fun oldestListed(archived: Boolean) = if (archived) oldestArchive else oldest
                 }
             val archiveOffsets = mutableListOf<Long>()
             val client =
@@ -402,22 +1077,27 @@ class ChatsStoreCacheTest {
                         assertEquals(ARCHIVE_FOLDER_WIRE_ID, folderId)
                         archiveOffsets += offsetPeerId
                         return Outcome.Ok(
-                            if (offsetPeerId == 0L) listOf(
-                                archived,
-                                oldestArchive
-                            ) else emptyList()
+                            if (offsetPeerId == 0L) {
+                                listOf(
+                                    archived,
+                                    oldestArchive,
+                                )
+                            } else {
+                                emptyList()
+                            },
                         )
                     }
                 }.apply {
                     mainPages.addLast(emptyList())
                     mainPages.addLast(listOf(member, oldest))
                 }
-            val store = ChatsStoreFactory(
-                DefaultStoreFactory(),
-                client,
-                warmup,
-                sessionStore = null
-            ).create()
+            val store =
+                ChatsStoreFactory(
+                    DefaultStoreFactory(),
+                    client,
+                    warmup,
+                    sessionStore = null,
+                ).create()
             try {
                 advanceUntilIdle()
                 assertEquals(listOf(Triple(10, 1, 10L)), client.mainOffsets)
@@ -429,14 +1109,16 @@ class ChatsStoreCacheTest {
                 assertEquals(listOf(5L, 0L), archiveOffsets)
                 assertEquals(
                     listOf(archived.id, oldestArchive.id),
-                    visibleArchive(store).map { it.id })
+                    visibleArchive(store).map { it.id },
+                )
                 assertFalse(store.state.hasMore)
 
                 store.accept(ChatsStore.Intent.FolderSelected(folder.id))
                 advanceUntilIdle()
                 assertEquals(
                     listOf(archived.id),
-                    visibleChats(store.state.chats, listOf(folder), folder.id).map { it.id })
+                    visibleChats(store.state.chats, listOf(folder), folder.id).map { it.id },
+                )
 
                 store.accept(ChatsStore.Intent.LoadMore)
                 advanceUntilIdle()
@@ -444,7 +1126,7 @@ class ChatsStoreCacheTest {
                 assertEquals(listOf(Triple(10, 1, 10L)), client.mainOffsets)
                 assertTrue(
                     "Room's sparse tail is not the end of the foreground stream",
-                    store.state.hasMore
+                    store.state.hasMore,
                 )
 
                 store.accept(ChatsStore.Intent.LoadMore)
@@ -453,7 +1135,8 @@ class ChatsStoreCacheTest {
                 assertEquals(expectedMainOffsets, client.mainOffsets)
                 assertEquals(
                     listOf(member.id, archived.id),
-                    visibleChats(store.state.chats, listOf(folder), folder.id).map { it.id })
+                    visibleChats(store.state.chats, listOf(folder), folder.id).map { it.id },
+                )
                 assertFalse(store.state.hasMore)
                 assertFalse(store.state.loadingMore)
 
@@ -477,8 +1160,7 @@ class ChatsStoreCacheTest {
             val offsets = mutableListOf<DialogOffset>()
             val client =
                 object : StubClient(chats = Outcome.Ok(seed)) {
-                    override suspend fun getChatsPage(): Outcome<DialogPage> =
-                        Outcome.Ok(DialogPage(seed, rawContinuation))
+                    override suspend fun getChatsPage(): Outcome<DialogPage> = Outcome.Ok(DialogPage(seed, rawContinuation))
 
                     override suspend fun loadMoreFolderChatsPage(
                         folderId: Int,
@@ -493,12 +1175,14 @@ class ChatsStoreCacheTest {
                         return Outcome.Ok(DialogPage(chats, null))
                     }
                 }
-            val store = ChatsStoreFactory(
-                DefaultStoreFactory(),
-                client,
-                warmup = null,
-                sessionStore = null
-            ).create()
+            val store =
+                ChatsStoreFactory(
+                    DefaultStoreFactory(),
+                    client,
+                    warmup = null,
+                    sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
+                ).create()
             try {
                 advanceUntilIdle()
                 assertEquals(listOf(mappedCursor), offsets)
@@ -516,8 +1200,7 @@ class ChatsStoreCacheTest {
         }
 
     @Test
-    fun uncachedCatalogTerminalPageDoesNotHideFolderMember() =
-        assertUncachedCatalogLeavesMemberFetchable(memberOnTerminalPage = true)
+    fun uncachedCatalogTerminalPageDoesNotHideFolderMember() = assertUncachedCatalogLeavesMemberFetchable(memberOnTerminalPage = true)
 
     @Test
     fun uncachedCatalogEmptyTerminalPageDoesNotHideEarlierFolderMember() =
@@ -534,8 +1217,7 @@ class ChatsStoreCacheTest {
             val requests = mutableListOf<Pair<Int, DialogOffset>>()
             val client =
                 object : StubClient(chats = Outcome.Ok(listOf(displayed))) {
-                    override suspend fun getChatsPage(): Outcome<DialogPage> =
-                        Outcome.Ok(DialogPage(listOf(displayed), offset))
+                    override suspend fun getChatsPage(): Outcome<DialogPage> = Outcome.Ok(DialogPage(listOf(displayed), offset))
 
                     override suspend fun loadMoreFolderChatsPage(
                         folderId: Int,
@@ -549,12 +1231,14 @@ class ChatsStoreCacheTest {
                         return Outcome.Ok(DialogPage(rows, null))
                     }
                 }
-            val store = ChatsStoreFactory(
-                DefaultStoreFactory(),
-                client,
-                warmup = null,
-                sessionStore = null
-            ).create()
+            val store =
+                ChatsStoreFactory(
+                    DefaultStoreFactory(),
+                    client,
+                    warmup = null,
+                    sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
+                ).create()
             try {
                 advanceUntilIdle()
                 val mainRequest = MAIN_FOLDER_WIRE_ID to offset
@@ -575,13 +1259,15 @@ class ChatsStoreCacheTest {
                 )
                 assertEquals(
                     listOf(updated.id),
-                    visibleChats(store.state.chats, listOf(folder), folder.id).map { it.id })
-                assertFalse(store.state.hasMore)
-                val exhaustedRequests = listOf(
-                    mainRequest,
-                    ARCHIVE_FOLDER_WIRE_ID to DialogOffset(0, 0, 0),
-                    mainRequest
+                    visibleChats(store.state.chats, listOf(folder), folder.id).map { it.id },
                 )
+                assertFalse(store.state.hasMore)
+                val exhaustedRequests =
+                    listOf(
+                        mainRequest,
+                        ARCHIVE_FOLDER_WIRE_ID to DialogOffset(0, 0, 0),
+                        mainRequest,
+                    )
                 assertEquals(exhaustedRequests, requests)
 
                 store.accept(ChatsStore.Intent.FolderSelected(null))
@@ -592,7 +1278,8 @@ class ChatsStoreCacheTest {
                 advanceUntilIdle()
                 assertEquals(
                     listOf(updated.id),
-                    visibleChats(store.state.chats, listOf(folder), folder.id).map { it.id })
+                    visibleChats(store.state.chats, listOf(folder), folder.id).map { it.id },
+                )
                 assertFalse(store.state.hasMore)
                 assertEquals(exhaustedRequests, requests)
             } finally {
@@ -611,8 +1298,7 @@ class ChatsStoreCacheTest {
             var archiveRequests = 0
             val client =
                 object : StubClient(chats = Outcome.Ok(seed)) {
-                    override suspend fun getChatsPage(): Outcome<DialogPage> =
-                        Outcome.Ok(DialogPage(seed, seedOffset))
+                    override suspend fun getChatsPage(): Outcome<DialogPage> = Outcome.Ok(DialogPage(seed, seedOffset))
 
                     override suspend fun loadMoreFolderChatsPage(
                         folderId: Int,
@@ -628,29 +1314,44 @@ class ChatsStoreCacheTest {
                         val offset = DialogOffset(offsetDate, offsetId, offsetPeerId)
                         mainOffsets += offset
                         return when (offset) {
-                            seedOffset -> Outcome.Ok(
-                                DialogPage(
-                                    listOf(member),
-                                    memberOffset.takeUnless { memberOnTerminalPage })
-                            )
+                            seedOffset -> {
+                                Outcome.Ok(
+                                    DialogPage(
+                                        listOf(member),
+                                        memberOffset.takeUnless { memberOnTerminalPage },
+                                    ),
+                                )
+                            }
 
-                            memberOffset -> Outcome.Ok(DialogPage(emptyList(), null))
-                            else -> error("Unexpected main offset: $offset")
+                            memberOffset -> {
+                                Outcome.Ok(DialogPage(emptyList(), null))
+                            }
+
+                            else -> {
+                                error("Unexpected main offset: $offset")
+                            }
                         }
                     }
                 }
-            val store = ChatsStoreFactory(
-                DefaultStoreFactory(),
-                client,
-                warmup = null,
-                sessionStore = null
-            ).create()
+            val store =
+                ChatsStoreFactory(
+                    DefaultStoreFactory(),
+                    client,
+                    warmup = null,
+                    sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
+                ).create()
             try {
                 advanceUntilIdle()
-                val scanOffsets = if (memberOnTerminalPage) listOf(seedOffset) else listOf(
-                    seedOffset,
-                    memberOffset
-                )
+                val scanOffsets =
+                    if (memberOnTerminalPage) {
+                        listOf(seedOffset)
+                    } else {
+                        listOf(
+                            seedOffset,
+                            memberOffset,
+                        )
+                    }
                 assertEquals(scanOffsets, mainOffsets)
                 assertTrue(store.state.hasMore)
 
@@ -660,14 +1361,15 @@ class ChatsStoreCacheTest {
                     store.accept(
                         ChatsStore.Intent.FolderUnderfilled(
                             folder.id,
-                            checkNotNull(store.state.folderActivation).remainingPages
-                        )
+                            checkNotNull(store.state.folderActivation).remainingPages,
+                        ),
                     )
                     advanceUntilIdle()
                 }
                 assertEquals(
                     listOf(member.id),
-                    visibleChats(store.state.chats, listOf(folder), folder.id).map { it.id })
+                    visibleChats(store.state.chats, listOf(folder), folder.id).map { it.id },
+                )
                 assertEquals(scanOffsets + seedOffset, mainOffsets)
                 assertEquals(1, archiveRequests)
                 assertFalse(store.state.hasMore)
@@ -683,7 +1385,8 @@ class ChatsStoreCacheTest {
                 advanceUntilIdle()
                 assertEquals(
                     listOf(member.id),
-                    visibleChats(store.state.chats, listOf(folder), folder.id).map { it.id })
+                    visibleChats(store.state.chats, listOf(folder), folder.id).map { it.id },
+                )
                 assertFalse(store.state.hasMore)
                 assertEquals(scanOffsets + seedOffset, mainOffsets)
                 assertEquals(1, archiveRequests)
@@ -948,6 +1651,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 store.accept(ChatsStore.Intent.FolderSelected(7))
@@ -1019,12 +1723,13 @@ class ChatsStoreCacheTest {
                 object : OfflineWarmup() {
                     override suspend fun chats() = initialMain.take(1)
                 }
-            val store = ChatsStoreFactory(
-                DefaultStoreFactory(),
-                client,
-                warmup,
-                sessionStore = null
-            ).create()
+            val store =
+                ChatsStoreFactory(
+                    DefaultStoreFactory(),
+                    client,
+                    warmup,
+                    sessionStore = null,
+                ).create()
             try {
                 advanceUntilIdle()
                 offsetPeers.clear()
@@ -1098,6 +1803,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 store.accept(ChatsStore.Intent.FolderSelected(7))
@@ -1132,21 +1838,24 @@ class ChatsStoreCacheTest {
             val main = Chat(PeerId(100), "Main", lastMessageDate = 200, lastMessageId = 1)
             val cachedOlder =
                 Chat(PeerId(101), "Cached main", lastMessageDate = 190, lastMessageId = 1)
-            val archived = Chat(
-                PeerId(99),
-                "Archived member",
-                archived = true,
-                lastMessageDate = 99,
-                lastMessageId = 1
-            )
+            val archived =
+                Chat(
+                    PeerId(99),
+                    "Archived member",
+                    archived = true,
+                    lastMessageDate = 99,
+                    lastMessageId = 1,
+                )
             val folder = Folder(7, "Work", chatIds = listOf(archived.id), excludeArchived = true)
             val client =
                 StubClient(chats = Outcome.Ok(listOf(main))).apply {
-                    archivePages.addLast(archiveChats(DIALOGS_NETWORK_PAGE).map {
-                        it.copy(
-                            lastMessageDate = it.id.value + 100
-                        )
-                    })
+                    archivePages.addLast(
+                        archiveChats(DIALOGS_NETWORK_PAGE).map {
+                            it.copy(
+                                lastMessageDate = it.id.value + 100,
+                            )
+                        },
+                    )
                     archivePages.addLast(listOf(archived))
                 }
             var cacheReady = false
@@ -1162,8 +1871,7 @@ class ChatsStoreCacheTest {
                     override suspend fun chatsAfter(
                         cursor: ChatCacheCursor,
                         limit: Int,
-                    ) =
-                        if (cacheReady && cursor.id == main.id.value) listOf(cachedOlder) else emptyList()
+                    ) = if (cacheReady && cursor.id == main.id.value) listOf(cachedOlder) else emptyList()
                 }
             val releaseRefresh = CompletableDeferred<Unit>()
             val mergeEntered = CompletableDeferred<Unit>()
@@ -1196,7 +1904,7 @@ class ChatsStoreCacheTest {
                 assertTrue(store.state.chats.any { it.id == cachedOlder.id })
                 assertTrue(
                     "consuming the cached main tail must not exhaust the archive",
-                    store.state.hasMore
+                    store.state.hasMore,
                 )
 
                 client.blockedFolderId = ARCHIVE_FOLDER_WIRE_ID
@@ -1212,7 +1920,8 @@ class ChatsStoreCacheTest {
                 advanceUntilIdle()
                 assertEquals(
                     listOf(archived.id),
-                    visibleChats(store.state.chats, listOf(folder), folder.id).map { it.id })
+                    visibleChats(store.state.chats, listOf(folder), folder.id).map { it.id },
+                )
                 assertFalse(store.state.hasMore)
                 assertFalse(store.state.loadingMore)
                 store.accept(ChatsStore.Intent.LoadMore)
@@ -1249,6 +1958,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 advanceUntilIdle()
@@ -1294,6 +2004,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 repeat(20) {
@@ -1404,6 +2115,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 advanceUntilIdle()
@@ -1497,9 +2209,12 @@ class ChatsStoreCacheTest {
     @Test
     fun openingArchiveExposesCachedArchivedRowsWithoutWaitingForServer() =
         runTest {
-            val archived = archiveChats(8)
+            val archived = archiveChats(8).map { it.copy(unreadCount = if (it.id.value == 1L) 1 else 0) }
+            val readStates = MutableSharedFlow<List<ChatReadState>>(replay = 1)
             val warmup =
                 object : OfflineWarmup() {
+                    override fun observeReadStates() = readStates
+
                     override suspend fun chats() =
                         listOf(
                             Chat(
@@ -1509,7 +2224,7 @@ class ChatsStoreCacheTest {
                                 lastMessageId = 1,
                             ),
                         ) +
-                                archived
+                            archived
                 }
             val client =
                 StubClient(
@@ -1535,9 +2250,19 @@ class ChatsStoreCacheTest {
             try {
                 advanceUntilIdle()
                 assertEquals(3, visibleArchive(store).size)
+                val member = archived.single { it.id.value == 1L }
+                val folder = Folder(7, "Work", chatIds = listOf(member.id))
+
+                fun badge() = folderChipItems(store.state.chats + store.state.cachedBadgeRows, listOf(folder), "All", true).last().unread
+                assertFalse(store.state.chats.any { it.id == member.id })
+                assertEquals(1, badge())
+                readStates.emit(listOf(ChatReadState(member.id.value, member.lastMessageId, 0)))
+                store.stateFlow.first { state -> state.cachedBadgeRows.any { it.id == member.id && it.unreadCount == 0 } }
+                assertEquals(0, badge())
                 store.accept(ChatsStore.Intent.FolderSelected(ARCHIVE_FOLDER_ID))
                 advanceUntilIdle()
                 assertEquals((8L downTo 1L).toList(), visibleArchive(store).map { it.id.value })
+                assertFalse(store.state.cachedBadgeRows.any { it.id == member.id })
             } finally {
                 store.dispose()
             }
@@ -1562,26 +2287,28 @@ class ChatsStoreCacheTest {
                 }
             val client =
                 StubClient(
-                    chats = Outcome.Ok(
-                        listOf(
-                            Chat(
-                                PeerId(100),
-                                "Main",
-                                lastMessageDate = 100,
-                                lastMessageId = 1
-                            )
-                        )
-                    ),
+                    chats =
+                        Outcome.Ok(
+                            listOf(
+                                Chat(
+                                    PeerId(100),
+                                    "Main",
+                                    lastMessageDate = 100,
+                                    lastMessageId = 1,
+                                ),
+                            ),
+                        ),
                 ).apply {
                     archivePages.addLast(firstPage)
                     archivePages.addLast(listOf(older))
                 }
-            val store = ChatsStoreFactory(
-                DefaultStoreFactory(),
-                client,
-                warmup,
-                sessionStore = null
-            ).create()
+            val store =
+                ChatsStoreFactory(
+                    DefaultStoreFactory(),
+                    client,
+                    warmup,
+                    sessionStore = null,
+                ).create()
             try {
                 advanceUntilIdle()
                 store.accept(ChatsStore.Intent.FolderSelected(ARCHIVE_FOLDER_ID))
@@ -1640,6 +2367,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 advanceUntilIdle()
@@ -1711,6 +2439,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 store.accept(ChatsStore.Intent.FolderSelected(7))
@@ -1757,6 +2486,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 advanceUntilIdle()
@@ -1809,6 +2539,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 advanceUntilIdle()
@@ -2039,6 +2770,88 @@ class ChatsStoreCacheTest {
     }
 
     @Test
+    fun markReadMarksOffscreenCachedFolderMembersConcurrently() =
+        runTest {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            val painted =
+                (1L..130L).map { id ->
+                    Chat(
+                        id = PeerId(id),
+                        title = "Main $id",
+                        lastMessageId = id.toInt(),
+                        lastMessageDate = 10_000L - id,
+                        unreadCount = if (id == 1L) 2 else 0,
+                    )
+                }
+            val offscreenA = Chat(PeerId(901), "Folder A", lastMessageId = 51, lastMessageDate = 50L, unreadCount = 3)
+            val offscreenB = Chat(PeerId(902), "Folder B", lastMessageId = 52, lastMessageDate = 40L, unreadCount = 4)
+            val warmup =
+                object : OfflineWarmup() {
+                    override suspend fun chatsWindow(
+                        limit: Int,
+                        archiveLimit: Int,
+                    ): List<Chat> = emptyList()
+
+                    override suspend fun chatsAfter(
+                        cursor: ChatCacheCursor,
+                        limit: Int,
+                    ): List<Chat> = emptyList()
+
+                    override suspend fun chatsByIds(ids: List<PeerId>): List<Chat> = listOf(offscreenA, offscreenB).filter { it.id in ids }
+                }
+            val started = MutableList(2) { CompletableDeferred<Unit>() }
+            val release = CompletableDeferred<Unit>()
+            val client =
+                object : StubClient(chats = Outcome.Ok(painted)) {
+                    override suspend fun readHistory(
+                        chatId: PeerId,
+                        maxId: Int,
+                    ): Outcome<Unit> {
+                        super.readHistory(chatId, maxId)
+                        if (chatId == offscreenA.id) started[0].complete(Unit)
+                        if (chatId == offscreenB.id) started[1].complete(Unit)
+                        release.await()
+                        return Outcome.Ok(Unit)
+                    }
+                }
+            val store =
+                ChatsStoreFactory(
+                    DefaultStoreFactory(),
+                    client,
+                    warmup = warmup,
+                    sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
+                ).create()
+            try {
+                advanceUntilIdle()
+                val folder =
+                    Folder(
+                        id = 12,
+                        title = "Offscreen",
+                        chatIds = listOf(offscreenA.id, offscreenB.id),
+                    )
+                store.accept(ChatsStore.Intent.FolderSelected(12, folder))
+                advanceUntilIdle()
+                store.accept(ChatsStore.Intent.MarkRead(listOf(offscreenA.id, offscreenB.id)))
+                runCurrent()
+                started[0].await()
+                started[1].await()
+                release.complete(Unit)
+                advanceUntilIdle()
+                assertEquals(setOf(offscreenA.id to 51, offscreenB.id to 52), client.reads.toSet())
+                val members =
+                    store.state.folderActivation
+                        ?.cachedMembers
+                        .orEmpty()
+                assertEquals(0, members.first { it.id == offscreenA.id }.unreadCount)
+                assertEquals(0, members.first { it.id == offscreenB.id }.unreadCount)
+            } finally {
+                release.complete(Unit)
+                store.dispose()
+            }
+        }
+
+    @Test
     fun cachedMuteSurvivesMissingNotifyDefaults() {
         // getNotifySettings is stubbed as an error: the cached effective flag is all there is.
         val cached = Chat(PeerId(1), "Ada", muted = true, muteOverride = false)
@@ -2080,6 +2893,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 runCurrent()
@@ -2137,6 +2951,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 runCurrent()
@@ -2200,6 +3015,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 runCurrent()
@@ -2255,6 +3071,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 runCurrent()
@@ -2372,6 +3189,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 advanceUntilIdle()
@@ -2428,6 +3246,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             runCurrent()
             store.dispose()
@@ -2497,6 +3316,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 assertFalse(
@@ -2535,6 +3355,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 client.events.emit(
@@ -2601,6 +3422,45 @@ class ChatsStoreCacheTest {
         }
 
     @Test
+    fun defaultMuteChangeUpdatesOffscreenFolderRows() =
+        runTest {
+            val archived = archiveChats(8)
+            val target = archived.first().copy(unreadCount = 1)
+            var settings = NotifySettings()
+            val client =
+                object : StubClient(chats = Outcome.Ok(listOf(Chat(PeerId(100), "Main")))) {
+                    override suspend fun getNotifySettings(
+                        peerKind: String,
+                        chatId: PeerId,
+                    ) = Outcome.Ok(settings)
+                }
+            val warmup =
+                object : OfflineWarmup() {
+                    override suspend fun chats() = listOf(target) + archived.drop(1)
+                }
+            val store = ChatsStoreFactory(DefaultStoreFactory(), client, warmup, sessionStore = null).create()
+            try {
+                advanceUntilIdle()
+                assertFalse(
+                    store.state.cachedBadgeRows
+                        .single { it.id == target.id }
+                        .muted,
+                )
+                settings = NotifySettings(muteUntil = Int.MAX_VALUE)
+                client.events.emit(MtprotoUpdate.NotifySettingsChanged("users", PeerId(0), Int.MAX_VALUE))
+                advanceUntilIdle()
+                assertTrue(
+                    store.state.cachedBadgeRows
+                        .single { it.id == target.id }
+                        .muted,
+                )
+                assertFalse(store.state.chats.any { it.id == target.id })
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
     fun typeNotifyChangeReloadsTheDefaults() =
         runTest {
             val client = StubClient(chats = Outcome.Ok(listOf(Chat(PeerId(1), "Ada"))))
@@ -2610,6 +3470,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 val before = client.notifySettingsCalls
@@ -2753,8 +3614,7 @@ class ChatsStoreCacheTest {
                 object : OfflineWarmup() {
                     override suspend fun chats() = listOf(anna, comments)
 
-                    override suspend fun chat(chatId: PeerId) =
-                        chats().firstOrNull { it.id == chatId }
+                    override suspend fun chat(chatId: PeerId) = chats().firstOrNull { it.id == chatId }
 
                     override suspend fun upsertChats(chats: List<Chat>) {
                         upserted += chats
@@ -2876,6 +3736,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 store.accept(ChatsStore.Intent.QueryChanged("bo"))
@@ -2925,6 +3786,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 store.accept(ChatsStore.Intent.QueryChanged("bo"))
@@ -2958,6 +3820,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 store.accept(ChatsStore.Intent.QueryChanged("bo"))
@@ -3024,6 +3887,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 store.accept(ChatsStore.Intent.QueryChanged("hi"))
@@ -3055,6 +3919,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 store.accept(ChatsStore.Intent.FolderSelected(ARCHIVE_FOLDER_ID))
@@ -3081,6 +3946,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 store.accept(ChatsStore.Intent.QueryChanged("x"))
@@ -3106,6 +3972,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 store.accept(ChatsStore.Intent.QueryChanged("x"))
@@ -3148,6 +4015,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 store.accept(ChatsStore.Intent.QueryChanged("hi"))
@@ -3190,6 +4058,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 store.accept(ChatsStore.Intent.QueryChanged("hi"))
@@ -3228,6 +4097,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 store.accept(ChatsStore.Intent.QueryChanged("b"))
@@ -3265,6 +4135,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 store.accept(ChatsStore.Intent.QueryChanged("bob"))
@@ -3279,22 +4150,24 @@ class ChatsStoreCacheTest {
     @Test
     fun explicitFolderKeepsAllEightKnownMembersAcrossRefreshAndReevaluatesMembershipEdits() =
         runTest {
-            val members = (1..8).map {
-                Chat(
-                    PeerId(it.toLong()),
-                    "Dev $it",
-                    lastMessageDate = it.toLong(),
-                    lastMessageId = 1
-                )
-            }
-            val unrelated = (20..27).map {
-                Chat(
-                    PeerId(it.toLong()),
-                    "Other $it",
-                    lastMessageDate = it.toLong(),
-                    lastMessageId = 1
-                )
-            }
+            val members =
+                (1..8).map {
+                    Chat(
+                        PeerId(it.toLong()),
+                        "Dev $it",
+                        lastMessageDate = it.toLong(),
+                        lastMessageId = 1,
+                    )
+                }
+            val unrelated =
+                (20..27).map {
+                    Chat(
+                        PeerId(it.toLong()),
+                        "Other $it",
+                        lastMessageDate = it.toLong(),
+                        lastMessageId = 1,
+                    )
+                }
             val folder = Folder(7, "Dev", chatIds = members.map { it.id })
             val initial = unrelated.take(6) + members.take(6)
             var page = initial
@@ -3307,8 +4180,7 @@ class ChatsStoreCacheTest {
                         archiveLimit: Int,
                     ) = initial
 
-                    override suspend fun chatsByIds(ids: List<PeerId>) =
-                        members.filter { it.id in ids }
+                    override suspend fun chatsByIds(ids: List<PeerId>) = members.filter { it.id in ids }
                 }
             val client =
                 object : StubClient(chats = Outcome.Ok(initial)) {
@@ -3324,26 +4196,27 @@ class ChatsStoreCacheTest {
                         return Outcome.Ok(
                             DialogPage(
                                 listOf(missing),
-                                DialogOffset(1, 1, missing.id.value)
-                            )
+                                DialogOffset(1, 1, missing.id.value),
+                            ),
                         )
                     }
                 }
-            val store = ChatsStoreFactory(
-                DefaultStoreFactory(),
-                client,
-                warmup,
-                sessionStore = null
-            ).create()
+            val store =
+                ChatsStoreFactory(
+                    DefaultStoreFactory(),
+                    client,
+                    warmup,
+                    sessionStore = null,
+                ).create()
 
             fun visibleIds(folder: Folder): Set<PeerId> =
                 visibleChats(
                     (
-                            store.state.chats +
-                                    store.state.folderActivation
-                                        ?.cachedMembers
-                                        .orEmpty()
-                            ).distinctBy { it.id },
+                        store.state.chats +
+                            store.state.folderActivation
+                                ?.cachedMembers
+                                .orEmpty()
+                    ).distinctBy { it.id },
                     listOf(folder),
                     folder.id,
                 ).map { it.id }.toSet()
@@ -3364,10 +4237,11 @@ class ChatsStoreCacheTest {
                 assertTrue(requests.isEmpty())
 
                 val excluded = members.first().id
-                val edited = folder.copy(
-                    chatIds = folder.chatIds + missing.id,
-                    excludeChatIds = listOf(excluded)
-                )
+                val edited =
+                    folder.copy(
+                        chatIds = folder.chatIds + missing.id,
+                        excludeChatIds = listOf(excluded),
+                    )
                 store.accept(ChatsStore.Intent.FolderSelected(edited.id, edited))
                 advanceUntilIdle()
                 val expected = folder.chatIds.toSet() - excluded
@@ -3378,8 +4252,8 @@ class ChatsStoreCacheTest {
                     store.accept(
                         ChatsStore.Intent.FolderUnderfilled(
                             edited.id,
-                            checkNotNull(store.state.folderActivation).remainingPages
-                        )
+                            checkNotNull(store.state.folderActivation).remainingPages,
+                        ),
                     )
                     advanceUntilIdle()
                 }
@@ -3437,8 +4311,7 @@ class ChatsStoreCacheTest {
             val requests = mutableListOf<Pair<Int, DialogOffset>>()
             val client =
                 object : StubClient(chats = Outcome.Ok(listOf(seed))) {
-                    override suspend fun getChatsPage() =
-                        Outcome.Ok(DialogPage(listOf(seed), mainOffset))
+                    override suspend fun getChatsPage() = Outcome.Ok(DialogPage(listOf(seed), mainOffset))
 
                     override suspend fun loadMoreFolderChatsPage(
                         folderId: Int,
@@ -3450,12 +4323,13 @@ class ChatsStoreCacheTest {
                         return Outcome.Ok(DialogPage(emptyList(), null))
                     }
                 }
-            val store = ChatsStoreFactory(
-                DefaultStoreFactory(),
-                client,
-                warmup,
-                sessionStore = null
-            ).create()
+            val store =
+                ChatsStoreFactory(
+                    DefaultStoreFactory(),
+                    client,
+                    warmup,
+                    sessionStore = null,
+                ).create()
             try {
                 advanceUntilIdle()
                 requests.clear()
@@ -3469,8 +4343,8 @@ class ChatsStoreCacheTest {
                     store.accept(
                         ChatsStore.Intent.FolderUnderfilled(
                             folder.id,
-                            checkNotNull(store.state.folderActivation).remainingPages
-                        )
+                            checkNotNull(store.state.folderActivation).remainingPages,
+                        ),
                     )
                     advanceUntilIdle()
                 }
@@ -3497,7 +4371,7 @@ class ChatsStoreCacheTest {
         assertUnderfilledFolderDiscovery(
             memberPage = 10,
             measuredSteps = 12,
-            automaticMainPages = 7
+            automaticMainPages = 7,
         )
 
     private fun assertUnderfilledFolderDiscovery(
@@ -3538,12 +4412,13 @@ class ChatsStoreCacheTest {
                     )
                 }
             }
-        val store = ChatsStoreFactory(
-            DefaultStoreFactory(),
-            client,
-            warmup = null,
-            sessionStore = null
-        ).create()
+        val store =
+            ChatsStoreFactory(
+                DefaultStoreFactory(),
+                client,
+                warmup = null,
+                sessionStore = null,
+            ).create()
 
         fun visibleCount() = visibleChats(store.state.chats, listOf(folder), folder.id).size
 
@@ -3610,8 +4485,7 @@ class ChatsStoreCacheTest {
             val pages = mutableListOf<Pair<Int, DialogOffset>>()
             val client =
                 object : StubClient(chats = Outcome.Ok(seed)) {
-                    override suspend fun getChatsPage(): Outcome<DialogPage> =
-                        Outcome.Ok(DialogPage(seed, continuation))
+                    override suspend fun getChatsPage(): Outcome<DialogPage> = Outcome.Ok(DialogPage(seed, continuation))
 
                     override suspend fun loadMoreFolderChatsPage(
                         folderId: Int,
@@ -3632,6 +4506,7 @@ class ChatsStoreCacheTest {
                     client,
                     warmup = null,
                     sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
                 ).create()
             try {
                 advanceUntilIdle()
@@ -3653,6 +4528,692 @@ class ChatsStoreCacheTest {
                 store.accept(ChatsStore.Intent.LoadMore)
                 advanceUntilIdle()
                 assertEquals(2, pages.size)
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun coldSparseCustomFolderHydratesExplicitPeersDirectlyAndContinuesRuleDiscoveryWithoutDuplicateInFlightWork() =
+        runTest {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            val excludedInCatalog =
+                Chat(PeerId(990), "Excluded group", isGroup = true, lastMessageDate = 990, lastMessageId = 1)
+            val excludedExplicit =
+                Chat(PeerId(703), "Excluded explicit", isGroup = true, lastMessageDate = 703, lastMessageId = 1)
+            val explicitMain =
+                Chat(PeerId(701), "Explicit main", unreadCount = 3, lastMessageDate = 701, lastMessageId = 1)
+            val explicitArchived =
+                Chat(PeerId(702), "Explicit archived", archived = true, lastMessageDate = 702, lastMessageId = 1)
+            val ruleMatchPage3 =
+                Chat(PeerId(900), "Rule match 1", isGroup = true, unreadCount = 2, lastMessageDate = 900, lastMessageId = 1)
+            val ruleMatchPage6 =
+                Chat(PeerId(790), "Rule match 2", isGroup = true, unreadCount = 1, lastMessageDate = 790, lastMessageId = 1)
+            val unrelatedArchive =
+                Chat(PeerId(500), "Unrelated archive", archived = true, isGroup = true, lastMessageDate = 500, lastMessageId = 1)
+
+            val page1 =
+                (1000L downTo 961L).map { id ->
+                    if (id == excludedInCatalog.id.value) {
+                        excludedInCatalog
+                    } else {
+                        Chat(PeerId(id), "Main $id", lastMessageDate = id, lastMessageId = 1)
+                    }
+                }
+            val page2 =
+                (960L downTo 921L).map { id ->
+                    Chat(PeerId(id), "Main $id", lastMessageDate = id, lastMessageId = 1)
+                }
+            val page3 =
+                (920L downTo 881L).map { id ->
+                    if (id == ruleMatchPage3.id.value) {
+                        ruleMatchPage3
+                    } else {
+                        Chat(PeerId(id), "Main $id", lastMessageDate = id, lastMessageId = 1)
+                    }
+                }
+            val page4 =
+                (880L downTo 841L).map { id ->
+                    Chat(PeerId(id), "Main $id", lastMessageDate = id, lastMessageId = 1)
+                }
+            val page5 =
+                (840L downTo 801L).map { id ->
+                    Chat(PeerId(id), "Main $id", lastMessageDate = id, lastMessageId = 1)
+                }
+            val page6 =
+                (800L downTo 781L).map { id ->
+                    if (id == ruleMatchPage6.id.value) {
+                        ruleMatchPage6
+                    } else {
+                        Chat(PeerId(id), "Main $id", lastMessageDate = id, lastMessageId = 1)
+                    }
+                }
+
+            val folder =
+                Folder(
+                    id = 7,
+                    title = "Sparse",
+                    chatIds = listOf(explicitMain.id, explicitArchived.id, excludedExplicit.id),
+                    pinnedChatIds = listOf(explicitArchived.id),
+                    excludeChatIds = listOf(excludedInCatalog.id, excludedExplicit.id),
+                    includeGroups = true,
+                    excludeArchived = true,
+                )
+
+            val storedChats = LinkedHashMap<PeerId, Chat>()
+            val warmup =
+                object : OfflineWarmup() {
+                    override suspend fun chatsWindow(
+                        limit: Int,
+                        archiveLimit: Int,
+                    ): List<Chat> = sortChats(storedChats.values).take(limit)
+
+                    override suspend fun chatsByIds(ids: List<PeerId>): List<Chat> = ids.mapNotNull { storedChats[it] }
+
+                    override suspend fun chatsAfter(
+                        cursor: ChatCacheCursor,
+                        limit: Int,
+                    ): List<Chat> =
+                        sortChats(storedChats.values)
+                            .filter {
+                                !it.archived &&
+                                    (
+                                        (it.lastMessageDate ?: Long.MIN_VALUE) < (cursor.lastMessageDate ?: Long.MIN_VALUE) ||
+                                            (
+                                                (it.lastMessageDate ?: Long.MIN_VALUE) == (cursor.lastMessageDate ?: Long.MIN_VALUE) &&
+                                                    it.id.value < cursor.id
+                                            )
+                                    )
+                            }.take(limit)
+
+                    override suspend fun oldestListed(archived: Boolean): Chat? =
+                        sortChats(storedChats.values).lastOrNull { it.archived == archived }
+
+                    override suspend fun mainListCount(): Int = storedChats.values.count { it.isMainListRow() }
+
+                    override suspend fun upsertChats(chats: List<Chat>) {
+                        chats.forEach { storedChats[it.id] = it }
+                    }
+                }
+
+            val requestLog = mutableListOf<String>()
+            val getFolderDialogsGate = CompletableDeferred<Unit>()
+            val catalogGate = CompletableDeferred<Unit>()
+            var folderDialogsCalls = 0
+            val folderDialogsIds = mutableListOf<List<Long>>()
+            val catalogCalls = mutableListOf<Pair<Int, Int>>()
+            val loadMoreCalls = mutableListOf<Pair<Int, Int>>()
+
+            fun mainPageForOffset(offsetDate: Int): DialogPage =
+                when (offsetDate) {
+                    961 -> DialogPage(page2, DialogOffset(921, 1, 921), terminal = false)
+                    921 -> DialogPage(page3, DialogOffset(881, 1, 881), terminal = false)
+                    881 -> DialogPage(page4, DialogOffset(841, 1, 841), terminal = false)
+                    841 -> DialogPage(page5, DialogOffset(801, 1, 801), terminal = false)
+                    801 -> DialogPage(page6, null, terminal = true)
+                    else -> DialogPage(emptyList(), null, terminal = true)
+                }
+
+            val client =
+                object : StubClient(chats = Outcome.Ok(page1)) {
+                    override suspend fun getChatsPage(): Outcome<DialogPage> {
+                        requestLog += "getChatsPage"
+                        return Outcome.Ok(DialogPage(page1, DialogOffset(961, 1, 961), terminal = false))
+                    }
+
+                    override suspend fun getFolderDialogs(ids: List<PeerId>): Outcome<List<Chat>> {
+                        folderDialogsCalls++
+                        val rawIds = ids.map { it.value }.sorted()
+                        folderDialogsIds += rawIds
+                        requestLog += "getFolderDialogs:$rawIds"
+                        getFolderDialogsGate.await()
+                        val pool =
+                            mapOf(
+                                explicitMain.id to explicitMain,
+                                explicitArchived.id to explicitArchived,
+                                excludedExplicit.id to excludedExplicit,
+                            )
+                        return Outcome.Ok(ids.mapNotNull { pool[it] })
+                    }
+
+                    override suspend fun loadDialogCatalogPage(
+                        folderId: Int,
+                        offsetDate: Int,
+                        offsetId: Int,
+                        offsetPeerId: Long,
+                    ): Outcome<DialogPage> {
+                        catalogCalls += folderId to offsetDate
+                        requestLog += "loadDialogCatalogPage:$folderId:$offsetDate"
+                        if (folderId == MAIN_FOLDER_WIRE_ID && offsetDate == 961) {
+                            catalogGate.await()
+                        }
+                        return Outcome.Ok(
+                            if (folderId == MAIN_FOLDER_WIRE_ID) {
+                                mainPageForOffset(offsetDate)
+                            } else {
+                                DialogPage(listOf(unrelatedArchive), null, terminal = true)
+                            },
+                        )
+                    }
+
+                    override suspend fun loadMoreFolderChatsPage(
+                        folderId: Int,
+                        offsetDate: Int,
+                        offsetId: Int,
+                        offsetPeerId: Long,
+                    ): Outcome<DialogPage> {
+                        loadMoreCalls += folderId to offsetDate
+                        requestLog += "loadMoreFolderChatsPage:$folderId:$offsetDate"
+                        return Outcome.Ok(
+                            if (folderId == MAIN_FOLDER_WIRE_ID) {
+                                mainPageForOffset(offsetDate)
+                            } else {
+                                DialogPage(listOf(unrelatedArchive), null, terminal = true)
+                            },
+                        )
+                    }
+                }
+
+            val lifecycle = LifecycleRegistry()
+            lifecycle.resume()
+            val component =
+                ChatsComponent(
+                    componentContext = DefaultComponentContext(lifecycle),
+                    storeFactory = DefaultStoreFactory(),
+                    client = client,
+                    warmup = warmup,
+                    sessionStore = null,
+                    onOpenChat = { _, _, _ -> },
+                )
+
+            fun visibleFolderIds(): List<PeerId> {
+                val combined =
+                    (
+                        component.state.value.chats +
+                            component.state.value.folderActivation
+                                ?.cachedMembers
+                                .orEmpty()
+                    ).distinctBy { it.id }
+                return visibleChats(combined, listOf(folder), folder.id).map { it.id }
+            }
+
+            try {
+                // Wait until the initial first-page refresh completes (catalogJob pauses on catalogGate).
+                runCurrent()
+                assertFalse(component.state.value.syncing)
+                assertEquals(listOf("getChatsPage", "loadDialogCatalogPage:0:961"), requestLog)
+
+                // Open cold sparse folder while getFolderDialogs is in flight.
+                component.onFolderSelected(folder.id, folder)
+                runCurrent()
+                assertEquals(1, folderDialogsCalls)
+                assertEquals(listOf(listOf(explicitMain.id.value, explicitArchived.id.value)), folderDialogsIds)
+
+                // Underfill cannot race explicit hydration while getFolderDialogs is in flight.
+                val preHydrationActivation = checkNotNull(component.state.value.folderActivation)
+                assertEquals(0, preHydrationActivation.remainingPages)
+                component.onFolderUnderfilled(folder.id, preHydrationActivation.remainingPages)
+                runCurrent()
+                assertEquals(1, catalogCalls.size)
+
+                // Reselecting the same folder or bouncing All -> folder while in flight does not duplicate RPCs.
+                component.onFolderSelected(folder.id, folder)
+                component.onFolderSelected(null, null)
+                runCurrent()
+                assertNull(component.state.value.folderActivation)
+                component.onFolderSelected(folder.id, folder)
+                runCurrent()
+                assertEquals(1, folderDialogsCalls)
+
+                // Complete explicit hydration: pinned explicit peer and main explicit peer appear immediately.
+                getFolderDialogsGate.complete(Unit)
+                runCurrent()
+                assertEquals(listOf(explicitArchived.id, explicitMain.id), visibleFolderIds())
+                assertFalse(excludedInCatalog.id in visibleFolderIds())
+                assertFalse(excludedExplicit.id in visibleFolderIds())
+
+                val postHydration = checkNotNull(component.state.value.folderActivation)
+                assertEquals(8, postHydration.remainingPages)
+                assertTrue(component.state.value.hasMore)
+
+                // Allow background catalog warmup to finish, then drive underfill + scroll discovery.
+                catalogGate.complete(Unit)
+                advanceUntilIdle()
+                val callsBeforeFolderDiscovery = catalogCalls.toList()
+                repeat(8) {
+                    val activation = component.state.value.folderActivation ?: return@repeat
+                    if (!component.state.value.hasMore || activation.remainingPages <= 0) return@repeat
+                    component.onFolderUnderfilled(folder.id, activation.remainingPages)
+                    advanceUntilIdle()
+                }
+                while (component.state.value.hasMore) {
+                    component.onLoadMore()
+                    advanceUntilIdle()
+                }
+
+                // Rule-based matches deeper in the catalog are found; excluded & archive rows stay out; 0 archive discovery RPCs.
+                assertEquals(
+                    listOf(explicitArchived.id, ruleMatchPage3.id, ruleMatchPage6.id, explicitMain.id),
+                    visibleFolderIds(),
+                )
+                val discoveryCatalogCalls = catalogCalls.drop(callsBeforeFolderDiscovery.size)
+                assertEquals(0, catalogCalls.count { it.first == ARCHIVE_FOLDER_WIRE_ID })
+                assertEquals(0, discoveryCatalogCalls.count { it.first == ARCHIVE_FOLDER_WIRE_ID })
+                assertEquals(0, loadMoreCalls.count { it.first == ARCHIVE_FOLDER_WIRE_ID })
+                assertTrue(
+                    "deeper rule-based discovery must reach page 5/6",
+                    (discoveryCatalogCalls + loadMoreCalls).any { it.first == MAIN_FOLDER_WIRE_ID && it.second == 801 },
+                )
+                assertFalse(component.state.value.hasMore)
+
+                // Reselecting after completion uses cache/memory and issues zero extra RPCs.
+                val settledLogSize = requestLog.size
+                component.onFolderSelected(null, null)
+                runCurrent()
+                component.onFolderSelected(folder.id, folder)
+                advanceUntilIdle()
+                assertEquals(settledLogSize, requestLog.size)
+                assertEquals(1, folderDialogsCalls)
+            } finally {
+                lifecycle.destroy()
+            }
+        }
+
+    @Test
+    fun explicitOnlyColdFolderChunksOverHundredPeersAndSkipsCatalogDiscovery() =
+        runTest {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            val explicitChats =
+                (1L..120L).map { id ->
+                    Chat(PeerId(id), "Explicit $id", lastMessageDate = id, lastMessageId = 1)
+                }
+            val folder =
+                Folder(
+                    id = 9,
+                    title = "Explicit120",
+                    chatIds = explicitChats.map { it.id },
+                    excludeArchived = false,
+                )
+            val chunkSizes = mutableListOf<Int>()
+            val catalogOrPagingCalls = mutableListOf<Int>()
+            val client =
+                object : StubClient(chats = Outcome.Ok(listOf(Chat(PeerId(999), "Seed", lastMessageDate = 999, lastMessageId = 1)))) {
+                    override suspend fun getChatsPage(): Outcome<DialogPage> =
+                        Outcome.Ok(
+                            DialogPage(
+                                listOf(Chat(PeerId(999), "Seed", lastMessageDate = 999, lastMessageId = 1)),
+                                DialogOffset(999, 1, 999),
+                            ),
+                        )
+
+                    override suspend fun getFolderDialogs(ids: List<PeerId>): Outcome<List<Chat>> {
+                        chunkSizes += ids.size
+                        val requested = ids.toSet()
+                        return Outcome.Ok(explicitChats.filter { it.id in requested })
+                    }
+
+                    override suspend fun loadDialogCatalogPage(
+                        folderId: Int,
+                        offsetDate: Int,
+                        offsetId: Int,
+                        offsetPeerId: Long,
+                    ): Outcome<DialogPage> {
+                        catalogOrPagingCalls += folderId
+                        return Outcome.Ok(DialogPage(emptyList(), null))
+                    }
+
+                    override suspend fun loadMoreFolderChatsPage(
+                        folderId: Int,
+                        offsetDate: Int,
+                        offsetId: Int,
+                        offsetPeerId: Long,
+                    ): Outcome<DialogPage> {
+                        catalogOrPagingCalls += folderId
+                        return Outcome.Ok(DialogPage(emptyList(), null))
+                    }
+                }
+            val store =
+                ChatsStoreFactory(
+                    DefaultStoreFactory(),
+                    client,
+                    warmup = null,
+                    sessionStore = null,
+                    ioContext = UnconfinedTestDispatcher(testScheduler),
+                ).create()
+            try {
+                advanceUntilIdle()
+                catalogOrPagingCalls.clear()
+
+                store.accept(ChatsStore.Intent.FolderSelected(folder.id, folder))
+                advanceUntilIdle()
+
+                assertEquals(listOf(100, 20), chunkSizes)
+                assertTrue(chunkSizes.all { it <= 100 })
+                val activation = checkNotNull(store.state.folderActivation)
+                assertTrue(activation.explicitComplete)
+                assertEquals(0, activation.remainingPages)
+                assertFalse(store.state.hasMore)
+                assertTrue(catalogOrPagingCalls.isEmpty())
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun archivedPointLookupDoesNotAdvanceArchiveCatalogCursorPastNewerDialogs() =
+        runTest {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            val mainSeed = Chat(PeerId(1000), "Main", lastMessageDate = 1000, lastMessageId = 1)
+            val explicitArchived =
+                Chat(PeerId(500), "Old explicit archived", archived = true, lastMessageDate = 500, lastMessageId = 1)
+            val newerArchive =
+                Chat(PeerId(900), "Newer archived", archived = true, lastMessageDate = 900, lastMessageId = 1)
+            val folder = Folder(7, "Work", chatIds = listOf(explicitArchived.id))
+            val stored = LinkedHashMap<PeerId, Chat>()
+            val warmup =
+                object : OfflineWarmup() {
+                    override val usesIoDispatcher = true
+
+                    override suspend fun chatsWindow(
+                        limit: Int,
+                        archiveLimit: Int,
+                    ) = emptyList<Chat>()
+
+                    override suspend fun chatsByIds(ids: List<PeerId>) = ids.mapNotNull { stored[it] }
+
+                    override suspend fun oldestListed(archived: Boolean): Chat? =
+                        sortChats(stored.values).lastOrNull { it.archived == archived }
+
+                    override suspend fun mainListCount() = stored.values.count { it.isMainListRow() }
+
+                    override suspend fun upsertChats(chats: List<Chat>) {
+                        chats.forEach { stored[it.id] = it }
+                    }
+                }
+            val mainCatalogGate = CompletableDeferred<Unit>()
+            val archiveOffsets = mutableListOf<Int>()
+            val client =
+                object : StubClient(chats = Outcome.Ok(listOf(mainSeed))) {
+                    override suspend fun getChatsPage(): Outcome<DialogPage> =
+                        Outcome.Ok(DialogPage(listOf(mainSeed), DialogOffset(1000, 1, 1000), terminal = false))
+
+                    override suspend fun getFolderDialogs(ids: List<PeerId>): Outcome<List<Chat>> = Outcome.Ok(listOf(explicitArchived))
+
+                    override suspend fun loadDialogCatalogPage(
+                        folderId: Int,
+                        offsetDate: Int,
+                        offsetId: Int,
+                        offsetPeerId: Long,
+                    ): Outcome<DialogPage> {
+                        if (folderId == MAIN_FOLDER_WIRE_ID) {
+                            mainCatalogGate.await()
+                            return Outcome.Ok(DialogPage(emptyList(), null, terminal = true))
+                        }
+                        archiveOffsets += offsetDate
+                        return Outcome.Ok(DialogPage(listOf(newerArchive), null, terminal = true))
+                    }
+                }
+            val store = ChatsStoreFactory(DefaultStoreFactory(), client, warmup, null).create()
+            try {
+                runCurrent()
+                store.accept(ChatsStore.Intent.FolderSelected(folder.id, folder))
+                runCurrent()
+                assertEquals(explicitArchived.id, stored[explicitArchived.id]?.id)
+
+                mainCatalogGate.complete(Unit)
+                advanceUntilIdle()
+
+                assertEquals(listOf(0), archiveOffsets)
+                assertEquals(newerArchive.id, stored[newerArchive.id]?.id)
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun recoverMissingTitlesDrainsBeyondThirtyTwoWithSemaphoreFour() =
+        runTest {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            Dispatchers.setMain(dispatcher)
+            val placeholders =
+                (1L..40L).map { id ->
+                    Chat(
+                        id = PeerId(id),
+                        title = "User $id",
+                        lastMessageDate = 1000L - id,
+                        lastMessageId = 1,
+                    )
+                }
+            val inFlight =
+                java.util.concurrent.atomic
+                    .AtomicInteger(0)
+            val maxInFlight =
+                java.util.concurrent.atomic
+                    .AtomicInteger(0)
+            val gate = CompletableDeferred<Unit>()
+            var backgroundProfileCalls = 0
+            val client =
+                object : StubClient(chats = Outcome.Ok(placeholders)) {
+                    override suspend fun getProfileInBackground(peerId: PeerId): Outcome<Profile> {
+                        backgroundProfileCalls++
+                        val active = inFlight.incrementAndGet()
+                        maxInFlight.updateAndGet { prev -> maxOf(prev, active) }
+                        gate.await()
+                        inFlight.decrementAndGet()
+                        return Outcome.Ok(
+                            Profile(
+                                id = peerId,
+                                kind = "user",
+                                title = "Resolved ${peerId.value}",
+                            ),
+                        )
+                    }
+                }
+            val store =
+                ChatsStoreFactory(
+                    DefaultStoreFactory(),
+                    client,
+                    warmup = null,
+                    sessionStore = null,
+                    ioContext = dispatcher,
+                ).create()
+            try {
+                runCurrent()
+                assertEquals(4, maxInFlight.get())
+                gate.complete(Unit)
+                advanceUntilIdle()
+                assertEquals(40, backgroundProfileCalls)
+                assertEquals(4, maxInFlight.get())
+                assertEquals(
+                    "Resolved 1",
+                    store.state.chats
+                        .first { it.id == PeerId(1) }
+                        .title,
+                )
+                assertEquals(
+                    "Resolved 32",
+                    store.state.chats
+                        .first { it.id == PeerId(32) }
+                        .title,
+                )
+                assertEquals(
+                    "Resolved 40",
+                    store.state.chats
+                        .first { it.id == PeerId(40) }
+                        .title,
+                )
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun titleRecoveryIncludesArrivalsDuringRecoveryWithoutRetryingUnresolvedPeers() =
+        runTest {
+            Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+            val failed = Chat(PeerId(1), "User 1", lastMessageId = 1)
+            val unresolved = Chat(PeerId(2), "User 2", lastMessageId = 1)
+            val arriving = Chat(PeerId(3), "User 3", lastMessageId = 1)
+            val later = Chat(PeerId(4), "User 4", lastMessageId = 1)
+            val gate = CompletableDeferred<Unit>()
+            val requests = mutableListOf<PeerId>()
+            val client =
+                object : StubClient(chats = Outcome.Ok(listOf(failed, unresolved))) {
+                    override suspend fun getProfileInBackground(peerId: PeerId): Outcome<Profile> {
+                        requests += peerId
+                        gate.await()
+                        return when (peerId) {
+                            failed.id -> Outcome.Err("unavailable")
+                            unresolved.id -> Outcome.Ok(Profile(peerId, "user", unresolved.title))
+                            else -> Outcome.Ok(Profile(peerId, "user", "Resolved ${peerId.value}"))
+                        }
+                    }
+                }
+            val store = ChatsStoreFactory(DefaultStoreFactory(), client, null, null).create()
+            try {
+                runCurrent()
+                assertEquals(setOf(failed.id, unresolved.id), requests.toSet())
+                client.events.emit(MtprotoUpdate.ChatsChanged(listOf(arriving)))
+                runCurrent()
+                assertEquals(
+                    arriving.title,
+                    store.state.chats
+                        .firstOrNull { it.id == arriving.id }
+                        ?.title,
+                )
+                gate.complete(Unit)
+                advanceUntilIdle()
+                assertEquals(
+                    "Resolved 3",
+                    store.state.chats
+                        .firstOrNull { it.id == arriving.id }
+                        ?.title,
+                )
+                client.events.emit(MtprotoUpdate.ChatsChanged(listOf(later)))
+                advanceUntilIdle()
+                val titles = store.state.chats.associate { it.id to it.title }
+                assertEquals(failed.title, titles[failed.id])
+                assertEquals(unresolved.title, titles[unresolved.id])
+                assertEquals("Resolved 4", titles[later.id])
+                assertEquals(
+                    listOf(failed, unresolved, arriving, later).associate { it.id to 1 },
+                    requests.groupingBy { it }.eachCount(),
+                )
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun groupPeerTypingCachesSenderNameWithoutRepeatingDbReads() =
+        runTest {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            Dispatchers.setMain(dispatcher)
+            val group = Chat(PeerId(-100L), "Group", isGroup = true, lastMessageDate = 100, lastMessageId = 1)
+            val readCounts = mutableMapOf<Long, Int>()
+            val sessionStore =
+                object : org.monogram.core.database.SessionMetadataStore() {
+                    override suspend fun readProfile(peerId: Long): Profile? {
+                        readCounts[peerId] = (readCounts[peerId] ?: 0) + 1
+                        return Profile(PeerId(peerId), "user", "Alice")
+                    }
+                }
+            val client = StubClient(chats = Outcome.Ok(listOf(group)))
+            val store =
+                ChatsStoreFactory(
+                    DefaultStoreFactory(),
+                    client,
+                    warmup = null,
+                    sessionStore = sessionStore,
+                    ioContext = dispatcher,
+                ).create()
+            try {
+                runCurrent()
+                repeat(4) {
+                    client.events.emit(
+                        MtprotoUpdate.PeerTyping(
+                            chatId = group.id,
+                            userId = PeerId(42L),
+                            typing = true,
+                            action = "typing",
+                        ),
+                    )
+                    runCurrent()
+                }
+                assertEquals(1, readCounts[42L])
+                val typed = store.state.chats.first { it.id == group.id }
+                assertTrue(typed.typing)
+                assertEquals("Alice", typed.typingName)
+
+                client.events.emit(
+                    MtprotoUpdate.PeerTyping(
+                        chatId = group.id,
+                        userId = PeerId(42L),
+                        typing = true,
+                        action = "record_audio",
+                    ),
+                )
+                runCurrent()
+                assertEquals(1, readCounts[42L])
+                assertEquals(
+                    "record_audio",
+                    store.state.chats
+                        .first { it.id == group.id }
+                        .typingAction,
+                )
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun incomingMessageResolvesSenderAndUpdatesChatOnDispatcher() =
+        runTest {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            Dispatchers.setMain(dispatcher)
+            val chats =
+                (1L..20L).map { id ->
+                    Chat(
+                        id = PeerId(id),
+                        title = "Group $id",
+                        isGroup = true,
+                        lastMessageDate = id,
+                        lastMessageId = 1,
+                    )
+                }
+            val sessionStore =
+                object : org.monogram.core.database.SessionMetadataStore() {
+                    override suspend fun readProfile(peerId: Long): Profile? =
+                        if (peerId == 77L) Profile(PeerId(77L), "user", "Bob") else null
+                }
+            val client = StubClient(chats = Outcome.Ok(chats))
+            val store =
+                ChatsStoreFactory(
+                    DefaultStoreFactory(),
+                    client,
+                    warmup = null,
+                    sessionStore = sessionStore,
+                    ioContext = dispatcher,
+                ).create()
+            try {
+                runCurrent()
+                client.events.emit(
+                    MtprotoUpdate.NewMessage(
+                        message =
+                            Message(
+                                id = MessageId(PeerId(1L), 99),
+                                senderId = PeerId(77L),
+                                text = "hello",
+                                date = 500L,
+                                outgoing = false,
+                            ),
+                        projectedInChatList = false,
+                    ),
+                )
+                advanceUntilIdle()
+                val updated = store.state.chats.first { it.id == PeerId(1L) }
+                assertEquals("Bob", updated.lastMessageSenderName)
+                assertEquals("hello", updated.lastMessagePreview)
             } finally {
                 store.dispose()
             }
@@ -3680,8 +5241,7 @@ class ChatsStoreCacheTest {
             )
         }
 
-    private fun visibleArchive(store: ChatsStore): List<Chat> =
-        visibleChats(store.state.chats, emptyList(), ARCHIVE_FOLDER_ID)
+    private fun visibleArchive(store: ChatsStore): List<Chat> = visibleChats(store.state.chats, emptyList(), ARCHIVE_FOLDER_ID)
 
     internal open class StubClient(
         private val chats: Outcome<List<Chat>>,

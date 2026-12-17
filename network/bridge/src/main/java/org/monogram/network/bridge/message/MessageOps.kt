@@ -55,6 +55,13 @@ interface MessageOps {
     ): Outcome<HistoryPage> =
         Outcome.Err("history paging unavailable")
 
+    suspend fun getNewerHistoryPage(
+        chatId: PeerId,
+        limit: Int,
+        offsetId: Int,
+    ): Outcome<HistoryPage> =
+        getHistoryPage(chatId, limit, offsetId, addOffset = -limit).asNewerPage()
+
     suspend fun getHistoryPageBackground(
         chatId: PeerId,
         limit: Int = 40,
@@ -384,6 +391,14 @@ interface MessageOps {
         addOffset: Int = 0,
     ): Outcome<List<Message>> = Outcome.Err("unsupported")
 
+    suspend fun getNewerRepliesPage(
+        chatId: PeerId,
+        msgId: Int,
+        limit: Int,
+        offsetId: Int,
+    ): Outcome<HistoryPage> =
+        getReplies(chatId, msgId, limit, offsetId, addOffset = -limit).asNewerPage()
+
     /** https://core.telegram.org/method/messages.getUnreadMentions */
     suspend fun getUnreadMentions(
         chatId: PeerId,
@@ -414,3 +429,9 @@ interface MessageOps {
     suspend fun readReactions(chatId: PeerId, topMsgId: Int = 0): Outcome<Unit> =
         Outcome.Err("unsupported")
 }
+
+private fun Outcome<List<Message>>.asNewerPage(): Outcome<HistoryPage> =
+    when (this) {
+        is Outcome.Err -> this
+        is Outcome.Ok -> Outcome.Ok(HistoryPage(value, value.size, value.maxOfOrNull { it.id.id }))
+    }

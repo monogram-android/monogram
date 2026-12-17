@@ -44,12 +44,17 @@ class NativeMarkupParser : MarkupParser {
         text: String,
         entities: List<TextEntity>,
         parseMarkdown: Boolean
-    ): List<RichBlock> =
-        MarkupNative.renderBlocks(
+    ): List<RichBlock> {
+        if (text.isEmpty()) return emptyList()
+        if (!parseMarkdown && entities.isEmpty()) {
+            return listOf(RichBlock.Paragraph(text, emptyList()))
+        }
+        return MarkupNative.renderBlocks(
             text,
             entities.map { NativeMarkupEntity(it.kind, it.offset, it.length, it.url) },
             parseMarkdown,
         ).map { it.toRichBlock() }
+    }
 
     override fun parseTelegramMarkdown(raw: String): StyledText =
         MarkupNative.parseTelegramMarkdown(raw).toStyledText()

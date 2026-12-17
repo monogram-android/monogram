@@ -1,5 +1,7 @@
 package org.monogram.core.models
 
+import kotlinx.serialization.json.Json
+
 object TextEntities {
     fun parse(json: String?): List<TextEntity> {
         if (json.isNullOrBlank()) return emptyList()
@@ -19,56 +21,8 @@ object TextEntities {
         }
     }
 
-    fun serialize(entities: List<TextEntity>): String? {
-        if (entities.isEmpty()) return null
-        return entities.joinToString(separator = ",", prefix = "[", postfix = "]") { entity ->
-            buildString {
-                append('{')
-                append("\"kind\":").append(quote(entity.kind))
-                append(",\"offset\":").append(entity.offset)
-                append(",\"length\":").append(entity.length)
-                entity.url?.let { append(",\"url\":").append(quote(it)) }
-                entity.oldText?.let { append(",\"text\":").append(quote(it)) }
-                append('}')
-            }
-        }
-    }
-
-    private fun quote(value: String): String = buildString {
-        append('"')
-        value.forEach { ch ->
-            when (ch) {
-                '\\' -> {
-                    append("\\\\")
-                }
-
-                '"' -> {
-                    append("\\\"")
-                }
-
-                '\n' -> {
-                    append("\\n")
-                }
-
-                '\r' -> {
-                    append("\\r")
-                }
-
-                '\t' -> {
-                    append("\\t")
-                }
-
-                else -> {
-                    if (ch.code < 0x20) {
-                        append("\\u").append(ch.code.toString(16).padStart(4, '0'))
-                    } else {
-                        append(ch)
-                    }
-                }
-            }
-        }
-        append('"')
-    }
+    fun serialize(entities: List<TextEntity>): String? =
+        entities.takeIf { it.isNotEmpty() }?.let { Json.encodeToString(it) }
 }
 
 /** Telegram-style Markdown fallback when the server sent no entities. */

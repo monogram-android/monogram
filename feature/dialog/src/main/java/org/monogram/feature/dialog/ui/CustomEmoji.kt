@@ -164,7 +164,7 @@ internal fun CustomEmojiGlyph(
     val cacheGeneration = cacheChanges?.collectAsState(initial = 0L)?.value ?: 0L
     val file = rememberEnsuredFile(
         generation = cacheGeneration,
-        identity = documentId,
+        identity = repo to documentId,
         resolve = { repo?.cachedFile("emoji:$documentId") },
         ensure = {
             val media = repo ?: return@rememberEnsuredFile null

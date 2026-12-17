@@ -11,6 +11,10 @@ internal fun rememberMessageBlocks(
     entities: List<TextEntity>,
     parseMarkdown: Boolean = false,
 ): List<RichBlock> {
+    if (text.isEmpty()) return emptyList()
+    if (!parseMarkdown && entities.isEmpty()) {
+        return remember(text) { listOf(RichBlock.Paragraph(text, emptyList())) }
+    }
     val parser = LocalMarkupParser.current
     return remember(text, entities, parseMarkdown, parser) {
         val key = DialogRenderCache.blocksKey(text, entities, parseMarkdown)

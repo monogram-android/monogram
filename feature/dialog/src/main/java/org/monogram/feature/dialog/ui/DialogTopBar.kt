@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.monogram.network.http.MediaRepository
 import org.monogram.core.common.Outcome
 import org.monogram.core.models.DisplayedChatAction
 import org.monogram.core.models.displayedChatAction
@@ -149,10 +150,7 @@ internal fun DialogTopBar(
         val mediaRepository = component.mediaRepository
         val userDownloads by remember(mediaRepository) {
             mediaRepository?.userDownloads ?: MutableStateFlow(emptyMap())
-        }.collectAsState()
-        val downloadProgress by remember(mediaRepository) {
-            mediaRepository?.downloadProgress ?: MutableStateFlow(emptyMap())
-        }.collectAsState()
+        }.collectAsStateWithLifecycle()
         var showDownloads by remember { mutableStateOf(false) }
         Column(modifier = Modifier.fillMaxWidth()) {
             TopAppBar(
@@ -304,12 +302,17 @@ internal fun DialogTopBar(
             if (!showSearch) {
                 DialogTranslationMenu(state.textTools, component::onTextTools)
             }
-            DialogDownloadProgressBar(
-                downloads = userDownloads,
-                progress = downloadProgress,
-            )
+            if (userDownloads.isNotEmpty()) {
+                DialogDownloadProgressBarSection(
+                    mediaRepository = mediaRepository,
+                    downloads = userDownloads,
+                )
+            }
         }
-        if (showDownloads) {
+        if (showDownloads && userDownloads.isNotEmpty()) {
+            val downloadProgress by remember(mediaRepository) {
+                mediaRepository?.downloadProgress ?: MutableStateFlow(emptyMap())
+            }.collectAsStateWithLifecycle()
             DialogDownloadsSheet(
                 downloads = userDownloads,
                 progress = downloadProgress,
@@ -318,6 +321,20 @@ internal fun DialogTopBar(
             )
         }
     }
+}
+
+@Composable
+private fun DialogDownloadProgressBarSection(
+    mediaRepository: MediaRepository?,
+    downloads: Map<String, org.monogram.network.http.UserDownload>,
+) {
+    val downloadProgress by remember(mediaRepository) {
+        mediaRepository?.downloadProgress ?: MutableStateFlow(emptyMap())
+    }.collectAsStateWithLifecycle()
+    DialogDownloadProgressBar(
+        downloads = downloads,
+        progress = downloadProgress,
+    )
 }
 
 @Composable

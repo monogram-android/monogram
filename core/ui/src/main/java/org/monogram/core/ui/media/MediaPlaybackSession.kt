@@ -3,6 +3,9 @@ package org.monogram.core.ui.media
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -16,8 +19,10 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import kotlinx.coroutines.CoroutineScope
@@ -27,6 +32,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.monogram.core.common.DebugLog
+import org.monogram.core.common.DebugStats
+import org.monogram.core.common.PerfLog
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -50,6 +58,13 @@ class MediaPlaybackSession(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var ticker: Job? = null
     private var released = false
+    private var firstFrameAttempt: ViewerFirstFrameAttempt? = null
+    private var pendingViewerFrameMs: Long? = null
+    private var viewerView: SurfaceView? = null
+    private var viewerItem: MediaViewerItem? = null
+    private var viewerItemBoundAtMs = 0L
+    private var viewerSurfaceCreatedAtMs: Long? = null
+    private val frameWindow = Timeline.Window()
 
     /** Current album, photo and video items in display order. */
     var queue by mutableStateOf<List<MediaViewerItem>>(emptyList())
@@ -138,9 +153,13 @@ class MediaPlaybackSession(
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             buffering = current?.isPlayable == true && playbackState == Player.STATE_BUFFERING
+            if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
+                cancelViewerFirstFrame()
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            cancelViewerFirstFrame()
             failed = true
             buffering = false
         }
@@ -160,6 +179,7 @@ class MediaPlaybackSession(
             mediaItem: MediaItem?,
             reason: Int,
         ) {
+            cancelViewerFirstFrame()
             // The notification, lockscreen and headset keys drive the player's own queue.
             // Only settle those transitions here: playlist changes are our own resync.
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && reason != Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
@@ -176,6 +196,111 @@ class MediaPlaybackSession(
             sample()
             onVideoQueueStep?.invoke(albumIndex)
         }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) cancelViewerFirstFrame()
+        }
+    }
+
+    private val frameAnalytics = object : AnalyticsListener {
+        override fun onVideoDecoderInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            decoderName: String,
+            initializedTimestampMs: Long,
+            initializationDurationMs: Long,
+        ) {
+            val attempt = firstFrameAttempt ?: return
+            val period = eventTime.mediaPeriodId ?: return
+            if (eventTime.matchesFrameWindow(attempt)) {
+                attempt.decoderInitialized(period, initializedTimestampMs)
+            }
+        }
+
+        override fun onRenderedFirstFrame(
+            eventTime: AnalyticsListener.EventTime,
+            output: Any,
+            renderTimeMs: Long,
+        ) {
+            pendingViewerFrameMs = null
+            val attempt = firstFrameAttempt ?: return
+            val viewerOutput = viewerView?.holder?.surface
+            val surfaceCreatedAtMs = viewerSurfaceCreatedAtMs
+            pendingViewerFrameMs = attempt.firstFrame(
+                eventTime.mediaPeriodId.takeIf { eventTime.matchesFrameWindow(attempt) },
+                renderTimeMs,
+                surface == MediaSurface.VIEWER && viewerOutput != null && viewerOutput === output &&
+                    viewerOutput.isValid && surfaceCreatedAtMs != null && renderTimeMs >= surfaceCreatedAtMs &&
+                    renderTimeMs >= viewerItemBoundAtMs && viewerItem?.matchesVideo(current) == true,
+            )
+            if (!attempt.awaitingFrame) firstFrameAttempt = null
+        }
+    }
+
+    private fun AnalyticsListener.EventTime.matchesFrameWindow(attempt: ViewerFirstFrameAttempt): Boolean =
+        mediaPeriodId != null && mediaPeriodId == currentMediaPeriodId &&
+            windowIndex in 0 until timeline.windowCount &&
+            timeline.getWindow(windowIndex, frameWindow).uid == attempt.windowUid
+
+    private val viewerSurfaceCallbacks = object : SurfaceHolder.Callback {
+        override fun surfaceCreated(holder: SurfaceHolder) {
+            if (viewerView?.holder === holder) viewerSurfaceCreatedAtMs = SystemClock.elapsedRealtime()
+        }
+
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+
+        override fun surfaceDestroyed(holder: SurfaceHolder) {
+            if (viewerView?.holder !== holder) return
+            viewerSurfaceCreatedAtMs = null
+            cancelViewerFirstFrame()
+        }
+    }
+
+    internal fun setViewerVideoSurface(view: SurfaceView) {
+        player.setVideoSurfaceView(view)
+        if (viewerView === view) return
+        forgetViewerVideoSurface()
+        viewerView = view
+        viewerSurfaceCreatedAtMs = SystemClock.elapsedRealtime().takeIf { view.holder.surface.isValid }
+        view.holder.addCallback(viewerSurfaceCallbacks)
+    }
+
+    internal fun clearViewerVideoSurface(view: SurfaceView) {
+        if (viewerView === view) forgetViewerVideoSurface()
+        player.clearVideoSurfaceView(view)
+    }
+
+    internal fun bindViewerVideoSurface(view: SurfaceView, item: MediaViewerItem) {
+        if (viewerView !== view || item.matchesVideo(viewerItem)) return
+        viewerItem = item
+        viewerItemBoundAtMs = SystemClock.elapsedRealtime()
+    }
+
+    private fun MediaViewerItem.matchesVideo(other: MediaViewerItem?): Boolean =
+        other != null && id == other.id && source == other.source && contentRevision == other.contentRevision
+
+    private fun forgetViewerVideoSurface() {
+        val view = viewerView ?: return
+        view.holder.removeCallback(viewerSurfaceCallbacks)
+        viewerView = null
+        viewerItem = null
+        viewerSurfaceCreatedAtMs = null
+        cancelViewerFirstFrame()
+    }
+
+    internal fun reportViewerFirstFrame() {
+        // Media3 dispatches this Player callback immediately after analytics only for its current output.
+        val elapsedMs = pendingViewerFrameMs ?: return
+        pendingViewerFrameMs = null
+        PerfLog.mark("media_viewer_first_frame", elapsedMs, "result=ok")
+    }
+
+    private fun cancelViewerFirstFrame() {
+        firstFrameAttempt = null
+        pendingViewerFrameMs = null
     }
 
     private val playerDelegate = lazy {
@@ -184,6 +309,7 @@ class MediaPlaybackSession(
             .setAudioAttributes(AudioAttributes.DEFAULT, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true).build().also { player ->
                 player.addListener(listener)
+                player.addAnalyticsListener(frameAnalytics)
                 player.repeatMode = Player.REPEAT_MODE_OFF
                 ticker = scope.launch {
                     while (isActive) {
@@ -313,15 +439,20 @@ class MediaPlaybackSession(
 
     /** Kills the video surface but keeps decoding audio; used by "Listen in background". */
     fun listenInBackground() = onMain {
+        cancelViewerFirstFrame()
         audioOnly = true
         surface = MediaSurface.AUDIO_ONLY
         audioOnlyListeners.forEach { it(true) }
     }
 
-    fun attachSurface(target: MediaSurface) = onMain { surface = target }
+    fun attachSurface(target: MediaSurface) = onMain {
+        if (target != MediaSurface.VIEWER) cancelViewerFirstFrame()
+        surface = target
+    }
 
     fun floatNote(explicit: Boolean = true) = onMain {
         if (current?.kind != MediaViewerKind.VIDEO_NOTE) return@onMain
+        cancelViewerFirstFrame()
         explicitNoteFloat = explicitNoteFloat || explicit
         floatingNote = true
         surface = MediaSurface.MINI_PLAYER
@@ -329,6 +460,7 @@ class MediaPlaybackSession(
 
     fun returnNoteInline(id: String) = onMain {
         if (!isCurrentNote(id)) return@onMain
+        cancelViewerFirstFrame()
         explicitNoteFloat = false
         floatingNote = false
         surface = MediaSurface.CHAT
@@ -378,6 +510,7 @@ class MediaPlaybackSession(
 
     /** Stops the session completely: the mini player disappears and no media stays loaded. */
     fun stop() = onMain {
+        cancelViewerFirstFrame()
         holdPosition()
         if (playerDelegate.isInitialized()) {
             player.stop()
@@ -402,8 +535,13 @@ class MediaPlaybackSession(
     fun release() = onMain {
         if (released) return@onMain
         released = true
+        cancelViewerFirstFrame()
+        forgetViewerVideoSurface()
         ticker?.cancel()
-        if (playerDelegate.isInitialized()) player.removeListener(listener)
+        if (playerDelegate.isInitialized()) {
+            player.removeListener(listener)
+            player.removeAnalyticsListener(frameAnalytics)
+        }
         if (mediaSessionDelegate.isInitialized()) mediaSession.release()
         if (playerDelegate.isInitialized()) player.release()
     }
@@ -453,6 +591,7 @@ class MediaPlaybackSession(
     ) {
         val item = current
         if (item == null || !item.isPlayable || item.source == null) {
+            cancelViewerFirstFrame()
             player.pause()
             player.clearMediaItems()
             playing = false
@@ -475,14 +614,16 @@ class MediaPlaybackSession(
         applyPlaybackSettings()
         if (sameSet && player.currentMediaItem?.mediaId == item.id) {
             if (retry) {
+                val afterError = failed
                 failed = false
-                player.prepare()
+                preparePlayer(item, observe = afterError)
             }
             player.playWhenReady = autoplay
             return
         }
         val sources = playable.mapNotNull(::mediaSourceFor)
         if (sources.isEmpty()) return
+        cancelViewerFirstFrame()
         failed = false
         val revisionChanged = player.currentMediaItem?.let {
             it.mediaId == item.id && it.localConfiguration?.tag != item.contentRevision
@@ -492,8 +633,29 @@ class MediaPlaybackSession(
             playableIndex,
             if (revisionChanged) 0L else positionFor(item.id),
         )
-        player.prepare()
+        preparePlayer(item, observe = true)
         player.playWhenReady = autoplay
+    }
+
+    private fun preparePlayer(item: MediaViewerItem, observe: Boolean) {
+        // With a live playlist, setMediaSources can start buffering and prepare is a no-op.
+        if (observe && player.playbackState == Player.STATE_IDLE && item.isVideo && !item.spoiler &&
+            (PerfLog.isEnabled() || DebugStats.enabled || DebugLog.enabled)
+        ) {
+            val timeline = player.currentTimeline
+            val windowIndex = player.currentMediaItemIndex
+            if (windowIndex in 0 until timeline.windowCount) {
+                val windowUid = timeline.getWindow(windowIndex, frameWindow).uid
+                firstFrameAttempt = ViewerFirstFrameAttempt(windowUid, SystemClock.elapsedRealtime())
+            }
+        }
+        var completed = false
+        try {
+            player.prepare()
+            completed = true
+        } finally {
+            if (!completed) cancelViewerFirstFrame()
+        }
     }
 
     /** One media item, wrapped in the item's own data source factory when it streams. */

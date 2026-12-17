@@ -414,6 +414,26 @@ internal fun DialogScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
+            val selectedSet = remember(selectedMessageIds.value) { selectedMessageIds.value.toSet() }
+            val selectedCount = selectedMessageIds.value.size
+            val canDeleteSelected = remember(
+                state.messages,
+                selectedSet,
+                state.canDeleteOthers,
+                state.isChannel,
+                state.isGroup,
+                state.isSelf,
+            ) {
+                if (selectedSet.isEmpty()) {
+                    false
+                } else {
+                    deleteOffer(
+                        state,
+                        state.messages.filter { it.id.id in selectedSet },
+                        System.currentTimeMillis() / 1000,
+                    ).visible
+                }
+            }
             DialogTopBar(
                 component = component,
                 state = state,
@@ -431,7 +451,7 @@ internal fun DialogScreen(
                 onOpenEmojiStatus = {
                     openedPack.value = OpenedPack(it, emojiPack = true)
                 },
-                selectedMessageCount = selectedMessageIds.value.size,
+                selectedMessageCount = selectedCount,
                 onTranslateSelected = selectedMessageIds.value.singleOrNull()?.takeIf { id ->
                     state.textTools.canTranslateManually && state.messages.firstOrNull { it.id.id == id }
                         ?.canUseTextTools() == true
@@ -445,12 +465,8 @@ internal fun DialogScreen(
                         )
                     }
                 },
-                canForwardSelected = forwardableSelectedMessages.isNotEmpty() && forwardableSelectedMessages.size == selectedMessageIds.value.size,
-                canDeleteSelected = deleteOffer(
-                    state,
-                    state.messages.filter { it.id.id in selectedMessageIds.value },
-                    System.currentTimeMillis() / 1000,
-                ).visible,
+                canForwardSelected = forwardableSelectedMessages.isNotEmpty() && forwardableSelectedMessages.size == selectedCount,
+                canDeleteSelected = canDeleteSelected,
                 onClearSelectedMessages = { selectedMessageIds.value = emptyList() },
                 onForwardSelectedMessages = {
                     component.onForwardMessages(forwardableSelectedMessages)
@@ -508,7 +524,11 @@ internal fun DialogScreen(
                         error = state.error,
                         onRetry = component::onRefresh,
                     )
-                    CompositionLocalProvider(LocalDialogMedia provides component.mediaRepository) {
+                    val sharedOnline = rememberDisplayUpgradeOnline()
+                    CompositionLocalProvider(
+                        LocalDialogMedia provides component.mediaRepository,
+                        LocalDisplayUpgradeOnline provides sharedOnline,
+                    ) {
                         if (state.composerPanel == ComposerPanels.ATTACH) {
                             AttachSheet(
                                 hasGalleryAccess = galleryAccess,
@@ -780,8 +800,7 @@ internal fun DialogScreen(
                             },
                         )
                     }
-                    CompositionLocalProvider(LocalDialogMedia provides component.mediaRepository) {
-                        DialogHistoryPane(
+                    DialogHistoryPane(
                             component = component,
                             state = state,
                             composer = composer,
@@ -887,7 +906,6 @@ internal fun DialogScreen(
                                 attachHide.value?.invoke() ?: component.onCloseAttachSheet()
                             },
                         )
-                    }
                 }
             }
         }

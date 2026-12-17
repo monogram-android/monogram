@@ -2,12 +2,11 @@ package org.monogram.core.database
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
-import android.os.Process
 import androidx.room.Room
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
-import kotlinx.coroutines.ThreadContextElement
-import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.monogram.core.common.PerfLog
@@ -212,40 +211,61 @@ object DatabaseProvider {
         start()
     }
 
-    internal val roomExecutor: Executor = Executor { runnable ->
-        val queuedAt = PerfLog.nowMs()
-        val opId = PerfLog.currentOpId()
-        val maintenance = RoomLane.current() == RoomLane.Kind.MAINTENANCE
-        val task = Runnable {
-            val startedAt = PerfLog.nowMs()
-            onRoomThread.set(true)
-            try {
-                PerfLog.withOpId(opId) { runnable.run() }
-            } finally {
-                onRoomThread.remove()
-                if (PerfLog.isEnabled()) {
-                    PerfLog.withOpId(opId) {
-                        PerfLog.event(
-                            "room_queue",
-                            "wait_ms=${startedAt - queuedAt} run_ms=${PerfLog.nowMs() - startedAt}",
-                        )
+    internal val maintenanceAdmission = Mutex()
+
+    private val roomDispatcher = object : CoroutineDispatcher() {
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            val queuedAt = PerfLog.nowMs()
+            val opId = context[PerfLog.OpTrace]?.opId ?: PerfLog.currentOpId()
+            val maintenance = context[RoomMaintenance.Key] != null
+            val task = Runnable {
+                val startedAt = PerfLog.nowMs()
+                onRoomThread.set(true)
+                try {
+                    PerfLog.withOpId(opId) { block.run() }
+                } finally {
+                    onRoomThread.remove()
+                    if (PerfLog.isEnabled()) {
+                        PerfLog.withOpId(opId) {
+                            PerfLog.event(
+                                "room_queue",
+                                "wait_ms=${startedAt - queuedAt} run_ms=${PerfLog.nowMs() - startedAt} " +
+                                    "depth=${roomQueueDepth()} maintenance=$maintenance",
+                            )
+                        }
                     }
                 }
             }
-        }
-        synchronized(queueLock) {
-            (if (maintenance) maintenanceQueue else foregroundQueue).addLast(task)
-            queueLock.notifyAll()
+            synchronized(queueLock) {
+                (if (maintenance) maintenanceQueue else foregroundQueue).addLast(task)
+                queueLock.notifyAll()
+            }
         }
     }
 
     @Suppress("unused")
     private val keepRoomThread = roomThread
-    private val roomDispatcher = roomExecutor.asCoroutineDispatcher()
 
-    private val roomQueryExecutor = roomPool("monogram-room-query", threads = 2, background = false)
-    private val roomTransactionExecutor =
-        roomPool("monogram-room-tx", threads = 1, background = true)
+    private val roomQueryExecutor = roomPool("monogram-room-query", threads = 2)
+    private val roomTransactionPool = roomPool("monogram-room-tx", threads = 1)
+    private val roomTransactionExecutor = Executor { command ->
+        if (!PerfLog.isEnabled()) {
+            roomTransactionPool.execute(command)
+        } else {
+            val queuedAt = PerfLog.nowMs()
+            val opId = PerfLog.currentOpId()
+            roomTransactionPool.execute {
+                val startedAt = PerfLog.nowMs()
+                try {
+                    PerfLog.withOpId(opId) { command.run() }
+                } finally {
+                    PerfLog.withOpId(opId) {
+                        PerfLog.event("room_tx", "wait_ms=${startedAt - queuedAt} run_ms=${PerfLog.nowMs() - startedAt}")
+                    }
+                }
+            }
+        }
+    }
 
     internal suspend fun <T> onRoom(block: suspend () -> T): T =
         if (onRoomThread.get() == true) block() else withContext(roomDispatcher) { block() }
@@ -253,16 +273,12 @@ object DatabaseProvider {
     private fun roomPool(
         name: String,
         threads: Int,
-        background: Boolean,
     ): Executor {
         val pool = Executors.newFixedThreadPool(threads) { worker ->
             Thread(worker, name).apply { isDaemon = true }
         }
         return Executor { command ->
             pool.execute {
-                if (background) {
-                    runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
-                }
                 onRoomThread.set(true)
                 try {
                     command.run()
@@ -475,29 +491,6 @@ object DatabaseProvider {
     ): File = File(context.filesDir, name)
 }
 
-internal class RoomLane(
-    val kind: Kind,
-) : AbstractCoroutineContextElement(Key), ThreadContextElement<RoomLane.Kind?> {
-    enum class Kind { FOREGROUND, MAINTENANCE }
-
-    override fun updateThreadContext(context: CoroutineContext): Kind? {
-        val previous = current.get()
-        current.set(kind)
-        return previous
-    }
-
-    override fun restoreThreadContext(
-        context: CoroutineContext,
-        oldState: Kind?,
-    ) {
-        if (oldState == null) current.remove() else current.set(oldState)
-    }
-
-    companion object Key : CoroutineContext.Key<RoomLane> {
-        private val current = ThreadLocal<Kind>()
-
-        fun current(): Kind = current.get() ?: Kind.FOREGROUND
-
-        fun maintenance(): RoomLane = RoomLane(Kind.MAINTENANCE)
-    }
+internal object RoomMaintenance : AbstractCoroutineContextElement(Key) {
+    object Key : CoroutineContext.Key<RoomMaintenance>
 }

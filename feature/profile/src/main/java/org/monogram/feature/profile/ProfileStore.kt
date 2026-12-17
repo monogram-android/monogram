@@ -85,6 +85,16 @@ internal class ProfileStoreFactory(
 
     private sealed interface Msg {
         data class Loading(val value: Boolean) : Msg
+        data class CachedHydrated(
+            val profile: Profile,
+            val tabCounts: ProfileTabCounts?,
+            val members: List<ProfileMember>,
+            val membersTotal: Int,
+            val membersEnd: Boolean,
+            val hasMembers: Boolean,
+            val sharedMedia: Map<ProfileTab, List<Message>>,
+            val commonChats: List<Chat>,
+        ) : Msg
         data class ProfileLoaded(val profile: Profile) : Msg
         data class Error(val value: TelegramError?) : Msg
         data class TabCounts(val value: ProfileTabCounts) : Msg
@@ -129,45 +139,44 @@ internal class ProfileStoreFactory(
             }
         }
 
+        private suspend fun resolvedCachePeerId(): Long = when {
+            peerId.value != 0L -> peerId.value
+            else -> sessionStore?.readAuthorizedUserId()?.value ?: 0L
+        }
+
+        private suspend fun resolvedStoragePeerId(): Long =
+            state().profile?.id?.value?.takeIf { it != 0L } ?: resolvedCachePeerId()
+
         private fun load(initial: Boolean) {
             dispatch(Msg.Error(null))
             scope.launch {
-                val cachedProfile = if (initial) {
-                    sessionStore?.readProfile(peerId.value)
-                } else {
-                    null
-                }
-                cachedProfile?.let { cached ->
-                    dispatch(Msg.ProfileLoaded(cached))
-                    sessionStore?.readProfileTabCounts(peerId.value)?.let { cachedCounts ->
-                        dispatch(Msg.TabCounts(cachedCounts))
-                    }
-                    sessionStore?.readProfileMembers(peerId.value)?.let { cachedMembers ->
+                val cachedProfile = if (initial && sessionStore != null) {
+                    val cachePeerId = resolvedCachePeerId()
+                    val profile = if (cachePeerId != 0L) sessionStore.readProfile(cachePeerId) else null
+                    if (profile != null) {
+                        val countsDeferred = async { sessionStore.readProfileTabCounts(cachePeerId) }
+                        val membersDeferred = async { sessionStore.readProfileMembers(cachePeerId) }
+                        val mediaDeferred = async { sessionStore.readProfileMedia(cachePeerId) }
+                        val commonDeferred = async { sessionStore.readProfileCommonChats(cachePeerId) }
+                        val cachedMembers = membersDeferred.await()
+                        val cachedMedia = mediaDeferred.await()?.filterValues { it.isNotEmpty() }.orEmpty()
+                        val cachedCommon = commonDeferred.await()?.takeIf { it.isNotEmpty() }.orEmpty()
                         dispatch(
-                            Msg.MembersLoaded(
-                                members = cachedMembers.members,
-                                total = cachedMembers.count,
-                                appended = false,
-                                end = cachedMembers.members.size < MEMBER_PAGE_SIZE,
+                            Msg.CachedHydrated(
+                                profile = profile,
+                                tabCounts = countsDeferred.await(),
+                                members = cachedMembers?.members.orEmpty(),
+                                membersTotal = cachedMembers?.count ?: 0,
+                                membersEnd = cachedMembers != null && cachedMembers.members.size < MEMBER_PAGE_SIZE,
+                                hasMembers = cachedMembers != null,
+                                sharedMedia = cachedMedia,
+                                commonChats = cachedCommon,
                             ),
                         )
                     }
-                    sessionStore?.readProfileMedia(peerId.value)?.forEach { (tab, messages) ->
-                        if (messages.isNotEmpty()) {
-                            dispatch(
-                                Msg.SharedMediaPage(
-                                    tab = tab,
-                                    messages = messages,
-                                    end = false,
-                                    replace = true,
-                                ),
-                            )
-                        }
-                    }
-                    sessionStore?.readProfileCommonChats(peerId.value)?.takeIf { it.isNotEmpty() }
-                        ?.let { chats ->
-                            dispatch(Msg.CommonChatsLoaded(chats, chats.size))
-                        }
+                    profile
+                } else {
+                    null
                 }
                 if (cachedProfile == null) dispatch(Msg.Loading(true))
                 val profileRequest = async { client.getProfile(peerId) }
@@ -188,6 +197,14 @@ internal class ProfileStoreFactory(
                 // dispatches above by the time follow-up work starts.
                 // Counts run concurrently but only affect automatic panel selection.
                 val counts = countsRequest.await()
+                if (counts != null) {
+                    val storagePeerId = profile.id.value.takeIf { it != 0L } ?: resolvedCachePeerId()
+                    if (storagePeerId != 0L) {
+                        withContext(ioDispatcher) {
+                            sessionStore?.saveProfileTabCounts(storagePeerId, counts)
+                        }
+                    }
+                }
                 loadPanelsForPeer(profile, counts)
                 dispatch(Msg.Loading(false))
             }
@@ -197,9 +214,6 @@ internal class ProfileStoreFactory(
             return when (val result = client.getProfileTabCounts(peerId)) {
                 is Outcome.Ok -> {
                     dispatch(Msg.TabCounts(result.value))
-                    withContext(ioDispatcher) {
-                        sessionStore?.saveProfileTabCounts(peerId.value, result.value)
-                    }
                     result.value
                 }
 
@@ -281,8 +295,11 @@ internal class ProfileStoreFactory(
                             ),
                         )
                         if (reset) {
-                            withContext(ioDispatcher) {
-                                sessionStore?.saveProfileMedia(peerId.value, tab, page)
+                            val storagePeerId = resolvedStoragePeerId()
+                            if (storagePeerId != 0L) {
+                                withContext(ioDispatcher) {
+                                    sessionStore?.saveProfileMedia(storagePeerId, tab, page)
+                                }
                             }
                         }
                     }
@@ -312,14 +329,16 @@ internal class ProfileStoreFactory(
                         )
                         dispatch(Msg.MembersUnavailable(false))
                         if (reset) {
-                            withContext(ioDispatcher) {
-                                sessionStore?.saveProfileMembers(peerId.value, page)
+                            val storagePeerId = resolvedStoragePeerId()
+                            if (storagePeerId != 0L) {
+                                withContext(ioDispatcher) {
+                                    sessionStore?.saveProfileMembers(storagePeerId, page)
+                                }
                             }
                         }
                     }
 
                     is Outcome.Err -> {
-                        dispatch(Msg.MembersLoading(false))
                         // Hide the panel only when Telegram forbids the list, not on a blip.
                         if (reset && state().members.isEmpty() && isParticipantsHidden(result.telegramError)) {
                             dispatch(Msg.MembersUnavailable(true))
@@ -342,8 +361,11 @@ internal class ProfileStoreFactory(
                                 total = state().profile?.commonChatsCount ?: result.value.size,
                             ),
                         )
-                        withContext(ioDispatcher) {
-                            sessionStore?.saveProfileCommonChats(peerId.value, result.value)
+                        val storagePeerId = resolvedStoragePeerId()
+                        if (storagePeerId != 0L) {
+                            withContext(ioDispatcher) {
+                                sessionStore?.saveProfileCommonChats(storagePeerId, result.value)
+                            }
                         }
                     }
 
@@ -357,6 +379,22 @@ internal class ProfileStoreFactory(
     private object ReducerImpl : Reducer<ProfileStore.State, Msg> {
         override fun ProfileStore.State.reduce(msg: Msg): ProfileStore.State = when (msg) {
             is Msg.Loading -> copy(loading = msg.value)
+            is Msg.CachedHydrated -> copy(
+                profile = msg.profile,
+                error = null,
+                tabCounts = msg.tabCounts?.let { tabCounts.merge(it) } ?: tabCounts,
+                members = if (msg.hasMembers) msg.members else members,
+                membersTotal = when {
+                    !msg.hasMembers -> membersTotal
+                    msg.membersTotal > 0 -> msg.membersTotal
+                    else -> msg.members.size
+                },
+                membersEnd = if (msg.hasMembers) msg.membersEnd else membersEnd,
+                sharedMedia = if (msg.sharedMedia.isEmpty()) sharedMedia else sharedMedia + msg.sharedMedia,
+                sharedMediaError = null,
+                commonChats = if (msg.commonChats.isEmpty()) commonChats else msg.commonChats,
+                commonChatsCount = if (msg.commonChats.isEmpty()) commonChatsCount else maxOf(msg.commonChats.size, commonChatsCount),
+            ).withPanels()
             is Msg.ProfileLoaded -> copy(profile = msg.profile, error = null).withPanels()
             is Msg.Error -> copy(error = msg.value)
             is Msg.TabCounts -> copy(tabCounts = tabCounts.merge(msg.value)).withPanels()

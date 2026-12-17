@@ -83,9 +83,10 @@ internal fun messageMediaDisplayCacheKey(
 
 internal val LocalDisplayUpgradeOnline = staticCompositionLocalOf<Boolean?> { null }
 
+private val SafeVideoNameRegex = Regex("[^A-Za-z0-9._-]")
+
 @Composable
-private fun displayUpgradeOnline(): Boolean {
-    LocalDisplayUpgradeOnline.current?.let { return it }
+internal fun rememberDisplayUpgradeOnline(): Boolean {
     val manager =
         LocalContext.current.getSystemService(ConnectivityManager::class.java) ?: return true
     val initiallyOnline =
@@ -109,6 +110,12 @@ private fun displayUpgradeOnline(): Boolean {
         awaitDispose { manager.unregisterNetworkCallback(callback) }
     }
     return online
+}
+
+@Composable
+private fun displayUpgradeOnline(): Boolean {
+    LocalDisplayUpgradeOnline.current?.let { return it }
+    return rememberDisplayUpgradeOnline()
 }
 
 @Composable
@@ -185,19 +192,11 @@ fun MessageMedia(
     ) {
         mediaRepository?.inlineThumbJpeg(message)
     }
-    var thumbFile by remember(mediaRepository, thumbKey) {
-        mutableStateOf(mediaRepository?.cachedFile(thumbKey))
-    }
-    var currentDisplayFile by remember(mediaRepository, displayKey) {
-        mutableStateOf(displayKey?.let { mediaRepository?.cachedFile(it) })
-    }
-    var legacyDisplayFile by remember(mediaRepository, legacyDisplayKey) {
-        mutableStateOf(legacyDisplayKey?.let { mediaRepository?.cachedFile(it) })
-    }
+    var thumbFile by remember(mediaRepository, thumbKey) { mutableStateOf<File?>(null) }
+    var currentDisplayFile by remember(mediaRepository, displayKey) { mutableStateOf<File?>(null) }
+    var legacyDisplayFile by remember(mediaRepository, legacyDisplayKey) { mutableStateOf<File?>(null) }
     val displayFile = currentDisplayFile ?: legacyDisplayFile
-    var fullFile by remember(mediaRepository, fullKey) {
-        mutableStateOf(mediaRepository?.cachedFile(fullKey))
-    }
+    var fullFile by remember(mediaRepository, fullKey) { mutableStateOf<File?>(null) }
     val cacheGenerationFlow =
         remember(mediaRepository, thumbKey, displayKey, legacyDisplayKey, fullKey) {
             mediaRepository?.cacheGeneration(
@@ -231,21 +230,23 @@ fun MessageMedia(
     val pendingPlayback =
         LocalAudioMessagePlayback.current?.pendingId == "audio:" + message.id.chatId.value + ":" + message.id.id
     val requestFull = wantFull || userOwned || pendingPlayback
-    var previewFetchDone by remember(fullKey) {
-        mutableStateOf(displayFile != null || fullFile != null)
-    }
+    var previewFetchDone by remember(fullKey) { mutableStateOf(false) }
     var cacheInvalidation by remember(mediaRepository, fullKey) { mutableStateOf(0) }
     LaunchedEffect(
         mediaRepository, thumbKey, displayKey, legacyDisplayKey, fullKey, cacheGenerationFlow
     ) {
         val repo = mediaRepository ?: return@LaunchedEffect
 
-        fun reconcileCache() {
-            val thumb = repo.cachedFile(thumbKey)
-            val currentDisplay = displayKey?.let(repo::cachedFile)
-            val legacyDisplay = legacyDisplayKey?.let(repo::cachedFile)
+        suspend fun reconcileCache() {
+            val (thumb, currentDisplay, legacyDisplay, full) = withContext(Dispatchers.IO) {
+                arrayOf(
+                    repo.cachedFile(thumbKey),
+                    displayKey?.let(repo::cachedFile),
+                    legacyDisplayKey?.let(repo::cachedFile),
+                    repo.cachedFile(fullKey),
+                )
+            }
             val display = currentDisplay ?: legacyDisplay
-            val full = repo.cachedFile(fullKey)
             val lost =
                 (thumbFile != null && thumb == null) || ((currentDisplayFile != null || legacyDisplayFile != null) && display == null) || (fullFile != null && full == null)
             thumbFile = thumb
@@ -450,23 +451,31 @@ fun MessageMedia(
             null
         }
     }
-    val stickerBytes by produceState<ByteArray?>(
-        initialValue = null,
-        mediaRepository,
-        fullKey,
-        fullFile,
-        preview,
-        kind,
-    ) {
-        value = null
-        val file = fullFile ?: preview
-        if (file != null && (kind == "sticker_animated" || gzipFile(file))) {
-            value = withContext(Dispatchers.IO) {
-                org.monogram.core.ui.FileLeases.hold(file) {
-                    runCatching { file.readBytes() }.getOrNull()
+    val stickerBytes: ByteArray? = if (!sticker) {
+        null
+    } else {
+        produceState<ByteArray?>(
+            initialValue = null,
+            mediaRepository,
+            fullKey,
+            fullFile,
+            preview,
+            kind,
+        ) {
+            value = null
+            val file = fullFile ?: preview
+            if (file != null) {
+                value = withContext(Dispatchers.IO) {
+                    if (kind == "sticker_animated" || gzipFile(file)) {
+                        org.monogram.core.ui.FileLeases.hold(file) {
+                            runCatching { file.readBytes() }.getOrNull()
+                        }
+                    } else {
+                        null
+                    }
                 }
             }
-        }
+        }.value
     }
     when {
         kind == "webpage" -> {
@@ -619,9 +628,9 @@ fun MessageMedia(
             )
             val autoplayVideo = inlineVideo && mediaVisible
             LaunchedEffect(message.id, message.supportsStreaming, autoplayVideo, mediaVisible) {
-                if (kind != "video") return@LaunchedEffect
+                if (kind != "video" || !PerfLog.isEnabled()) return@LaunchedEffect
                 val name =
-                    message.fileName?.replace(Regex("[^A-Za-z0-9._-]"), "_")?.take(40).orEmpty()
+                    message.fileName?.replace(SafeVideoNameRegex, "_")?.take(40).orEmpty()
                 PerfLog.mark(
                     "stream:autoplay:$name:streaming=${message.supportsStreaming}:start=$autoplayVideo",
                     0L,

@@ -97,16 +97,8 @@ internal fun RichMessageContent(
     val blocks = preparedBlocks?.takeIf { it.isNotEmpty() }
         ?: rememberMessageBlocks(text, entities, parseMarkdown)
 
-    val selection = rememberSelectionState()
-    val hasTextSelection = selection.selectedTexts.any { it.isNotEmpty() }
-    LaunchedEffect(selectable) {
-        if (!selectable) selection.clear()
-    }
-    BackHandler(enabled = hasTextSelection) {
-        selection.clear()
-    }
-    SelectionContainer(state = selection, modifier = modifier) {
-        val body: @Composable () -> Unit = {
+    if (!selectable) {
+        DisableSelection {
             MessageRichBody(
                 text = text,
                 entities = entities,
@@ -123,7 +115,29 @@ internal fun RichMessageContent(
                 mediaRepository = mediaRepository,
             )
         }
-        if (selectable) body() else DisableSelection(content = body)
+        return
+    }
+    val selection = rememberSelectionState()
+    val hasTextSelection = selection.selectedTexts.any { it.isNotEmpty() }
+    BackHandler(enabled = hasTextSelection) {
+        selection.clear()
+    }
+    SelectionContainer(state = selection, modifier = modifier) {
+        MessageRichBody(
+            text = text,
+            entities = entities,
+            blocks = blocks,
+            contentColor = contentColor,
+            linkColor = linkColor,
+            revealSpoilers = revealSpoilers,
+            onSpoilerClick = onSpoilerClick,
+            selectAllNonce = selectAllNonce,
+            onSelectedText = onSelectedText,
+            onTextLayout = onTextLayout,
+            onOpenStickerPack = onOpenStickerPack,
+            hostMessage = hostMessage,
+            mediaRepository = mediaRepository,
+        )
     }
 }
 

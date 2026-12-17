@@ -15,9 +15,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -27,6 +29,9 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.monogram.core.common.TextToolsProviderConfig
 import org.monogram.core.common.TextToolsProviderSettings
 import org.monogram.core.ui.TextToolsSettings as TranslationPreferences
@@ -47,17 +52,25 @@ internal fun TextToolsSettings(
     modifier: Modifier = Modifier,
 ) {
     val accountId = component.activeAccountUserId
-    var saved by remember(accountId) {
-        mutableStateOf(
-            TextToolsProviderSettings.load(
-                accountId ?: 0
-            )
-        )
-    }
+    val scope = rememberCoroutineScope()
+    var saved by remember(accountId) { mutableStateOf(TextToolsProviderConfig()) }
+    var loaded by remember(accountId) { mutableStateOf(false) }
+    var saving by remember(accountId) { mutableStateOf(false) }
     var custom by rememberSaveable(accountId) { mutableStateOf(saved.isCustom) }
     var baseUrl by rememberSaveable(accountId) { mutableStateOf(saved.baseUrl) }
     var model by rememberSaveable(accountId) { mutableStateOf(saved.model) }
     var apiKey by remember(accountId) { mutableStateOf(saved.apiKey) }
+    LaunchedEffect(accountId) {
+        val loadedConfig = withContext(Dispatchers.IO) {
+            TextToolsProviderSettings.load(accountId ?: 0)
+        }
+        saved = loadedConfig
+        custom = loadedConfig.isCustom
+        baseUrl = loadedConfig.baseUrl
+        model = loadedConfig.model
+        apiKey = loadedConfig.apiKey
+        loaded = true
+    }
     var saveError by remember { mutableStateOf(false) }
     var savedNotice by remember { mutableStateOf(false) }
     var manualTranslation by remember { mutableStateOf(TranslationPreferences.manualTranslation()) }
@@ -85,7 +98,7 @@ internal fun TextToolsSettings(
         )
     val changed = config != saved
     val canSave =
-        accountId != null && changed && (!custom || (validUrl && model.isNotBlank() && apiKey.isNotBlank()))
+        loaded && !saving && accountId != null && changed && (!custom || (validUrl && model.isNotBlank() && apiKey.isNotBlank()))
 
     SettingsPageList(innerPadding = PaddingValues(0.dp), modifier = modifier) {
         item {
@@ -202,15 +215,19 @@ internal fun TextToolsSettings(
                         Button(
                             onClick = {
                                 val id = accountId ?: return@Button
-                                saveError = runCatching {
-                                    TextToolsProviderSettings.save(
-                                        id,
-                                        config
-                                    )
-                                }.isFailure
-                                if (!saveError) {
-                                    saved = config
-                                    savedNotice = true
+                                saving = true
+                                scope.launch {
+                                    val failed = runCatching {
+                                        withContext(Dispatchers.IO) {
+                                            TextToolsProviderSettings.save(id, config)
+                                        }
+                                    }.isFailure
+                                    saving = false
+                                    saveError = failed
+                                    if (!failed) {
+                                        saved = config
+                                        savedNotice = true
+                                    }
                                 }
                             },
                             enabled = canSave

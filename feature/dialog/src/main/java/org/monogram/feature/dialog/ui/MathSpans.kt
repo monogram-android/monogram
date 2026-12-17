@@ -72,7 +72,14 @@ internal fun MathAwareText(
         } else {
             val fromEntities = mathSpansFromEntities(renderedText, renderedEntities)
             val detected =
-                if (fromEntities.isEmpty()) markup.extractMath(renderedText) else emptyList()
+                if (fromEntities.isEmpty() && '$' in renderedText) {
+                    DialogRenderCache.extractedMath(renderedText)
+                        ?: markup.extractMath(renderedText).also {
+                            DialogRenderCache.putExtractedMath(renderedText, it)
+                        }
+                } else {
+                    emptyList()
+                }
             eligibleMathSpans(
                 renderedText,
                 fromEntities + detected,

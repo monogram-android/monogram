@@ -222,6 +222,12 @@ class MessageMergeTest {
             warmup.applyIncomingMessage(message)
             assertTrue(warmup.messages(message.id.chatId).isEmpty())
             assertEquals(null, warmup.chats().single().lastMessagePreview)
+
+            val newer = message.copy(id = MessageId(message.id.chatId, 8), date = 4L)
+            warmup.applyIncomingMessage(newer)
+            warmup.pruneExpiredCache(force = true)
+            warmup.applyIncomingMessage(message)
+            assertEquals(listOf(newer.id.id), warmup.messages(message.id.chatId).map { it.id.id })
         } finally {
             database.close()
             context.deleteDatabase(name)

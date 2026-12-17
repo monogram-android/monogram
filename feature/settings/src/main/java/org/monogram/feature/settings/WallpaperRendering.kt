@@ -130,20 +130,43 @@ private suspend fun drawWallpaperFill(canvas: Canvas, rgb: List<Int>, rotation: 
         return
     }
     // Static freeform fill; evaluate a small field and interpolate when drawing.
-    val positions = listOf(.8f to .1f, .35f to .25f, .2f to .9f, .65f to .75f)
+    val posX = floatArrayOf(.8f, .35f, .2f, .65f)
+    val posY = floatArrayOf(.1f, .25f, .9f, .75f)
+    val weights = FloatArray(colors.size)
+    val colorArray = colors.toIntArray()
     val pixels = IntArray(64 * 64)
     for (y in 0 until 64) {
         coroutineContext.ensureActive()
+        val cy = y / 64f - .5f
         for (x in 0 until 64) {
             val cx = x / 64f - .5f
-            val cy = y / 64f - .5f
             val theta = (.35f * hypot(cx, cy)).pow(2) * 6.4f
-            val px = (.5f + cx * cos(theta) - cy * sin(theta)).coerceIn(0f, 1f)
-            val py = (.5f + cx * sin(theta) + cy * cos(theta)).coerceIn(0f, 1f)
-            val weights = colors.indices.map { i -> max(0f, .9f - hypot(px - positions[i].first, py - positions[i].second)).pow(4) }
-            val total = weights.sum().coerceAtLeast(.0001f)
-            fun channel(shift: Int) = colors.indices.sumOf { i -> (((colors[i] shr shift) and 255) * weights[i] / total).toDouble() }.toInt().coerceIn(0, 255)
-            pixels[y * 64 + x] = Color.rgb(channel(16), channel(8), channel(0))
+            val sinT = sin(theta)
+            val cosT = cos(theta)
+            val px = (.5f + cx * cosT - cy * sinT).coerceIn(0f, 1f)
+            val py = (.5f + cx * sinT + cy * cosT).coerceIn(0f, 1f)
+            var total = 0f
+            for (i in colorArray.indices) {
+                val w = max(0f, .9f - hypot(px - posX[i], py - posY[i])).pow(4)
+                weights[i] = w
+                total += w
+            }
+            val norm = total.coerceAtLeast(.0001f)
+            var rSum = 0f
+            var gSum = 0f
+            var bSum = 0f
+            for (i in colorArray.indices) {
+                val c = colorArray[i]
+                val factor = weights[i] / norm
+                rSum += ((c shr 16) and 255) * factor
+                gSum += ((c shr 8) and 255) * factor
+                bSum += (c and 255) * factor
+            }
+            pixels[y * 64 + x] = Color.rgb(
+                rSum.toInt().coerceIn(0, 255),
+                gSum.toInt().coerceIn(0, 255),
+                bSum.toInt().coerceIn(0, 255),
+            )
         }
     }
     val fill = Bitmap.createBitmap(pixels, 64, 64, Bitmap.Config.ARGB_8888)

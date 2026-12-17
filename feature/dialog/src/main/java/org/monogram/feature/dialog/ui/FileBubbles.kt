@@ -296,7 +296,6 @@ internal fun AudioBubble(
     onLongPress: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val downloadedBytes by downloadProgress.collectAsStateWithLifecycle(initialValue = 0L)
     val context = LocalContext.current
     val session = remember(context) { MediaPlaybackHolder.session(context) }
     val playback = LocalAudioMessagePlayback.current
@@ -305,13 +304,16 @@ internal fun AudioBubble(
     val sourceFile = (session.current?.source as? MediaSource.Local)?.file.takeIf { active }
     val cachedFile = sourceFile ?: file
     val downloading = playback?.pendingId == mediaId || (loading && cachedFile == null)
+    val downloadedBytes =
+        if (downloading) {
+            downloadProgress.collectAsStateWithLifecycle(initialValue = 0L).value
+        } else {
+            0L
+        }
     val failedHere = playback?.failedId == mediaId || failed || (active && session.failed)
     val playing = active && session.playing
     val position = if (active) session.positionMs else 0L
     val duration = if (active) session.durationMs else (durationSeconds ?: 0) * 1000L
-    LaunchedEffect(cachedFile, voice) {
-        if (voice && cachedFile != null) preloadVoiceWaveform(cachedFile)
-    }
     val amplitudes by androidx.compose.runtime.produceState(emptyList(), cachedFile, voice) {
         if (voice && cachedFile != null) {
             value = org.monogram.core.ui.media.voiceWaveform(cachedFile)

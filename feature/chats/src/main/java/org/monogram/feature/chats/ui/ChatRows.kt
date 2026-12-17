@@ -46,10 +46,12 @@ import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -133,6 +135,10 @@ private val ChatMutedMarkSize = 16.dp
 private val ChatRowThumbSize = ChatRowMetrics.ThumbSize
 private val ChatRowSideInset = ChatRowMetrics.SideInset
 private val ChatRowCorner = ChatRowMetrics.Corner
+private val ChatRowShape = RoundedCornerShape(ChatRowCorner)
+private val ArchiveAvatarShape = RoundedCornerShape(18.dp)
+private val PinnedChipShape = RoundedCornerShape(8.dp)
+private val ChatThumbShape = RoundedCornerShape(12.dp)
 
 /** Localized labels for the chat-list rows, resolved once per screen. */
 @Immutable
@@ -234,7 +240,7 @@ internal fun ArchiveRow(
                 .padding(
                     horizontal = ChatRowSideInset,
                     vertical = ChatRowMetrics.ContainerPaddingV,
-                ).clip(RoundedCornerShape(ChatRowCorner))
+                ).clip(ChatRowShape)
                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
                 .clickable(onClick = onClick)
                 .padding(
@@ -247,7 +253,7 @@ internal fun ArchiveRow(
             modifier =
                 Modifier
                     .size(ChatRowAvatarSize)
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(ArchiveAvatarShape)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             contentAlignment = Alignment.Center,
         ) {
@@ -379,30 +385,30 @@ internal fun ChatRow(
                         size = ChatRowAvatarSize,
                     )
                 } else {
+                    val avatarFile =
+                        rememberChatAvatar(
+                            chat = chat,
+                            mediaRepository = mediaRepository,
+                        )
+                    val previewDemand = avatarFile == null && (!chat.photoKnown || chat.photoCacheKey != null)
                     PeerAvatar(
                         title = title,
                         size = ChatRowAvatarSize,
-                        imageFile =
-                            rememberChatAvatar(
-                                chat = chat,
-                                mediaRepository = mediaRepository,
-                            ),
+                        imageFile = avatarFile,
                         previewBytes =
-                            if (!chat.photoKnown || chat.photoCacheKey != null) {
-                                rememberStrippedPreview(
+                            rememberStrippedPreview(
+                                identity =
                                     Triple(
                                         mediaRepository,
                                         chat.id,
                                         chat.photoCacheKey,
                                     ),
-                                ) {
-                                    mediaRepository?.peerInlineThumbJpeg(
-                                        chat.id,
-                                        chat.photoCacheKey,
-                                    )
-                                }
-                            } else {
-                                null
+                                demand = previewDemand,
+                            ) {
+                                mediaRepository?.peerInlineThumbJpeg(
+                                    chat.id,
+                                    chat.photoCacheKey,
+                                )
                             },
                     )
                 }
@@ -720,6 +726,28 @@ private fun ChatPreviewLine(
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
         }
+    var animateTyping by remember(chat.id) { mutableStateOf(chat.typingAction != null) }
+    if (chat.typingAction != null) animateTyping = true
+    val resources = LocalResources.current
+    val serviceTemplate = remember(resources) { serviceMessageCatalog(resources) }
+    if (!animateTyping) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = ChatRowPreviewLineHeight)
+                    .clipToBounds(),
+        ) {
+            StaticChatPreviewRow(
+                row = chat,
+                bodyColor = bodyColor,
+                mediaRepository = mediaRepository,
+                texts = texts,
+                serviceTemplate = serviceTemplate,
+            )
+        }
+        return
+    }
     AnimatedContent(
         targetState = chat,
         transitionSpec = { liveActionTransition() },
@@ -751,52 +779,81 @@ private fun ChatPreviewLine(
                 )
             }
         } else {
-            val media = chatPreviewMedia(row.lastMessageMediaKind)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (thumbAvailable(row, media)) {
-                    LastMessageThumb(
-                        chat = row,
-                        mediaRepository = mediaRepository,
-                    )
-                } else if (media != null) {
-                    Icon(
-                        imageVector = media.icon,
-                        contentDescription = null,
-                        tint = bodyColor,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                val preview =
-                    formatPreviewText(
-                        chat = row,
-                        youLabel = texts.you,
-                        someoneLabel = texts.someone,
-                        mediaLabel = texts::mediaLabel,
-                        serviceTemplate = serviceMessageCatalog(LocalResources.current),
-                    )
-                val (sender, body) = splitPreviewSender(preview, texts.you)
-                if (sender != null) {
-                    Text(
-                        text = sender,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
-                }
-                Text(
-                    text = body,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = bodyColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            }
+            StaticChatPreviewRow(
+                row = row,
+                bodyColor = bodyColor,
+                mediaRepository = mediaRepository,
+                texts = texts,
+                serviceTemplate = serviceTemplate,
+            )
         }
+    }
+}
+
+@Composable
+private fun StaticChatPreviewRow(
+    row: Chat,
+    bodyColor: Color,
+    mediaRepository: MediaRepository?,
+    texts: ChatListTexts,
+    serviceTemplate: (String) -> String,
+) {
+    val media = chatPreviewMedia(row.lastMessageMediaKind)
+    val (sender, body) =
+        remember(
+            row.lastMessagePreview,
+            row.lastMessageMediaKind,
+            row.lastMessageOutgoing,
+            row.lastMessageSenderName,
+            row.isGroup,
+            row.isChannel,
+            texts,
+            serviceTemplate,
+        ) {
+            val preview =
+                formatPreviewText(
+                    chat = row,
+                    youLabel = texts.you,
+                    someoneLabel = texts.someone,
+                    mediaLabel = texts::mediaLabel,
+                    serviceTemplate = serviceTemplate,
+                )
+            splitPreviewSender(preview, texts.you)
+        }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (thumbAvailable(row, media)) {
+            LastMessageThumb(
+                chat = row,
+                mediaRepository = mediaRepository,
+            )
+        } else if (media != null) {
+            Icon(
+                imageVector = media.icon,
+                contentDescription = null,
+                tint = bodyColor,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        if (sender != null) {
+            Text(
+                text = sender,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+        Text(
+            text = body,
+            style = MaterialTheme.typography.bodyMedium,
+            color = bodyColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
@@ -818,7 +875,7 @@ private fun ChatTimeLabel(
         return
     }
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = PinnedChipShape,
         color = MaterialTheme.colorScheme.secondaryContainer,
         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
     ) {
@@ -871,7 +928,8 @@ private fun rememberChatAvatar(
     return rememberEnsuredFile(
         generation = rememberCacheGeneration(generation),
         identity = Triple(mediaRepository, chat.id, key),
-        demand = !MediaScrollGate.isScrolling(),
+        demand = true,
+        deferWhileScrolling = true,
         resolve = { mediaRepository.cachedSmallAvatar(key) },
         ensure = {
             when (val res = mediaRepository.ensureSmallAvatar(chat.id, key)) {
@@ -888,7 +946,7 @@ private fun ChatOnlineDot(
     modifier: Modifier,
 ) {
     if (chat.isChannel || chat.isGroup) return
-    val live by PeerPresence.flow(chat.id.value).collectAsState()
+    val live by PeerPresence.flow(chat.id.value).collectAsStateWithLifecycle()
     val status = live?.status ?: chat.peerStatus
     val statusAt = live?.statusAt ?: chat.peerStatusAt
     val now = rememberPeerStatusNow(status, statusAt)
@@ -908,7 +966,8 @@ private fun LastMessageThumb(
                     remember(mediaRepository, key) { mediaRepository?.cacheGeneration(key) },
                 ),
             identity = Triple(mediaRepository, chat.id.value, key),
-            demand = !MediaScrollGate.isScrolling(),
+            demand = true,
+            deferWhileScrolling = true,
             resolve = { mediaRepository?.cachedFile(key) },
             ensure = {
                 val repo = mediaRepository ?: return@rememberEnsuredFile null
@@ -934,8 +993,8 @@ private fun LastMessageThumb(
     val local = file ?: return
     val context = LocalContext.current
     val sizePx = with(LocalDensity.current) { ChatRowThumbSize.roundToPx() }
-    AsyncImage(
-        model =
+    val request =
+        remember(context, local, sizePx) {
             ImageRequest
                 .Builder(context)
                 .data(local)
@@ -943,13 +1002,16 @@ private fun LastMessageThumb(
                 .memoryCacheKey("${local.absolutePath}:${local.length()}:$sizePx")
                 .diskCacheKey("${local.absolutePath}:${local.length()}")
                 .crossfade(false)
-                .build(),
+                .build()
+        }
+    AsyncImage(
+        model = request,
         contentDescription = null,
         contentScale = ContentScale.Crop,
         modifier =
             Modifier
                 .size(ChatRowThumbSize)
-                .clip(RoundedCornerShape(12.dp)),
+                .clip(ChatThumbShape),
     )
 }
 

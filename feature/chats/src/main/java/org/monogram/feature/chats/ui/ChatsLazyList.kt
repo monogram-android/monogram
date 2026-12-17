@@ -435,6 +435,15 @@ internal fun ChatListItem(
         remember(onToggleRecipient, chat.id) {
             { onToggleRecipient(latestChat.value.id.value) }
         }
+    val pressHandler =
+        remember(onChatPress, chat.id, selectingRecipient) {
+            val press = onChatPress
+            if (press == null || selectingRecipient) {
+                null
+            } else {
+                { pressed: Boolean -> press(latestChat.value.id, pressed) }
+            }
+        }
     val recipientSelectable = recipientSelectionEnabled && canSelectRecipient
     Box {
         ChatRow(
@@ -451,9 +460,7 @@ internal fun ChatListItem(
             onAvatarClick = if (selectingRecipient) null else onOpenThisAvatar,
             modifier = modifier,
             onLongClick = if (selectingRecipient) null else onThisRowMenu,
-            onPress = onChatPress?.takeUnless { selectingRecipient }?.let { press ->
-                { pressed -> press(chat.id, pressed) }
-            },
+            onPress = pressHandler,
         )
         if (!selectingRecipient) {
             AppMenuPopup(

@@ -1,6 +1,5 @@
 package org.monogram.feature.profile.ui
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -53,6 +53,9 @@ internal fun ProfileInfoSection(
     val primary = MaterialTheme.colorScheme.primary
     val secondary = MaterialTheme.colorScheme.secondary
     val tertiary = MaterialTheme.colorScheme.tertiary
+    val phoneRaw = profile.phone?.takeIf { it.isNotBlank() }
+    val formattedPhone = remember(phoneRaw) { phoneRaw?.let(::formatProfilePhone) }
+    val phoneDetail = phoneRaw?.let { profilePhoneDetailLabel(it) }
     val rows = buildList {
         profile.username?.takeIf { it.isNotBlank() }?.let {
             add(
@@ -64,12 +67,12 @@ internal fun ProfileInfoSection(
                 ),
             )
         }
-        profile.phone?.takeIf { it.isNotBlank() }?.let { phone ->
+        if (formattedPhone != null) {
             add(
                 ProfileInfoRowData(
-                    value = formatProfilePhone(phone),
+                    value = formattedPhone,
                     label = stringResource(R.string.profile_phone_label),
-                    detail = profilePhoneDetailLabel(phone),
+                    detail = phoneDetail,
                     icon = Icons.Outlined.Phone,
                     color = secondary,
                 ),
@@ -100,9 +103,7 @@ internal fun ProfileInfoSection(
         modifier = Modifier.fillMaxWidth(),
     )
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(),
+        modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {

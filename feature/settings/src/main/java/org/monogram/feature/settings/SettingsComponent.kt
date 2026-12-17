@@ -125,20 +125,24 @@ class SettingsComponent(
 
     val updateState: StateFlow<AppUpdateState> =
         appUpdate?.state ?: MutableStateFlow(AppUpdateState.Idle)
-    private val notificationsStore = instanceKeeper.getStore("notifications") {
-        NotificationsStoreFactory(
-            storeFactory,
-            client,
-            notificationLocal,
-            pushRegistration,
-            warmup,
-        ).create()
+    private val notificationsStore by lazy {
+        instanceKeeper.getStore("notifications") {
+            NotificationsStoreFactory(
+                storeFactory,
+                client,
+                notificationLocal,
+                pushRegistration,
+                warmup,
+            ).create()
+        }
     }
-    val notifications: StateFlow<NotificationsStore.State> = notificationsStore.stateFlow
-    private val wallpaperStore = instanceKeeper.getStore("wallpapers") {
-        WallpaperStoreFactory(storeFactory) { WallpaperRepository(it, client) }.create()
+    val notifications: StateFlow<NotificationsStore.State> by lazy { notificationsStore.stateFlow }
+    private val wallpaperStore by lazy {
+        instanceKeeper.getStore("wallpapers") {
+            WallpaperStoreFactory(storeFactory) { WallpaperRepository(it, client) }.create()
+        }
     }
-    val wallpapers: StateFlow<WallpaperStore.State> = wallpaperStore.stateFlow
+    val wallpapers: StateFlow<WallpaperStore.State> by lazy { wallpaperStore.stateFlow }
 
     private val pageNavigation = StackNavigation<SettingsPage>()
 
@@ -197,6 +201,7 @@ class SettingsComponent(
     override suspend fun pingProxy(config: ProxyConfig) = client.pingProxy(config)
 
     fun onRefresh() = store.accept(SettingsStore.Intent.Refresh)
+    fun onRefreshCache() = store.accept(SettingsStore.Intent.RefreshCache)
     fun onOpenWallpapers(cacheDirectory: java.io.File) = wallpaperStore.accept(
         WallpaperStore.Intent.Open(
             java.io.File(cacheDirectory, "wallpapers/${state.value.profile?.id?.value ?: 0L}"),
@@ -212,7 +217,7 @@ class SettingsComponent(
     fun onClearChatCache(chatId: Long) = store.accept(SettingsStore.Intent.ClearChatCache(chatId))
     fun onClearKinds(kinds: Set<String>) = store.accept(SettingsStore.Intent.ClearKinds(kinds))
     fun onCacheLimit(directory: java.io.File, limit: MediaCacheLimit) {
-        MediaCacheLimitStore.write(directory, limit)
+        scope.launch(Dispatchers.IO) { MediaCacheLimitStore.write(directory, limit) }
         mediaRepository?.setCacheLimit(limit.bytes)
     }
 
@@ -223,7 +228,10 @@ class SettingsComponent(
     fun onInstallUpdate() = appUpdate?.installUpdate()
     fun onExportDebugStats() = store.accept(SettingsStore.Intent.ExportDebugStats)
     fun onClearDebugStats() = store.accept(SettingsStore.Intent.ClearDebugStats)
-    fun openPage(page: SettingsPage) = pageNavigation.pushNew(page)
+    fun openPage(page: SettingsPage) {
+        if (page == SettingsPage.Data) onRefreshCache()
+        pageNavigation.pushNew(page)
+    }
     fun popPage() {
         if (pageBackHandler?.invoke() == true) return
         if (pages.value.backStack.isEmpty()) onBack() else pageNavigation.pop()

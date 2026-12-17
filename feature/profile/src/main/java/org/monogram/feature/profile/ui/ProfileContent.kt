@@ -1,7 +1,6 @@
 package org.monogram.feature.profile.ui
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -21,7 +20,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -36,9 +35,11 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.monogram.core.common.Outcome
 import org.monogram.core.models.Message
@@ -57,8 +58,7 @@ import org.monogram.network.http.MediaRepository
 import org.monogram.network.http.peerPhotoSmallCacheKey
 
 private val ProfileAtTopTolerance = 12
-private const val ProfileAvatarCollapsedScale = 0.82f
-private const val ProfilePullRefreshGraceMillis = 700L
+private const val ProfileAvatarPullRefreshGraceMillis = 700L
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -66,7 +66,7 @@ fun ProfileContent(
     component: ProfileComponent,
     modifier: Modifier = Modifier,
 ) {
-    val state by component.state.collectAsState()
+    val state by component.state.collectAsStateWithLifecycle()
     val profile = state.profile
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -94,10 +94,10 @@ fun ProfileContent(
     var pullRefreshing by remember { mutableStateOf(false) }
     LaunchedEffect(pullRefreshing) {
         if (!pullRefreshing) return@LaunchedEffect
-        val started = withTimeoutOrNull(ProfilePullRefreshGraceMillis) {
-            snapshotFlow { state.loading }.first { it }
+        val started = withTimeoutOrNull(ProfileAvatarPullRefreshGraceMillis) {
+            snapshotFlow { component.state.value.loading }.first { it }
         } != null
-        if (started) snapshotFlow { state.loading }.first { !it }
+        if (started) snapshotFlow { component.state.value.loading }.first { !it }
         pullRefreshing = false
     }
 
@@ -107,11 +107,6 @@ fun ProfileContent(
             listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= ProfileAtTopTolerance
         }
     }
-    val avatarScale by animateFloatAsState(
-        targetValue = if (atTop) 1f else ProfileAvatarCollapsedScale,
-        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
-        label = "profileAvatarScale",
-    )
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -168,7 +163,7 @@ fun ProfileContent(
                                     avatarFile = avatarFile,
                                     avatarState = avatar,
                                     avatarGeneration = avatarAttempt,
-                                    avatarScale = avatarScale,
+                                    avatarCollapsed = !atTop,
                                     mediaRepository = component.mediaRepository,
                                     onOpenAvatar = { showAvatar = true },
                                     onRetryAvatar = { avatarAttempt++ },
@@ -264,16 +259,15 @@ private fun rememberProfileAvatar(
         val key = peerAvatarCacheKey(peer, cacheKey)
         val smallKey = peerPhotoSmallCacheKey(key)
 
-        fun showCachedFull(): Boolean {
-            val full = repo.cachedFile(key)
-            if (full == null) return false
+        suspend fun showCachedFull(): Boolean {
+            val full = withContext(Dispatchers.IO) { repo.cachedFile(key) } ?: return false
             state = ProfileAvatar.Ready(full)
             return true
         }
         if (showCachedFull()) return@LaunchedEffect
         repeat(3) { attempt ->
             if (showCachedFull()) return@LaunchedEffect
-            repo.cachedFile(smallKey)?.let { state = ProfileAvatar.Ready(it) } ?: run {
+            withContext(Dispatchers.IO) { repo.cachedFile(smallKey) }?.let { state = ProfileAvatar.Ready(it) } ?: run {
                 state = ProfileAvatar.Loading
             }
             when (repo.ensureLocalAvatar(
@@ -281,7 +275,7 @@ private fun rememberProfileAvatar(
             )) {
                 is Outcome.Ok -> {
                     if (showCachedFull()) return@LaunchedEffect
-                    repo.cachedFile(smallKey)?.let {
+                    withContext(Dispatchers.IO) { repo.cachedFile(smallKey) }?.let {
                         state = ProfileAvatar.Ready(it)
                         return@LaunchedEffect
                     }

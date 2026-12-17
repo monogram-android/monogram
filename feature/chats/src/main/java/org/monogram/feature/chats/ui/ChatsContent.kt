@@ -184,13 +184,16 @@ fun ChatsContent(
     }
     val startupDraws = remember(component) { BooleanArray(2) }
     var proxyStatus by remember { mutableStateOf(component.proxyConnectionStatus()) }
-    LaunchedEffect(component, listActive) {
-        while (isActive) {
-            proxyStatus = component.proxyConnectionStatus()
-            delay(750)
+    LaunchedEffect(component, lifecycle, listActive) {
+        if (!listActive) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                proxyStatus = component.proxyConnectionStatus()
+                delay(750)
+            }
         }
     }
-    val appearance by AppearanceSettings.state.collectAsState()
+    val appearance by AppearanceSettings.state.collectAsStateWithLifecycle()
     val cancelSelection by rememberUpdatedState(onCancelSelection)
     DisposableEffect(component, selectingRecipient, listActive) {
         val callback =
@@ -232,14 +235,15 @@ fun ChatsContent(
     val homeFolderId = selectedFolderId.takeUnless { it == ARCHIVE_FOLDER_ID }
     val viewingArchive = archiveOpen || selectedFolderId == ARCHIVE_FOLDER_ID
     val selectFolder: (Int?) -> Unit = { id ->
+        val activeList = primaryListState ?: listState
         val next =
             onFolderChipClick(
                 selectedId = homeFolderId,
                 tappedId = id,
                 currentScroll =
                     FolderListScroll(
-                        index = listState.firstVisibleItemIndex,
-                        offset = listState.firstVisibleItemScrollOffset,
+                        index = activeList.firstVisibleItemIndex,
+                        offset = activeList.firstVisibleItemScrollOffset,
                     ),
                 saved = folderScroll,
             )
@@ -562,6 +566,21 @@ fun ChatsContent(
                         },
                     )
                 } else {
+                    val rawAccounts by component.accountMenuItems.collectAsStateWithLifecycle()
+                    val fallbackResources = androidx.compose.ui.platform.LocalResources.current
+                    val resolvedAccounts = remember(rawAccounts, state.self, fallbackResources) {
+                        val self = state.self
+                        rawAccounts.orEmpty().map { account ->
+                            self
+                                ?.takeIf {
+                                    account.active && account.title ==
+                                        fallbackResources.getString(
+                                            R.string.chats_account_fallback,
+                                            account.userId,
+                                        ) && it.id.value == account.userId && it.title.isNotBlank()
+                                }?.let { account.copy(title = it.title) } ?: account
+                        }
+                    }
                     ChatsTopBar(
                         atTop = atTop,
                         brandTitle = if (archive) archiveLabel else brandLabel,
@@ -608,17 +627,7 @@ fun ChatsContent(
                         settingsLabel = stringResource(R.string.chats_settings),
                         markAllReadLabel = markAllReadLabel,
                         markAllReadEnabled = markAllIds.isNotEmpty(),
-                        accountMenuItems =
-                            component.accountMenuItems.collectAsStateWithLifecycle().value.orEmpty().map { account ->
-                                state.self
-                                    ?.takeIf {
-                                        account.active && account.title ==
-                                            stringResource(
-                                                R.string.chats_account_fallback,
-                                                account.userId,
-                                            ) && it.id.value == account.userId && it.title.isNotBlank()
-                                    }?.let { account.copy(title = it.title) } ?: account
-                            },
+                        accountMenuItems = resolvedAccounts,
                         onSwitchAccount = component::switchAccount,
                         onAddAccount = component::addAccount,
                         accountMenuLabel = stringResource(R.string.chats_accounts),
@@ -780,7 +789,7 @@ fun ChatsContent(
                                 searchChatsLabel = searchGlobalChatsLabel,
                                 searchMessagesLabel = searchMessagesLabel,
                                 searchRetryLabel = searchRetryLabel,
-                                listedChats = state.chats,
+                                listedChats = if (state.query.isNotBlank()) state.chats else emptyList(),
                                 onOpenSearchMessage = stableOpenSearchMessage,
                                 onRetrySearch = stableRetrySearch,
                             )
@@ -897,7 +906,7 @@ fun ChatsContent(
                                     searchChatsLabel = searchGlobalChatsLabel,
                                     searchMessagesLabel = searchMessagesLabel,
                                     searchRetryLabel = searchRetryLabel,
-                                    listedChats = state.chats,
+                                    listedChats = if (state.query.isNotBlank()) state.chats else emptyList(),
                                     onOpenSearchMessage = stableOpenSearchMessage,
                                     onRetrySearch = stableRetrySearch,
                                 )
@@ -1257,9 +1266,13 @@ internal fun FolderEmptyState(
 }
 
 @Composable
-private fun listMotionEnabled(): Boolean =
-    android.provider.Settings.Global.getFloat(
-        LocalContext.current.contentResolver,
-        android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
-        1f,
-    ) > 0f
+private fun listMotionEnabled(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        android.provider.Settings.Global.getFloat(
+            context.contentResolver,
+            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f,
+        ) > 0f
+    }
+}

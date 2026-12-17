@@ -45,6 +45,35 @@ internal object DialogReducer : Reducer<DialogStore.State, Msg> {
         is Msg.IsChannel -> copy(isChannel = msg.value)
         is Msg.IsBot -> copy(isBot = msg.value)
         is Msg.IsForum -> copy(isForum = msg.value)
+        is Msg.CachedChatMeta -> {
+            val nextRights = msg.rights
+            copy(
+                title = msg.title ?: title,
+                isSelf = msg.isSelf,
+                isGroup = msg.isGroup,
+                isChannel = msg.isChannel,
+                isBot = msg.isBot ?: isBot,
+                isForum = msg.isForum,
+                accessKnown = if (nextRights != null) true else accessKnown,
+                left = nextRights?.left ?: left,
+                canView = nextRights?.canView ?: canView,
+                canSendPlain = nextRights?.canSendPlain ?: canSendPlain,
+                canSendPhotos = nextRights?.canSendPhotos ?: canSendPhotos,
+                canSendPolls = nextRights?.canSendPolls ?: canSendPolls,
+                canForward = nextRights?.canForward ?: canForward,
+                canDeleteOthers = nextRights?.canDeleteOthers ?: canDeleteOthers,
+                canManageTopics = nextRights?.canManageTopics ?: canManageTopics,
+                muted = msg.muted ?: muted,
+                unreadCount = msg.unreadCount ?: unreadCount,
+                readInboxMaxId = msg.readInboxMaxId ?: readInboxMaxId,
+                readOutboxMaxId = msg.readOutboxMaxId ?: readOutboxMaxId,
+                peerStatus = msg.peerStatus,
+                peerStatusAt = msg.peerStatusAt,
+                emojiStatusDocumentId = msg.emojiStatusDocumentId,
+                photoCacheKey = msg.photoCacheKey,
+                anchorMessageId = msg.anchorMessageId ?: anchorMessageId,
+            )
+        }
         is Msg.Senders -> copy(senders = senders + msg.value)
         is Msg.SenderTags -> copy(senderTags = msg.value)
         is Msg.CloudDraftRestored -> {

@@ -128,24 +128,21 @@ fun FolderChipRow(
                 }
             }
         }
+        val resolvedEdgeFadeColor = if (edgeFadeColor == Color.Unspecified) {
+            MaterialTheme.colorScheme.surface
+        } else {
+            edgeFadeColor
+        }
+        val edgeFadeBrush = remember(resolvedEdgeFadeColor) {
+            Brush.horizontalGradient(listOf(Color.Transparent, resolvedEdgeFadeColor))
+        }
         Box(modifier = Modifier.matchParentSize()) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight()
                     .width(20.dp)
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(
-                                Color.Transparent,
-                                if (edgeFadeColor == Color.Unspecified) {
-                                    MaterialTheme.colorScheme.surface
-                                } else {
-                                    edgeFadeColor
-                                },
-                            ),
-                        ),
-                    ),
+                    .background(edgeFadeBrush),
             )
         }
     }

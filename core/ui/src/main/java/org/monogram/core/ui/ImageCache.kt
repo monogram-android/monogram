@@ -3,6 +3,7 @@ package org.monogram.core.ui
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import coil.Coil
 import coil.EventListener
@@ -38,7 +39,7 @@ object ImageCache {
             val app = context.applicationContext
             accountFilesDir = app.filesDir
             ImageLoader.Builder(app)
-                .memoryCache { MemoryCache.Builder(app).maxSizePercent(0.05).build() }.diskCache {
+                .memoryCache { MemoryCache.Builder(app).maxSizePercent(0.15).build() }.diskCache {
                     DiskCache.Builder().directory(accountDiskDir(app.filesDir, root))
                         .maxSizeBytes(MAX_DISK_BYTES).build()
                 }.respectCacheHeaders(false).components { add(VideoFrameDecoder.Factory()) }
@@ -48,7 +49,8 @@ object ImageCache {
     @Suppress("DEPRECATION")
     @Composable
     fun AccountScope(root: File, content: @Composable () -> Unit) {
-        val loader = accountLoader(LocalContext.current, root)
+        val context = LocalContext.current
+        val loader = remember(context, root) { accountLoader(context, root) }
         CompositionLocalProvider(LocalImageLoader provides loader, content = content)
     }
 

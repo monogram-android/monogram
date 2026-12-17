@@ -3,7 +3,6 @@ package org.monogram.feature.settings.ui
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -57,6 +56,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -110,7 +110,6 @@ internal fun LazyListScope.appearanceItems(
                     .fillMaxWidth()
                     .padding(start = 16.dp, end = 16.dp, top = 16.dp)
                     .heightIn(min = 180.dp)
-                    .animateContentSize()
                     .clickable(onClick = onOpenWallpaper),
                 messageTextSize = appearance.messageTextSize,
                 lineSpacing = appearance.lineSpacing,
@@ -317,34 +316,20 @@ private fun SettingsCardDivider() {
 @Composable
 private fun MessageTextSizeRow(appearance: AppearanceState) {
     val sizeTitle = stringResource(R.string.settings_message_text_size)
-    val sizeLabel = stringResource(
-        R.string.settings_message_text_size_value,
-        appearance.messageTextSize,
-    )
     val spacingTitle = stringResource(R.string.settings_line_spacing)
-    val spacingPercent = (appearance.lineSpacing * 100f).toInt()
     val defaultLabel = stringResource(R.string.settings_line_spacing_default)
-    val spacingLabel = if (spacingPercent == 100) {
-        defaultLabel
-    } else {
-        stringResource(R.string.settings_line_spacing_value, spacingPercent)
-    }
     val letterTitle = stringResource(R.string.settings_letter_spacing)
-    val letterHundredths = (appearance.letterSpacing * 100f).toInt()
-    val letterLabel = if (letterHundredths == 0) {
-        defaultLabel
-    } else {
-        stringResource(R.string.settings_letter_spacing_value, letterHundredths)
-    }
     Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 12.dp)) {
         TypographySliderRow(
             icon = Icons.Outlined.FormatSize,
             title = sizeTitle,
-            valueLabel = sizeLabel,
+            formatLabel = { value ->
+                stringResource(R.string.settings_message_text_size_value, value.toInt())
+            },
             value = appearance.messageTextSize.toFloat(),
             valueRange = AppearanceSettings.MIN_MESSAGE_TEXT_SIZE.toFloat()..AppearanceSettings.MAX_MESSAGE_TEXT_SIZE.toFloat(),
             steps = AppearanceSettings.MAX_MESSAGE_TEXT_SIZE - AppearanceSettings.MIN_MESSAGE_TEXT_SIZE - 1,
-            onValueChange = { AppearanceSettings.setMessageTextSize(it.toInt()) },
+            onCommit = { AppearanceSettings.setMessageTextSize(it.toInt()) },
             isDefault = appearance.messageTextSize == AppearanceSettings.DEFAULT_MESSAGE_TEXT_SIZE,
             resetLabel = stringResource(R.string.settings_reset_control, sizeTitle),
             onReset = { AppearanceSettings.setMessageTextSize(AppearanceSettings.DEFAULT_MESSAGE_TEXT_SIZE) },
@@ -352,11 +337,15 @@ private fun MessageTextSizeRow(appearance: AppearanceState) {
         TypographySliderRow(
             icon = Icons.Outlined.FormatLineSpacing,
             title = spacingTitle,
-            valueLabel = spacingLabel,
+            formatLabel = { value ->
+                val spacingPercent = (value * 100f).toInt()
+                if (spacingPercent == 100) defaultLabel
+                else stringResource(R.string.settings_line_spacing_value, spacingPercent)
+            },
             value = appearance.lineSpacing,
             valueRange = AppearanceSettings.MIN_LINE_SPACING..AppearanceSettings.MAX_LINE_SPACING,
             steps = ((AppearanceSettings.MAX_LINE_SPACING - AppearanceSettings.MIN_LINE_SPACING) / 0.05f).toInt() - 1,
-            onValueChange = AppearanceSettings::setLineSpacing,
+            onCommit = AppearanceSettings::setLineSpacing,
             isDefault = appearance.lineSpacing == AppearanceSettings.DEFAULT_LINE_SPACING,
             resetLabel = stringResource(R.string.settings_reset_control, spacingTitle),
             onReset = { AppearanceSettings.setLineSpacing(AppearanceSettings.DEFAULT_LINE_SPACING) },
@@ -364,11 +353,15 @@ private fun MessageTextSizeRow(appearance: AppearanceState) {
         TypographySliderRow(
             icon = Icons.Outlined.TextFields,
             title = letterTitle,
-            valueLabel = letterLabel,
+            formatLabel = { value ->
+                val letterHundredths = (value * 100f).toInt()
+                if (letterHundredths == 0) defaultLabel
+                else stringResource(R.string.settings_letter_spacing_value, letterHundredths)
+            },
             value = appearance.letterSpacing,
             valueRange = AppearanceSettings.MIN_LETTER_SPACING..AppearanceSettings.MAX_LETTER_SPACING,
             steps = ((AppearanceSettings.MAX_LETTER_SPACING - AppearanceSettings.MIN_LETTER_SPACING) / 0.01f).toInt() - 1,
-            onValueChange = AppearanceSettings::setLetterSpacing,
+            onCommit = AppearanceSettings::setLetterSpacing,
             isDefault = appearance.letterSpacing == AppearanceSettings.DEFAULT_LETTER_SPACING,
             resetLabel = stringResource(R.string.settings_reset_control, letterTitle),
             onReset = {
@@ -382,15 +375,17 @@ private fun MessageTextSizeRow(appearance: AppearanceState) {
 private fun TypographySliderRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     title: String,
-    valueLabel: String,
+    formatLabel: @Composable (Float) -> String,
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
     steps: Int,
-    onValueChange: (Float) -> Unit,
+    onCommit: (Float) -> Unit,
     isDefault: Boolean,
     resetLabel: String,
     onReset: () -> Unit,
 ) {
+    var draft by remember(value) { mutableFloatStateOf(value) }
+    val valueLabel = formatLabel(draft)
     Column {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -424,8 +419,9 @@ private fun TypographySliderRow(
             }
         }
         Slider(
-            value = value,
-            onValueChange = onValueChange,
+            value = draft,
+            onValueChange = { draft = it },
+            onValueChangeFinished = { onCommit(draft) },
             valueRange = valueRange,
             steps = steps,
             modifier = Modifier.semantics { contentDescription = "$title, $valueLabel" },
@@ -653,8 +649,7 @@ private fun ChatListPreview(
         shape = MaterialTheme.shapes.large,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-            .animateContentSize(),
+            .padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
         Row(
             Modifier

@@ -160,11 +160,11 @@ fun ChatListSkeleton(
         }
         Column(modifier = Modifier.fillMaxWidth()) {
             repeat(rows) { index ->
-                val t = ((progress.value * (rows + 3) - index) / 3.5f).coerceIn(0f, 1f)
                 ChatRowSkeleton(
                     showAvatar = showAvatar,
                     showBadge = showBadge,
                     modifier = Modifier.graphicsLayer {
+                        val t = ((progress.value * (rows + 3) - index) / 3.5f).coerceIn(0f, 1f)
                         alpha = t
                         translationY = (1f - t) * slidePx
                     },

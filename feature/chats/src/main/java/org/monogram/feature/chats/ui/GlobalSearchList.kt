@@ -69,7 +69,7 @@ internal fun LazyListScope.globalSearchSections(
             key = { "search-people-${it.id.value}" },
             contentType = { "search-peer" },
         ) { peer ->
-            val chat = peer.toChat()
+            val chat = androidx.compose.runtime.remember(peer) { peer.toChat() }
             SearchResultRow(
                 chat = chat,
                 selected = chat.id.value == selectedChatId,
@@ -98,7 +98,7 @@ internal fun LazyListScope.globalSearchSections(
             key = { "search-chats-${it.id.value}" },
             contentType = { "search-peer" },
         ) { peer ->
-            val chat = peer.toChat()
+            val chat = androidx.compose.runtime.remember(peer) { peer.toChat() }
             SearchResultRow(
                 chat = chat,
                 selected = chat.id.value == selectedChatId,
@@ -127,8 +127,13 @@ internal fun LazyListScope.globalSearchSections(
             key = { "search-msg-${it.id.chatId.value}-${it.id.id}" },
             contentType = { "search-message" },
         ) { message ->
-            val title = titleForSearchMessage(message, listedChats, people, foundChats)
-            val chat = message.toSearchChat(title)
+            val title = androidx.compose.runtime.remember(message.id.chatId, listedChats, people, foundChats) {
+                titleForSearchMessage(message, listedChats, people, foundChats)
+            }
+            val chat = androidx.compose.runtime.remember(message, title) { message.toSearchChat(title) }
+            val onClick = androidx.compose.runtime.remember(onOpenMessage, message) {
+                { _: PeerId -> onOpenMessage(message) }
+            }
             SearchResultRow(
                 chat = chat,
                 selected = false,
@@ -143,7 +148,7 @@ internal fun LazyListScope.globalSearchSections(
                 showReadStatus = showReadStatus,
                 openAvatarsInProfile = openAvatarsInProfile,
                 texts = texts,
-                onOpenChat = { onOpenMessage(message) },
+                onOpenChat = onClick,
                 onOpenAvatar = onOpenAvatar,
             )
         }

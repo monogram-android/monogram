@@ -124,18 +124,18 @@ fun RootContent(
     val stack by component.stack.subscribeAsState()
     AudioMessagePlaybackScope(
         enabled = !stack.active.instance.isSignedOut(),
-    ) { togglePlayback -> RootPlaybackContent(component, modifier, togglePlayback) }
+    ) { togglePlayback -> RootPlaybackContent(component, stack, modifier, togglePlayback) }
 }
 
 @Composable
 @OptIn(ExperimentalDecomposeApi::class, FaultyDecomposeApi::class)
 private fun RootPlaybackContent(
     component: RootComponent,
+    currentStack: com.arkivanov.decompose.router.stack.ChildStack<RootComponent.Config, RootComponent.Child>,
     modifier: Modifier,
     togglePlayback: () -> Unit,
 ) {
     RecompositionProbe("AppRoot")
-    val currentStack by component.stack.subscribeAsState()
     val playbackContext = LocalContext.current
     val playbackSession = remember(playbackContext) { MediaPlaybackHolder.session(playbackContext) }
     val authenticated = !currentStack.active.instance.isSignedOut()
@@ -540,18 +540,11 @@ private fun RootPlaybackContent(
                                 }
 
                                 is RootComponent.Child.Settings -> {
-                                    val accounts by component.accountMenuItems.collectAsStateWithLifecycle()
-                                    if (accounts == null) {
-                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                            CircularProgressIndicator()
-                                        }
-                                    } else {
-                                        SettingsContent(
-                                            component = instance.component,
-                                            gestureDispatcher = gestureDispatcher,
-                                            folders = rememberSettingsFolderHost(instance.folders),
-                                        )
-                                    }
+                                    SettingsContent(
+                                        component = instance.component,
+                                        gestureDispatcher = gestureDispatcher,
+                                        folders = rememberSettingsFolderHost(instance.folders),
+                                    )
                                 }
                             }
                         }
@@ -723,12 +716,21 @@ private fun HomeContent(
     recipient: RecipientPickerComponent?,
 ) {
     val foldersState = collectWhenActive(component.folders.state, listActive)
-    val chatsState = collectWhenActive(component.chats.state, listActive)
     val selection = recipient?.state?.collectAsStateWithLifecycle()?.value
     val focusManager = LocalFocusManager.current
     LaunchedEffect(recipient) { focusManager.clearFocus() }
     LaunchedEffect(recipient, selection?.done) {
         if (selection?.done == true) recipient.onClose()
+    }
+    val onCancelSelection = remember(recipient) { { recipient?.onClose(); Unit } }
+    val onToggleRecipient = remember(recipient) { { id: Long -> recipient?.onToggle(id); Unit } }
+    val canSelectRecipient = remember(recipient, component) {
+        { chat: org.monogram.core.models.Chat ->
+            chat.canSelectAsForwardRecipient(
+                requiresPhotos = recipient?.request?.needsPhotoSendRight == true,
+                selfPeerId = component.chats.state.value.self?.id,
+            )
+        }
     }
     ChatsContent(
         component = component.chats,
@@ -736,16 +738,11 @@ private fun HomeContent(
         selectedChatId = selectedChatId,
         listActive = listActive,
         selectingRecipient = recipient != null,
-        onCancelSelection = { recipient?.onClose() },
+        onCancelSelection = onCancelSelection,
         recipientIds = selection?.selected.orEmpty(),
         recipientSelectionEnabled = selection?.started != true,
-        canSelectRecipient = { chat ->
-            chat.canSelectAsForwardRecipient(
-                requiresPhotos = recipient?.request?.needsPhotoSendRight == true,
-                selfPeerId = chatsState.self?.id,
-            )
-        },
-        onToggleRecipient = { id -> recipient?.onToggle(id) },
+        canSelectRecipient = canSelectRecipient,
+        onToggleRecipient = onToggleRecipient,
         selectionBottomBar = {
             if (recipient != null && selection != null) RecipientSelectionBar(recipient, selection)
         },

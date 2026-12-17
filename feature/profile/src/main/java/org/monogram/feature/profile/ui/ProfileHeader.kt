@@ -1,6 +1,6 @@
 package org.monogram.feature.profile.ui
 
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,14 +60,16 @@ import org.monogram.network.http.MediaRepository
 
 private val ProfileAvatarSize = 112.dp
 private val ProfileAvatarLoadingSize = 44.dp
+private const val ProfileAvatarCollapsedScale = 0.82f
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun ProfileHeader(
     profile: Profile,
     avatarFile: java.io.File?,
     avatarState: ProfileAvatar,
     avatarGeneration: Int,
-    avatarScale: Float,
+    avatarCollapsed: Boolean,
     mediaRepository: MediaRepository?,
     onOpenAvatar: () -> Unit,
     onRetryAvatar: () -> Unit,
@@ -80,18 +82,22 @@ internal fun ProfileHeader(
 ) {
     val copied = stringResource(R.string.profile_copied)
     val copiedValue = stringResource(R.string.profile_copied_value)
+    val avatarScale = animateFloatAsState(
+        targetValue = if (avatarCollapsed) ProfileAvatarCollapsedScale else 1f,
+        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+        label = "profileAvatarScale",
+    )
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .animateContentSize(),
+        modifier = modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
             modifier = Modifier
                 .size(ProfileAvatarSize)
                 .graphicsLayer {
-                    scaleX = avatarScale
-                    scaleY = avatarScale
+                    val scale = avatarScale.value
+                    scaleX = scale
+                    scaleY = scale
                 }
                 .clip(CircleShape)
                 .clickable { onOpenAvatar() },
@@ -102,9 +108,8 @@ internal fun ProfileHeader(
                 size = ProfileAvatarSize,
                 imageFile = avatarFile,
                 previewBytes = rememberStrippedPreview(
-                    Triple(
-                        mediaRepository, profile.id, profile.avatarCacheKey
-                    )
+                    identity = Triple(mediaRepository, profile.id, profile.avatarCacheKey),
+                    demand = avatarFile == null && profile.avatarCacheKey != null,
                 ) {
                     profile.avatarCacheKey?.let {
                         mediaRepository?.peerInlineThumbJpeg(
@@ -279,8 +284,7 @@ private fun ProfileStats(profile: Profile) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 12.dp)
-            .animateContentSize(),
+            .padding(bottom = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items.forEach { (value, label) ->

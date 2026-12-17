@@ -7,11 +7,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import org.monogram.core.ui.components.MediaScrollGate
 import java.io.File
 
 /** Reads a media cache generation at the point of use. */
@@ -34,13 +37,13 @@ fun rememberStrippedPreview(
     var cached by remember(identity) { mutableStateOf<ByteArray?>(null) }
     LaunchedEffect(identity, demand) {
         if (!demand) return@LaunchedEffect
-        repeat(8) { attempt ->
+        repeat(4) { attempt ->
             val peeked = withContext(Dispatchers.IO) { load() }?.takeIf { it.isNotEmpty() }
             if (peeked != null) {
                 cached = peeked
                 return@LaunchedEffect
             }
-            if (attempt < 7) delay(250L * (attempt + 1))
+            if (attempt < 3) delay(250L * (attempt + 1))
         }
     }
     return cached
@@ -76,12 +79,22 @@ fun rememberEnsuredFile(
     resolve: () -> File?,
     ensure: suspend () -> File?,
     demand: Boolean = true,
+    deferWhileScrolling: Boolean = false,
 ): File? {
     var file by remember(identity) { mutableStateOf<File?>(null) }
-    LaunchedEffect(identity, generation, demand) {
+    LaunchedEffect(identity, generation, demand, deferWhileScrolling) {
+        val resolved = withContext(Dispatchers.IO) { resolve() }
+        if (resolved != null) {
+            file = resolved
+            return@LaunchedEffect
+        }
+        if (!demand) return@LaunchedEffect
+        if (deferWhileScrolling) {
+            snapshotFlow { !MediaScrollGate.isScrolling() }.first { it }
+        }
         file =
             resolveOrEnsureFile(
-                demand = demand,
+                demand = true,
                 resolve = resolve,
                 ensure = ensure,
             )

@@ -69,6 +69,35 @@ class ProfileStoreCacheTest {
         }
     }
 
+    @Test
+    fun selfProfileHydratesFromAuthorizedUserIdWhenOffline() {
+        val self = Profile(
+            id = PeerId(1_000_001L),
+            kind = "user",
+            title = "Benchmark User",
+            username = "benchuser",
+            isSelf = true,
+        )
+        val session = object : SessionMetadataStore() {
+            override suspend fun readAuthorizedUserId() = self.id
+            override suspend fun readProfile(peerId: Long) = self.takeIf { it.id.value == peerId }
+        }
+        val store = ProfileStoreFactory(
+            DefaultStoreFactory(),
+            StubClient(Outcome.Err("offline")),
+            session,
+            PeerId(0L),
+        ).create()
+        try {
+            assertEquals("Benchmark User", store.state.profile?.title)
+            assertEquals("benchuser", store.state.profile?.username)
+            assertNull(store.state.error)
+            assertTrue(!store.state.loading)
+        } finally {
+            store.dispose()
+        }
+    }
+
     private class StubClient(
         private val profile: Outcome<Profile>,
     ) : MtprotoClient {

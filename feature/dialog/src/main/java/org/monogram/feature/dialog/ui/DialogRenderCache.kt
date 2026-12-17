@@ -10,6 +10,7 @@ internal object DialogRenderCache {
     private const val HIGHLIGHTS_MAX = 256
     private const val FORMULAS_MAX = 128
     private const val BLOCKS_MAX = 256
+    private const val MATH_MAX = 256
 
     internal data class BlocksKey(
         val text: String,
@@ -20,6 +21,15 @@ internal object DialogRenderCache {
     private val highlights = lru<Pair<String, String?>, List<CodeHighlight>>(HIGHLIGHTS_MAX)
     private val formulas = lru<String, ImageBitmap>(FORMULAS_MAX)
     private val blocks = lru<BlocksKey, List<RichBlock>>(BLOCKS_MAX)
+    private val extractedMath = lru<String, List<org.monogram.core.markup.MathSpan>>(MATH_MAX)
+
+    @Synchronized
+    fun extractedMath(text: String): List<org.monogram.core.markup.MathSpan>? = extractedMath[text]
+
+    @Synchronized
+    fun putExtractedMath(text: String, spans: List<org.monogram.core.markup.MathSpan>) {
+        extractedMath[text] = spans
+    }
 
     /**
      * Parsed rich blocks survive LazyColumn recycle: native parsing is synchronous on the

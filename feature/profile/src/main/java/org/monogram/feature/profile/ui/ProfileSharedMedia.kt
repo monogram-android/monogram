@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -77,17 +76,23 @@ internal fun LazyListScope.sharedMediaPanel(
     }
     when (tab) {
         ProfileTab.MEDIA, ProfileTab.GIFS -> {
+            val rowCount = (messages.size + 2) / 3
             items(
-                items = messages.chunked(3),
-                key = { row -> "media-row:${row.first().id.id}" },
-            ) { row ->
+                count = rowCount,
+                key = { rowIndex -> "media-row:${messages[rowIndex * 3].id.id}" },
+                contentType = { "media-row" },
+            ) { rowIndex ->
+                val start = rowIndex * 3
+                val end = minOf(start + 3, messages.size)
+                val countInRow = end - start
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    row.forEach { message ->
+                    for (idx in start until end) {
+                        val message = messages[idx]
                         MediaGridCell(
                             message = message,
                             repository = component.mediaRepository,
@@ -95,7 +100,7 @@ internal fun LazyListScope.sharedMediaPanel(
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                    repeat(3 - countInRow) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
@@ -104,6 +109,7 @@ internal fun LazyListScope.sharedMediaPanel(
             itemsIndexed(
                 items = messages,
                 key = { _, message -> "media:${message.id.id}" },
+                contentType = { _, _ -> "media-file-row" },
             ) { index, message ->
                 SettingsTile(
                     icon = panelIcon(ProfilePanel.SharedMedia(tab)) ?: Icons.Outlined.Description,
@@ -144,16 +150,24 @@ private fun MediaGridCell(
             )
         },
     )
-    var file by remember(message.id.id, message.mediaCacheKey, cacheGeneration) {
-        mutableStateOf(
-            displayKey?.let { repository?.cachedFile(it) }
-                ?: legacyKey?.let { repository?.cachedFile(it) }
-                ?: message.thumbCacheKey?.let { repository?.cachedFile(it) }
-                ?: message.mediaCacheKey?.let { repository?.cachedFile(it) },
-        )
+    var file by remember(message.id.id, message.mediaCacheKey, repository) {
+        mutableStateOf<java.io.File?>(null)
     }
     LaunchedEffect(message.id.id, message.mediaCacheKey, cacheGeneration, repository) {
         val repo = repository ?: return@LaunchedEffect
+        val cachedDisplay = withContext(Dispatchers.IO) {
+            displayKey?.let { repo.cachedFile(it) }
+                ?: legacyKey?.let { repo.cachedFile(it) }
+        }
+        if (cachedDisplay != null) {
+            file = cachedDisplay
+            return@LaunchedEffect
+        }
+        val cachedThumb = withContext(Dispatchers.IO) {
+            message.thumbCacheKey?.let { repo.cachedFile(it) }
+                ?: message.mediaCacheKey?.let { repo.cachedFile(it) }
+        }
+        if (cachedThumb != null) file = cachedThumb
         val next = withContext(Dispatchers.IO) {
             when (val display = repo.ensureLocalMessageDisplay(message, MediaPriority.VISIBLE)) {
                 is Outcome.Ok -> {
@@ -221,22 +235,33 @@ internal fun ProfileMediaViewer(
 ) {
     val cacheKey = message.mediaCacheKey.orEmpty()
     val video = message.mediaKind == "video"
-    var fullFile by remember(
-        cacheKey, repository
-    ) { mutableStateOf(repository?.cachedFile(cacheKey)) }
-    val preview = remember(cacheKey, repository) {
-        repository?.cachedFile(photoDisplayCacheKey(cacheKey)) ?: repository?.cachedFile(
-            legacyPhotoDisplayCacheKey(cacheKey)
-        ) ?: message.thumbCacheKey?.let { repository?.cachedFile(it) }
-    }
-    var loading by remember { mutableStateOf(!video && fullFile == null) }
-    var failed by remember { mutableStateOf(false) }
-    var attempt by remember { mutableIntStateOf(0) }
+    var fullFile by remember(cacheKey, repository) { mutableStateOf<java.io.File?>(null) }
+    var preview by remember(cacheKey, repository) { mutableStateOf<java.io.File?>(null) }
+    var loading by remember(cacheKey, video) { mutableStateOf(!video) }
+    var failed by remember(cacheKey) { mutableStateOf(false) }
+    var attempt by remember(cacheKey) { mutableIntStateOf(0) }
     LaunchedEffect(cacheKey, repository, attempt) {
-        if (video || fullFile != null) return@LaunchedEffect
+        val repo = repository ?: return@LaunchedEffect
+        val (cachedFull, cachedPreview) = withContext(Dispatchers.IO) {
+            repo.cachedFile(cacheKey) to (
+                repo.cachedFile(photoDisplayCacheKey(cacheKey))
+                    ?: repo.cachedFile(legacyPhotoDisplayCacheKey(cacheKey))
+                    ?: message.thumbCacheKey?.let { repo.cachedFile(it) }
+                )
+        }
+        if (cachedPreview != null && preview == null) preview = cachedPreview
+        if (cachedFull != null) {
+            fullFile = cachedFull
+            loading = false
+            return@LaunchedEffect
+        }
+        if (video) {
+            loading = false
+            return@LaunchedEffect
+        }
         loading = true
         failed = false
-        when (val result = repository?.ensureLocalMessageMedia(message, MediaPriority.USER)) {
+        when (val result = repo.ensureLocalMessageMedia(message, MediaPriority.USER)) {
             is Outcome.Ok -> fullFile = result.value
             else -> failed = true
         }

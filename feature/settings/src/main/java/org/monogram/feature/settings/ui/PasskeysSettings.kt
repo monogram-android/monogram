@@ -40,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -53,6 +54,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.monogram.core.ui.auth.PasskeyCredentials
 import org.monogram.core.ui.components.ItemPosition
 import org.monogram.core.ui.components.SettingsCard
@@ -78,9 +81,11 @@ private fun ProviderRequirement(
 ) {
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
-    val providerSettings = remember(context) {
-        passkeyProviderPackages.firstNotNullOfOrNull { name ->
-            context.packageManager.getLaunchIntentForPackage(name)
+    val providerSettings by produceState<android.content.Intent?>(initialValue = null, context) {
+        value = withContext(Dispatchers.IO) {
+            passkeyProviderPackages.firstNotNullOfOrNull { name ->
+                context.packageManager.getLaunchIntentForPackage(name)
+            }
         }
     }
     val scheme = MaterialTheme.colorScheme

@@ -55,7 +55,9 @@ interface FoldersStore : Store<FoldersStore.Intent, FoldersStore.State, Nothing>
         /** False until the cache or the network has answered, so "empty" means empty. */
         val loaded: Boolean = false,
     ) {
-        val reorderableFolders: List<Folder> get() = ordered.filter { it.id != ARCHIVE_FOLDER_ID }
+        val reorderableFolders: List<Folder> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+            ordered.filter { it.id != ARCHIVE_FOLDER_ID }
+        }
         val userFolders: List<Folder> get() = ordered.filter { it.id > 1 }
 
         /** "All chats" is synthetic, so its count comes from the same cache as everything else. */
@@ -97,7 +99,16 @@ internal class FoldersStoreFactory(
             FoldersStore,
             Store<FoldersStore.Intent, FoldersStore.State, Nothing> by storeFactory.create(
                 name = "FoldersStore",
-                initialState = FoldersStore.State(),
+                initialState =
+                    warmup?.startupSnapshot()?.folders?.takeIf { it.isNotEmpty() }?.let { cached ->
+                        val withAll = foldersWithAllChats(cached)
+                        FoldersStore.State(
+                            folders = withAll,
+                            order = withAll.map { it.id },
+                            fromCache = true,
+                            loaded = true,
+                        )
+                    } ?: FoldersStore.State(),
                 bootstrapper = SimpleBootstrapper(Unit),
                 executorFactory = ::ExecutorImpl,
                 reducer = ReducerImpl,
@@ -191,7 +202,9 @@ internal class FoldersStoreFactory(
         }
 
         private suspend fun loadChats() {
-            val chats = warmup?.chats().orEmpty().filterNot(Chat::isMigratedServicePlaceholder)
+            val chats = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                warmup?.chats().orEmpty().filterNot(Chat::isMigratedServicePlaceholder)
+            }
             dispatch(Msg.Chats(chats))
         }
 

@@ -89,6 +89,17 @@ import org.monogram.network.http.MediaPriority
 import org.monogram.network.http.MediaRepository
 import java.util.Locale
 
+private val StorageRowTopShape = RoundedCornerShape(
+    topStart = SettingsGroupCorner,
+    topEnd = SettingsGroupCorner,
+)
+private val StorageRowMiddleShape = RoundedCornerShape(0.dp)
+private val StorageRowBottomShape = RoundedCornerShape(
+    bottomStart = SettingsGroupCorner,
+    bottomEnd = SettingsGroupCorner,
+)
+private val StorageRowStandaloneShape = RoundedCornerShape(SettingsGroupCorner)
+
 @Composable
 private fun storageCategoryIcon(kind: String): ImageVector =
     when (kind) {
@@ -133,6 +144,7 @@ private fun ChatStorageRow(
             resolve = {
                 mediaRepository?.cachedFile(cacheKey)
             },
+            deferWhileScrolling = true,
             ensure = {
                 val repo = mediaRepository ?: return@rememberEnsuredFile null
                 when (val result = repo.ensureLocalAvatar(peerId, cacheKey, MediaPriority.THUMB)) {
@@ -145,29 +157,10 @@ private fun ChatStorageRow(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape =
             when (position) {
-                ItemPosition.TOP -> {
-                    RoundedCornerShape(
-                        topStart = SettingsGroupCorner,
-                        topEnd = SettingsGroupCorner,
-                    )
-                }
-
-                ItemPosition.MIDDLE -> {
-                    androidx.compose.foundation.shape
-                        .RoundedCornerShape(0.dp)
-                }
-
-                ItemPosition.BOTTOM -> {
-                    RoundedCornerShape(
-                        bottomStart = SettingsGroupCorner,
-                        bottomEnd = SettingsGroupCorner,
-                    )
-                }
-
-                ItemPosition.STANDALONE -> {
-                    androidx.compose.foundation.shape
-                        .RoundedCornerShape(SettingsGroupCorner)
-                }
+                ItemPosition.TOP -> StorageRowTopShape
+                ItemPosition.MIDDLE -> StorageRowMiddleShape
+                ItemPosition.BOTTOM -> StorageRowBottomShape
+                ItemPosition.STANDALONE -> StorageRowStandaloneShape
             },
         modifier =
             Modifier
@@ -184,7 +177,10 @@ private fun ChatStorageRow(
                 size = 40.dp,
                 imageFile = avatarFile,
                 previewBytes =
-                    rememberStrippedPreview(Triple(mediaRepository, peerId, cacheKey)) {
+                    rememberStrippedPreview(
+                        identity = Triple(mediaRepository, peerId, cacheKey),
+                        demand = avatarFile == null && row.photoCacheKey != null,
+                    ) {
                         mediaRepository?.peerInlineThumbJpeg(peerId, cacheKey)
                     },
             )
@@ -218,22 +214,23 @@ internal fun LazyListScope.dataItems(
     mediaRepository: MediaRepository? = null,
 ) {
     item { Spacer(Modifier.height(8.dp)) }
-    item {
-        val photos = cacheByKind[FileCache.KIND_PHOTOS] ?: 0L
-        val videos = cacheByKind[FileCache.KIND_VIDEOS] ?: 0L
-        val files = cacheByKind[FileCache.KIND_FILES] ?: 0L
-        val stickers = cacheByKind[FileCache.KIND_STICKERS] ?: 0L
-        val gifs = cacheByKind[FileCache.KIND_GIFS] ?: 0L
-        val other = cacheByKind[FileCache.KIND_OTHER] ?: 0L
-        val slices =
+    item(key = "cache-summary") {
+        val photosColor = storageCategoryColor(FileCache.KIND_PHOTOS)
+        val videosColor = storageCategoryColor(FileCache.KIND_VIDEOS)
+        val filesColor = storageCategoryColor(FileCache.KIND_FILES)
+        val stickersColor = storageCategoryColor(FileCache.KIND_STICKERS)
+        val gifsColor = storageCategoryColor(FileCache.KIND_GIFS)
+        val otherColor = storageCategoryColor(FileCache.KIND_OTHER)
+        val slices = remember(cacheByKind, photosColor, videosColor, filesColor, stickersColor, gifsColor, otherColor) {
             listOf(
-                storageCategoryColor(FileCache.KIND_PHOTOS) to photos,
-                storageCategoryColor(FileCache.KIND_VIDEOS) to videos,
-                storageCategoryColor(FileCache.KIND_FILES) to files,
-                storageCategoryColor(FileCache.KIND_STICKERS) to stickers,
-                storageCategoryColor(FileCache.KIND_GIFS) to gifs,
-                storageCategoryColor(FileCache.KIND_OTHER) to other,
+                photosColor to (cacheByKind[FileCache.KIND_PHOTOS] ?: 0L),
+                videosColor to (cacheByKind[FileCache.KIND_VIDEOS] ?: 0L),
+                filesColor to (cacheByKind[FileCache.KIND_FILES] ?: 0L),
+                stickersColor to (cacheByKind[FileCache.KIND_STICKERS] ?: 0L),
+                gifsColor to (cacheByKind[FileCache.KIND_GIFS] ?: 0L),
+                otherColor to (cacheByKind[FileCache.KIND_OTHER] ?: 0L),
             ).filter { it.second > 0L }
+        }
         Column(
             modifier =
                 Modifier
@@ -349,17 +346,16 @@ internal fun LazyListScope.dataItems(
             )
         }
     } else {
-        val sortedChats = cacheChats.sortedByDescending { it.bytes }
-        sortedChats.forEachIndexed { index, row ->
+        cacheChats.forEachIndexed { index, row ->
             item(key = "cache-chat:${row.chatId}") {
                 ChatStorageRow(
                     row = row,
                     mediaRepository = mediaRepository,
                     position =
                         when {
-                            sortedChats.size == 1 -> ItemPosition.STANDALONE
+                            cacheChats.size == 1 -> ItemPosition.STANDALONE
                             index == 0 -> ItemPosition.TOP
-                            index == sortedChats.lastIndex -> ItemPosition.BOTTOM
+                            index == cacheChats.lastIndex -> ItemPosition.BOTTOM
                             else -> ItemPosition.MIDDLE
                         },
                     enabled = !loading,

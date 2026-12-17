@@ -49,7 +49,7 @@ internal object BenchmarkSeed {
                 )
 
             val entries =
-                listOf(
+                mutableListOf(
                     Triple(PRIMARY_CHAT_ID, "Benchmark Team", "Baseline profile check ready for review"),
                     Triple(2_000_002L, "Elena Rostova", "Uploaded the latest release notes"),
                     Triple(-2_000_003L, "Android Core", "Compose frame timing looks steady"),
@@ -66,6 +66,19 @@ internal object BenchmarkSeed {
                     Triple(2_000_014L, "Clara Oswald", "Drafted the rollout summary"),
                     Triple(2_000_015L, "Liam O'Connor", "Everything is synced locally"),
                 )
+            for (extra in 16..38) {
+                val id = when {
+                    extra % 3 == 0 -> -(1_002_000_000L + extra)
+                    extra % 2 == 0 -> -(2_000_000L + extra)
+                    else -> 2_000_000L + extra
+                }
+                val name = when {
+                    extra % 3 == 0 -> "Benchmark Channel $extra"
+                    extra % 2 == 0 -> "Benchmark Group $extra"
+                    else -> "Benchmark Contact $extra"
+                }
+                entries += Triple(id, name, "Thread item #$extra preview text with status check")
+            }
 
             entries.forEachIndexed { index, (chatId, title, preview) ->
                 val isChannel = chatId <= -1_000_000_000_000L
@@ -77,7 +90,12 @@ internal object BenchmarkSeed {
                         else -> "user"
                     }
                 val lastDate = nowSec - index * 180L
-                val lastMsgId = if (index == 0) 1025 else 500 - index
+                val lastMsgId = when (chatId) {
+                    PRIMARY_CHAT_ID -> 1025
+                    2_000_002L -> 625
+                    -2_000_003L -> 725
+                    else -> 500 - index
+                }
                 peers +=
                     PeerEntity(
                         id = chatId,
@@ -114,28 +132,63 @@ internal object BenchmarkSeed {
             }
 
             val messages =
-                (1..25).map { step ->
-                    val msgId = 1000 + step
-                    val outgoing = step % 2 == 0
-                    val text =
-                        when (step) {
-                            25 -> "Baseline profile check ready for review"
-                            22 -> "Check `OfflineWarmup` startup snapshot timing before merging."
-                            18 -> "Reference doc: https://monogram.example/perf"
-                            else -> "Benchmark message #$step exercising dialog layout and text rendering."
-                        }
-                    MessageEntity(
-                        chatId = PRIMARY_CHAT_ID,
-                        id = msgId,
-                        senderId = if (outgoing) SELF_USER_ID else PRIMARY_CHAT_ID,
-                        text = text,
-                        date = nowSec - (25 - step) * 60L,
-                        outgoing = outgoing,
-                        mediaCacheKey = null,
-                        mediaKind = null,
-                        replyToMsgId = if (step == 24) 1022 else null,
-                        senderName = if (outgoing) "Benchmark User" else "Benchmark Team",
-                    )
+                buildList {
+                    (-34..25).forEach { step ->
+                        val msgId = 1000 + step
+                        val outgoing = (step and 1) == 0
+                        val text =
+                            when (step) {
+                                25 -> "Baseline profile check ready for review"
+                                22 -> "Check `OfflineWarmup` startup snapshot timing before merging.\nLet's verify both warm and cold scroll frames across folders."
+                                18 -> "Reference doc: https://monogram.example/perf"
+                                else -> "Benchmark message #$step exercising dialog layout and text rendering."
+                            }
+                        add(
+                            MessageEntity(
+                                chatId = PRIMARY_CHAT_ID,
+                                id = msgId,
+                                senderId = if (outgoing) SELF_USER_ID else PRIMARY_CHAT_ID,
+                                text = text,
+                                date = nowSec - (25 - step) * 60L,
+                                outgoing = outgoing,
+                                mediaCacheKey = null,
+                                mediaKind = null,
+                                replyToMsgId = if (step == 24) 1022 else null,
+                                senderName = if (outgoing) "Benchmark User" else "Benchmark Team",
+                            ),
+                        )
+                    }
+                    (1..25).forEach { step ->
+                        val outgoing = step % 2 == 1
+                        add(
+                            MessageEntity(
+                                chatId = 2_000_002L,
+                                id = 600 + step,
+                                senderId = if (outgoing) SELF_USER_ID else 2_000_002L,
+                                text = if (step == 25) "Uploaded the latest release notes" else "Elena DM message #$step verifying multi-chat navigation.",
+                                date = nowSec - (25 - step) * 90L,
+                                outgoing = outgoing,
+                                mediaCacheKey = null,
+                                mediaKind = null,
+                                replyToMsgId = null,
+                                senderName = if (outgoing) "Benchmark User" else "Elena Rostova",
+                            ),
+                        )
+                        add(
+                            MessageEntity(
+                                chatId = -2_000_003L,
+                                id = 700 + step,
+                                senderId = if (outgoing) SELF_USER_ID else 2_000_002L,
+                                text = if (step == 25) "Compose frame timing looks steady" else "Android Core message #$step testing group message rendering.",
+                                date = nowSec - (25 - step) * 90L,
+                                outgoing = outgoing,
+                                mediaCacheKey = null,
+                                mediaKind = null,
+                                replyToMsgId = null,
+                                senderName = if (outgoing) "Benchmark User" else "Elena Rostova",
+                            ),
+                        )
+                    }
                 }
 
             val folders =
@@ -143,7 +196,7 @@ internal object BenchmarkSeed {
                     FolderEntity(
                         id = 2,
                         title = "Work",
-                        chatIdsCsv = "$PRIMARY_CHAT_ID,-2000003",
+                        chatIdsCsv = "$PRIMARY_CHAT_ID,-2000003,2000002",
                         includeContacts = true,
                         includeNonContacts = false,
                         includeGroups = true,
@@ -161,6 +214,17 @@ internal object BenchmarkSeed {
                         includeChannels = true,
                         includeBots = false,
                         position = 1,
+                    ),
+                    FolderEntity(
+                        id = 4,
+                        title = "Groups",
+                        chatIdsCsv = "-2000003,-2000006,-2000010",
+                        includeContacts = false,
+                        includeNonContacts = false,
+                        includeGroups = true,
+                        includeChannels = false,
+                        includeBots = false,
+                        position = 2,
                     ),
                 )
 

@@ -48,7 +48,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +55,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -96,7 +96,7 @@ fun FoldersListScreen(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val appearance by AppearanceSettings.state.collectAsState()
+    val appearance by AppearanceSettings.state.collectAsStateWithLifecycle()
     Column(modifier.fillMaxSize()) {
         Spacer(Modifier.height(innerPadding.calculateTopPadding()))
         AppStatusBanner(sync = AppSyncStatus.Hidden, error = state.error, onRetry = onRetry)
@@ -185,7 +185,7 @@ fun FoldersListScreen(
                         }
                         rows.forEachIndexed { index, folder ->
                             if (folder.id == 0 && !appearance.showAllChats) return@forEachIndexed
-                            item(key = "folder-${folder.id}") {
+                            item(key = "folder-${folder.id}", contentType = "folder-row") {
                                 val count =
                                     if (folder.id == 0) {
                                         remember(state.chats) { state.allChatsCount }
@@ -418,7 +418,16 @@ fun FoldersEditorScreen(
     modifier: Modifier = Modifier,
 ) {
     var includeQuery by rememberSaveable { mutableStateOf("") }
-    var excludeQuery by rememberSaveable { mutableStateOf("") }
+    val excludeQueryState = rememberSaveable { mutableStateOf("") }
+    var excludeQuery by excludeQueryState
+    val includeSelected = remember(folder.chatIds) { folder.chatIds.toSet() }
+    val includeRows = remember(chats, includeSelected, includeQuery) {
+        folderChatRows(chats, includeSelected, includeQuery)
+    }
+    val excludeSelected = remember(folder.excludeChatIds) { folder.excludeChatIds.toSet() }
+    val excludeRows = remember(chats, excludeSelected, excludeQuery) {
+        folderChatRows(chats, excludeSelected, excludeQuery)
+    }
     val includeHeading = stringResource(R.string.folders_include_chats)
     val includeEmpty = stringResource(R.string.folders_include_empty)
     val excludeHeading = stringResource(R.string.folders_exclude_chats)
@@ -523,7 +532,7 @@ fun FoldersEditorScreen(
             }
         }
         item(key = "exclude-heading") { SectionHeader(stringResource(R.string.folders_exclude)) }
-        item {
+        item(key = "exclude-muted", contentType = "switch-row") {
             FolderSwitchRow(
                 icon = Icons.Outlined.NotificationsOff,
                 title = stringResource(R.string.folders_exclude_muted),
@@ -532,7 +541,7 @@ fun FoldersEditorScreen(
                 onToggle = { onChange(folder.copy(excludeMuted = it)) },
             )
         }
-        item {
+        item(key = "exclude-read", contentType = "switch-row") {
             FolderSwitchRow(
                 icon = Icons.Outlined.DoneAll,
                 title = stringResource(R.string.folders_exclude_read),
@@ -541,7 +550,7 @@ fun FoldersEditorScreen(
                 onToggle = { onChange(folder.copy(excludeRead = it)) },
             )
         }
-        item {
+        item(key = "exclude-archived", contentType = "switch-row") {
             FolderSwitchRow(
                 icon = Icons.Outlined.Inventory2,
                 title = stringResource(R.string.folders_exclude_archived),
@@ -555,11 +564,11 @@ fun FoldersEditorScreen(
             emptyHint = includeEmpty,
             query = includeQuery,
             onQueryChange = { includeQuery = it },
-            selectedIds = folder.chatIds,
-            chats = chats,
+            selected = includeSelected,
+            rows = includeRows,
             keyPrefix = "inc",
             onToggle = { chat ->
-                val included = folder.chatIds.any { it == chat.id }
+                val included = chat.id in includeSelected
                 onChange(
                     folder.copy(
                         chatIds =
@@ -577,11 +586,11 @@ fun FoldersEditorScreen(
             emptyHint = excludeEmpty,
             query = excludeQuery,
             onQueryChange = { excludeQuery = it },
-            selectedIds = folder.excludeChatIds,
-            chats = chats,
+            selected = excludeSelected,
+            rows = excludeRows,
             keyPrefix = "exc",
             onToggle = { chat ->
-                val excluded = folder.excludeChatIds.any { it == chat.id }
+                val excluded = chat.id in excludeSelected
                 onChange(
                     folder.copy(
                         excludeChatIds =
@@ -643,15 +652,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.folderChatPicker(
     emptyHint: String,
     query: String,
     onQueryChange: (String) -> Unit,
-    selectedIds: List<PeerId>,
-    chats: List<Chat>,
+    selected: Set<PeerId>,
+    rows: List<Chat>,
     keyPrefix: String,
     onToggle: (Chat) -> Unit,
 ) {
-    val selected = selectedIds.toSet()
-    val rows = folderChatRows(chats, selected, query)
-    item(key = "$keyPrefix-heading") { SectionHeader(heading) }
-    item(key = "$keyPrefix-search") {
+    item(key = "$keyPrefix-heading", contentType = "section-header") { SectionHeader(heading) }
+    item(key = "$keyPrefix-search", contentType = "search-field") {
         SearchField(
             query = query,
             onQueryChanged = onQueryChange,
@@ -660,7 +667,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.folderChatPicker(
         )
     }
     if (rows.isEmpty()) {
-        item(key = "$keyPrefix-empty") {
+        item(key = "$keyPrefix-empty", contentType = "empty-hint") {
             Text(
                 text = emptyHint,
                 style = MaterialTheme.typography.bodyMedium,
@@ -669,7 +676,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.folderChatPicker(
             )
         }
     } else {
-        itemsIndexed(rows, key = { _, chat -> "$keyPrefix-${chat.id.value}" }) { index, chat ->
+        itemsIndexed(
+            rows,
+            key = { _, chat -> "$keyPrefix-${chat.id.value}" },
+            contentType = { _, _ -> "chat-picker-row" },
+        ) { index, chat ->
             val on = chat.id in selected
             SettingsTile(
                 icon = Icons.Outlined.Folder,

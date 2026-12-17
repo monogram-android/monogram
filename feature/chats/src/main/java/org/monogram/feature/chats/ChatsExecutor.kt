@@ -411,16 +411,23 @@ internal class ChatsExecutor(
                                 )
                             }
                             val ids = update.messageIds.toSet()
-                            listPublicationMutex.withLock {
-                                // Re-read after acquiring the publication boundary: refresh or
-                                // an incoming message may already have advanced this dialog.
-                                val affected =
+                            val affected =
+                                listPublicationMutex.withLock {
                                     state().chats.filter { chat ->
                                         (update.chatId == null || update.chatId == chat.id) && chat.lastMessageId in ids
                                     }
-                                for (chat in affected) {
-                                    val latest = warmup?.messages(chat.id, 1)?.firstOrNull()
-                                    dispatch(Msg.LatestReplaced(chat.id, latest))
+                                }
+                            if (affected.isNotEmpty()) {
+                                val replacements =
+                                    withContext(ioContext) {
+                                        affected.map { chat ->
+                                            chat.id to warmup?.messages(chat.id, 1)?.firstOrNull()
+                                        }
+                                    }
+                                listPublicationMutex.withLock {
+                                    for ((chatId, latest) in replacements) {
+                                        dispatch(Msg.LatestReplaced(chatId, latest))
+                                    }
                                 }
                             }
                         }
@@ -1094,9 +1101,11 @@ internal class ChatsExecutor(
     private fun loadSelf() {
         scope.launch {
             val store = sessionStore
-            val id = store?.readAuthorizedUserId()
-            val cached = id?.let { store.readProfile(it.value) }
-            if (cached != null) dispatch(Msg.Self(cached))
+            if (state().self == null) {
+                val id = store?.readAuthorizedUserId()
+                val cached = id?.let { store.readProfile(it.value) }
+                if (cached != null) dispatch(Msg.Self(cached))
+            }
             when (val result = client.getProfile(PeerId(0))) {
                 is Outcome.Ok -> {
                     dispatch(Msg.Self(result.value))

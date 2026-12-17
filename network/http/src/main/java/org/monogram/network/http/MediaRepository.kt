@@ -469,6 +469,8 @@ class MediaRepository(
 
     fun cacheByChat(): Map<Long, Long> = cache.usageByChat()
 
+    fun cacheUsageSnapshot(): CacheUsageSnapshot = cache.usageSnapshot()
+
     fun clearChatCache(chatId: Long): Long =
         cache.clearChat(chatId).also {
             if (it > 0L) markAllCachedFilesChanged()

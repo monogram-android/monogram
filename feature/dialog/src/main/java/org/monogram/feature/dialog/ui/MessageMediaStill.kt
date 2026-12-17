@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -25,9 +26,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.withContext
+import org.monogram.core.ui.peekCachedFileRenderMeta
+import org.monogram.core.ui.resolveFileRenderMeta
 import org.monogram.core.ui.components.MonogramPlaceholder
 import org.monogram.core.ui.components.PreviewBlurTransformation
 import org.monogram.core.ui.loading.MonogramMediaLoadingOverlay
@@ -57,6 +62,23 @@ internal fun MediaProgressOverlay(
 }
 
 @Composable
+private fun rememberStillFile(file: File?): File? {
+    val resolved by produceState<File?>(
+        initialValue = peekCachedFileRenderMeta(file)?.takeIf { !it.isVideo && !it.isGzip }?.file,
+        key1 = file,
+    ) {
+        value = if (file == null) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                resolveFileRenderMeta(file)?.takeIf { !it.isVideo && !it.isGzip }?.file
+            }
+        }
+    }
+    return resolved
+}
+
+@Composable
 internal fun ProgressiveStill(
     thumb: File?,
     image: File?,
@@ -69,15 +91,15 @@ internal fun ProgressiveStill(
     stripped: ByteArray? = null,
 ) {
     val context = LocalContext.current
-    val sharp = image?.takeIf { stillImageFile(it) }
-    val base = thumb?.takeIf { stillImageFile(it) }
+    val sharp = rememberStillFile(image)
+    val base = rememberStillFile(thumb)
     val strippedJpeg = stripped?.takeIf { it.isNotEmpty() }
     val hasFile = base != null || sharp != null || strippedJpeg != null
     val blurBase = base != null && base != sharp
-    var baseLoaded by remember(base, blurBase, base != sharp) { mutableStateOf(false) }
-    var sharpLoaded by remember(sharp, base) { mutableStateOf(false) }
-    var sharpVisible by remember(sharp, base) { mutableStateOf(false) }
-    LaunchedEffect(sharpLoaded, sharp, base) {
+    var baseLoaded by remember(base, blurBase) { mutableStateOf(false) }
+    var sharpLoaded by remember(sharp) { mutableStateOf(false) }
+    var sharpVisible by remember(sharp) { mutableStateOf(false) }
+    LaunchedEffect(sharpLoaded, sharp) {
         if (sharpLoaded) {
             if (base != null && base != sharp) delay(220)
             sharpVisible = true
@@ -89,7 +111,7 @@ internal fun ProgressiveStill(
     val baseRequest = remember(base, blurBase, context) {
         base?.let { localStillRequest(context, it, crossfade = 0, blur = blurBase) }
     }
-    val sharpRequest = remember(sharp, base, context) {
+    val sharpRequest = remember(sharp, context) {
         sharp?.let {
             localStillRequest(
                 context,
@@ -113,7 +135,7 @@ internal fun ProgressiveStill(
                 modifier = Modifier.fillMaxSize(),
             )
         }
-        if (baseRequest != null && base != sharp) {
+        if (baseRequest != null && base != sharp && !sharpVisible) {
             AsyncImage(
                 model = baseRequest,
                 contentDescription = contentDescription.takeIf { sharpRequest == null },

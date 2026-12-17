@@ -6,6 +6,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.monogram.core.database.SessionMetadataStore
 import org.monogram.core.models.CompactJson
+import org.monogram.core.models.NotifyDefaults
+import org.monogram.core.models.ReactionChoice
 import org.monogram.core.models.SavedGif
 import org.monogram.core.models.StickerPack
 import org.monogram.network.bridge.MtprotoClient
@@ -143,7 +145,14 @@ internal class DialogMemory(
     val pins: PinnedBarCache = PinnedBarCache(),
     val tags: SenderTagCache = SenderTagCache(),
     val topics: TopicListCache = TopicListCache(),
+    val cacheAccountGlobals: Boolean = true,
 ) {
+    @Volatile
+    var notifyDefaults: NotifyDefaults? = null
+
+    @Volatile
+    var recentReactions: List<ReactionChoice>? = null
+
     companion object {
         val legacy = DialogMemory(
             StickerCatalogMemory,
@@ -151,7 +160,8 @@ internal class DialogMemory(
             SavedGifMemory,
             PinnedBarMemory,
             SenderTagMemory,
-            TopicListMemory
+            TopicListMemory,
+            cacheAccountGlobals = false,
         )
         private val accounts = WeakHashMap<MtprotoClient, DialogMemory>()
 

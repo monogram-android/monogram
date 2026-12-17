@@ -563,6 +563,14 @@ internal class DialogStoreFactory(
     fun create(): DialogStore {
         val editing = initialChecklistEdit?.message(chatId, threadTopMsgId)
         val restored = initialChecklistEdit?.takeIf { editing != null }
+        val initialMessages =
+            if (threadTopMsgId == 0 && jumpToMessageId == 0) {
+                warmup?.recentHistory?.peek(chatId.value).orEmpty()
+            } else {
+                emptyList()
+            }
+        val initialReactions =
+            if (memory.cacheAccountGlobals) memory.recentReactions.orEmpty() else emptyList()
         // Navigation calls this on the main thread. A blocking catalog read there
         // freezes the window (ANR) and leaves "Updating" on screen. The executor
         // hydrates the same catalogs off the main thread.
@@ -579,7 +587,10 @@ internal class DialogStoreFactory(
                     draft = restored?.draft.orEmpty(),
                     draftEntities = TextEntities.parse(restored?.entitiesJson),
                     draftFormatting = restored?.markdown == true && isPremium(),
-                    loading = true,
+                    messages = initialMessages,
+                    fromCache = initialMessages.isNotEmpty(),
+                    loading = initialMessages.isEmpty(),
+                    recentReactions = initialReactions,
                     pinnedMessages = memory.pins.get(chatId.value)?.messages.orEmpty(),
                     pinnedIndex = memory.pins.get(chatId.value)?.index ?: 0,
                     senderTags = memory.tags.get(chatId.value),

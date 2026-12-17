@@ -282,17 +282,14 @@ internal suspend fun copyPickedMedia(
 }
 
 internal fun Modifier.collapseComposerOnTap(
-    selected: Boolean,
+    hasSelection: () -> Boolean,
     onCollapse: () -> Unit,
-): Modifier {
-    if (!selected) return this
-    return pointerInput(selected) {
-        awaitPointerEventScope {
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                if (event.changes.any { it.changedToDownIgnoreConsumed() }) {
-                    onCollapse()
-                }
+): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            if (hasSelection() && event.changes.any { it.changedToDownIgnoreConsumed() }) {
+                onCollapse()
             }
         }
     }

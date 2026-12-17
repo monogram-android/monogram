@@ -12,19 +12,23 @@ internal object ChatsReducer : Reducer<ChatsStore.State, Msg> {
     override fun ChatsStore.State.reduce(msg: Msg): ChatsStore.State =
         when (msg) {
             is Msg.FolderBadgeCatalog -> {
-                copy(folderBadgeCatalogRows = msg.rows, folderBadgeCatalogComplete = msg.complete)
+                if (folderBadgeCatalogRows == msg.rows && folderBadgeCatalogComplete == msg.complete) {
+                    this
+                } else {
+                    copy(folderBadgeCatalogRows = msg.rows, folderBadgeCatalogComplete = msg.complete)
+                }
             }
 
             is Msg.ConnectionStatusChanged -> {
-                copy(connectionStatus = msg.value)
+                if (connectionStatus == msg.value) this else copy(connectionStatus = msg.value)
             }
 
             is Msg.Loading -> {
-                copy(loading = msg.value)
+                if (loading == msg.value) this else copy(loading = msg.value)
             }
 
             is Msg.Syncing -> {
-                copy(syncing = msg.value)
+                if (syncing == msg.value) this else copy(syncing = msg.value)
             }
 
             is Msg.Chats -> {
@@ -56,11 +60,11 @@ internal object ChatsReducer : Reducer<ChatsStore.State, Msg> {
             }
 
             is Msg.FolderActivated -> {
-                copy(folderActivation = msg.value)
+                if (folderActivation == msg.value) this else copy(folderActivation = msg.value)
             }
 
             is Msg.Error -> {
-                copy(error = msg.value)
+                if (error == msg.value) this else copy(error = msg.value)
             }
 
             is Msg.Typing -> {
@@ -110,7 +114,7 @@ internal object ChatsReducer : Reducer<ChatsStore.State, Msg> {
             }
 
             is Msg.Self -> {
-                copy(self = msg.value)
+                if (self == msg.value) this else copy(self = msg.value)
             }
 
             is Msg.Incoming -> {

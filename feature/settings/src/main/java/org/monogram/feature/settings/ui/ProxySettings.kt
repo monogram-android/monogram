@@ -16,9 +16,14 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.monogram.core.common.Outcome
@@ -37,6 +42,7 @@ private const val DIRECT = ""
 private class ProxyRefs(
     val session: ProxySession,
     val context: Context,
+    val scope: CoroutineScope,
 ) {
     var profiles: List<ProxyScreenState> = emptyList()
     var activeKey: String? = null
@@ -44,6 +50,8 @@ private class ProxyRefs(
     var connectedKey: String? = null
     val pending = HashMap<String, ProxyScreenState>()
     var report: (String) -> Unit = {}
+    val persistMutex = Mutex()
+    var pingPersistJob: Job? = null
 }
 
 private data class ProxyConnect(
@@ -68,7 +76,7 @@ fun ProxySettingsContent(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val refs = remember(session, context) { ProxyRefs(session, context) }
+    val refs = remember(session, context, scope) { ProxyRefs(session, context, scope) }
     var ready by remember { mutableStateOf(false) }
     var profiles by remember { mutableStateOf<List<ProxyScreenState>>(emptyList()) }
     var activeKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -121,7 +129,10 @@ fun ProxySettingsContent(
     }
 
     LaunchedEffect(refs) {
-        val snapshot = ProxySettingsStore.loadSnapshot(refs.context)
+        val (snapshot, failedAtStartup) = withContext(Dispatchers.IO) {
+            ProxySettingsStore.loadSnapshot(refs.context) to
+                ProxySettingsStore.consumeStartupFailure(refs.context)
+        }
         refs.profiles = snapshot.profiles.map(::stateFromStored)
         refs.activeKey =
             snapshot.activeProfileKey?.takeIf { key ->
@@ -130,7 +141,7 @@ fun ProxySettingsContent(
         refs.desired = refs.profiles.firstOrNull { it.profileKey() == refs.activeKey }
         refs.connectedKey = refs.activeKey ?: DIRECT
         sync()
-        if (ProxySettingsStore.consumeStartupFailure(refs.context)) {
+        if (failedAtStartup) {
             status = failedLabel
             statusError = true
         }
@@ -430,15 +441,24 @@ private fun recordPing(
     val updated = current.withPing(latency, System.currentTimeMillis())
     refs.profiles = refs.profiles.map { if (it.profileKey() == key) updated else it }
     if (refs.activeKey == key) refs.desired = updated
-    persist(refs)
+    refs.pingPersistJob?.cancel()
+    refs.pingPersistJob = refs.scope.launch {
+        delay(300L)
+        persist(refs)
+    }
 }
 
 private fun persist(refs: ProxyRefs) {
-    ProxySettingsStore.saveAll(
-        refs.context,
-        refs.profiles.map(::storedFromState),
-        refs.activeKey,
-    )
+    refs.pingPersistJob?.cancel()
+    val stored = refs.profiles.map(::storedFromState)
+    val active = refs.activeKey
+    refs.scope.launch {
+        refs.persistMutex.withLock {
+            withContext(Dispatchers.IO) {
+                ProxySettingsStore.saveAll(refs.context, stored, active)
+            }
+        }
+    }
 }
 
 private fun stateFromConfig(config: ProxyConfig) =

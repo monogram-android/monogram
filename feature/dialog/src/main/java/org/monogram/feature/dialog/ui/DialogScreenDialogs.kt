@@ -117,7 +117,7 @@ internal fun DialogScreenDialogs(
             it.text ?: replyMediaFallbackLabel(it.mediaKind)
         } ?: if (state.draftReplyId > 0) replyMediaFallbackLabel(null) else null,
         pendingAttach = state.pendingAttach,
-        hasFailed = state.messages.any { it.failed },
+        hasFailed = remember(state.messages) { state.messages.any { it.failed } },
         composerFocusSeq = state.composerFocusSeq,
         linkPreview = state.linkPreview,
         linkPreviewLoading = state.linkPreviewLoading,
@@ -135,18 +135,22 @@ internal fun DialogScreenDialogs(
         onCloseAttachAnimated = onCloseAttachAnimated,
         composerPanel = state.composerPanel,
         emojiTab = state.emojiTab,
-        botKeyboard = state.let { current ->
-            val latest = ReplyMarkups.latestBotKeyboard(current.messages)
+        botKeyboard = remember(state.messages, state.keyboardDismissedKey) {
+            val latest = ReplyMarkups.latestBotKeyboard(state.messages)
             val key = ReplyMarkups.serialize(latest)
             latest.takeIf {
-                it != null && it.kind == ReplyMarkupKind.Keyboard && it.rows.isNotEmpty() && key != current.keyboardDismissedKey
+                it != null && it.kind == ReplyMarkupKind.Keyboard && it.rows.isNotEmpty() && key != state.keyboardDismissedKey
             }
         },
-        botKeyboardMessageId = ReplyMarkups.latestBotKeyboardMessage(state.messages)
-            ?.takeIf { it.replyMarkup?.kind == ReplyMarkupKind.Keyboard }?.id?.id ?: 0,
-        botPlaceholder = ReplyMarkups.latestBotKeyboard(state.messages)?.takeIf {
-            it.kind == ReplyMarkupKind.ForceReply || it.kind == ReplyMarkupKind.Keyboard
-        }?.placeholder,
+        botKeyboardMessageId = remember(state.messages) {
+            ReplyMarkups.latestBotKeyboardMessage(state.messages)
+                ?.takeIf { it.replyMarkup?.kind == ReplyMarkupKind.Keyboard }?.id?.id ?: 0
+        },
+        botPlaceholder = remember(state.messages) {
+            ReplyMarkups.latestBotKeyboard(state.messages)?.takeIf {
+                it.kind == ReplyMarkupKind.ForceReply || it.kind == ReplyMarkupKind.Keyboard
+            }?.placeholder
+        },
     )
     if (state.forwardMessage != null) {
         ForwardPickerSheet(

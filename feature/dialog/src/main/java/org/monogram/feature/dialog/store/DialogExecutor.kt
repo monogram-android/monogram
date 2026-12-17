@@ -158,7 +158,7 @@ internal class DialogExecutor(
     internal var draftWritesPending = 0
     internal var draftSavedRevision = 0L
     internal var draftPreviewJob: Job? = null
-    private var notifyDefaults: NotifyDefaults? = null
+    private var notifyDefaults: NotifyDefaults? = if (memory.cacheAccountGlobals) memory.notifyDefaults else null
     private var rawMuted = false
     private var muteOverride = false
     private var sourceLastMessageId = 0
@@ -1140,36 +1140,48 @@ internal class DialogExecutor(
                 // messages must land on the first unread one, like Telegram does.
                 anchorToUnread =
                     unread > 0 && threadTopMsgId <= 0 && pendingJump <= 0 && state().anchorMessageId == null
-                if (!chatTitle.isNullOrBlank() && threadTopMsgId <= 0) {
-                    dispatch(Msg.Title(chatTitle))
-                }
-                dispatch(Msg.IsSelf(sessionStore?.readAuthorizedUserId() == chatId))
+                val isSelfPeer = sessionStore?.readAuthorizedUserId() == chatId
                 peerIsGroup = isGroup
                 peerIsChannel = isChannel
                 if (notifyDefaults == null) loadDialogNotifyDefaults()
-                dispatch(Msg.IsGroup(isGroup))
-                dispatch(Msg.IsChannel(isChannel))
-                cachedChat?.let { dispatch(Msg.IsBot(it.isBot)) }
-                dispatch(Msg.IsForum(forum))
+                val rights = if (accessRevision == 0) cachedChat?.confirmedAccess else null
                 cachedChat?.let { chat ->
-                    if (accessRevision == 0) chat.confirmedAccess?.let { dispatch(Msg.Rights(it)) }
                     rawMuted = chat.muted
                     muteOverride = chat.muteOverride
                     sourceLastMessageId = chat.lastMessageId
-                    dispatch(Msg.Membership(muted = shownMuted()))
                 }
-                cachedChat?.unreadCount?.let { dispatch(Msg.UnreadCount(it)) }
+                val anchorId =
+                    if (state().anchorMessageId == null && threadTopMsgId <= 0 && unread <= 0) {
+                        cachedChat?.dialogScrollMessageId
+                    } else {
+                        null
+                    }
+                dispatch(
+                    Msg.CachedChatMeta(
+                        title = chatTitle?.takeIf { it.isNotBlank() && threadTopMsgId <= 0 },
+                        isSelf = isSelfPeer,
+                        isGroup = isGroup,
+                        isChannel = isChannel,
+                        isBot = cachedChat?.isBot,
+                        isForum = forum,
+                        rights = rights,
+                        muted = if (cachedChat != null) shownMuted() else null,
+                        unreadCount = cachedChat?.unreadCount,
+                        readInboxMaxId = cachedChat?.readInboxMaxId,
+                        readOutboxMaxId = cachedChat?.readOutboxMaxId,
+                        peerStatus = cachedChat?.peerStatus,
+                        peerStatusAt = cachedChat?.peerStatusAt,
+                        emojiStatusDocumentId = cachedChat?.emojiStatusDocumentId,
+                        photoCacheKey = cachedChat?.photoCacheKey,
+                        anchorMessageId = anchorId,
+                    ),
+                )
                 cachedChat?.let {
                     applyUnreadCountersFromChat(
                         it.unreadMentionsCount,
                         it.unreadReactionsCount,
                     )
                 }
-                cachedChat?.readInboxMaxId?.let { dispatch(Msg.ReadInbox(it)) }
-                cachedChat?.readOutboxMaxId?.let { dispatch(Msg.ReadOutbox(it)) }
-                dispatch(Msg.PeerStatus(cachedChat?.peerStatus, cachedChat?.peerStatusAt))
-                dispatch(Msg.EmojiStatus(cachedChat?.emojiStatusDocumentId))
-                dispatch(Msg.PhotoCacheKey(cachedChat?.photoCacheKey))
                 val appliedProfile = appliedProfileRequest
                 launch hydrateProfile@{
                     val cachedProfile =
@@ -1197,7 +1209,7 @@ internal class DialogExecutor(
                     }
                 }
                 if (state().anchorMessageId == null && threadTopMsgId <= 0 && unread <= 0) {
-                    dispatch(Msg.Anchor(cachedChat?.dialogScrollMessageId))
+                    // Handled above in Msg.CachedChatMeta.
                 }
                 if (ForumIo.showTopicList(forum, threadTopMsgId)) {
                     loadTopics(reset = true, gen = gen)
@@ -1333,7 +1345,7 @@ internal class DialogExecutor(
                 } else if (!hasMemory) {
                     dispatch(Msg.Loading(true))
                 }
-                launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                val metadataJob = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                     try {
                         hydratePinned(gen)
                         hydrateSenderTags(gen)
@@ -1361,6 +1373,7 @@ internal class DialogExecutor(
                     serverHistoryBoundaryId = slice.rows.minOf { it.id.id }
                     dispatch(Msg.HasOlder(!slice.confirmedStart))
                     dispatch(Msg.Loading(false))
+                    metadataJob.join()
                     loadPinned()
                     loadChatProfile()
                     completeInitialHistoryNavigation()
@@ -1652,9 +1665,18 @@ internal class DialogExecutor(
     }
 
     internal fun loadRecentReactions() {
+        if (memory.cacheAccountGlobals && memory.recentReactions != null) {
+            if (state().recentReactions.isEmpty()) {
+                dispatch(Msg.RecentReactions(memory.recentReactions.orEmpty()))
+            }
+            return
+        }
         scope.launch {
             when (val result = client.getRecentReactions()) {
-                is Outcome.Ok -> dispatch(Msg.RecentReactions(result.value))
+                is Outcome.Ok -> {
+                    if (memory.cacheAccountGlobals) memory.recentReactions = result.value
+                    dispatch(Msg.RecentReactions(result.value))
+                }
                 is Outcome.Err -> Unit
             }
         }
@@ -1683,12 +1705,14 @@ internal class DialogExecutor(
                     val broadcasts = async { (client.getNotifySettings("broadcasts") as? Outcome.Ok)?.value }
                     Triple(users.await(), chats.await(), broadcasts.await())
                 }
-            notifyDefaults =
+            val loaded =
                 NotifyDefaults(
                     users = users ?: return@launch,
                     chats = chats ?: return@launch,
                     broadcasts = broadcasts ?: return@launch,
                 )
+            notifyDefaults = loaded
+            if (memory.cacheAccountGlobals) memory.notifyDefaults = loaded
             val shown = shownMuted()
             if (state().muted != shown) dispatch(Msg.Membership(muted = shown))
         }
@@ -1917,10 +1941,10 @@ internal class DialogExecutor(
                 .take(8)
         if (missingAvatars.isNotEmpty()) {
             val semaphore = Semaphore(4)
-            coroutineScope {
+            val fetched = coroutineScope {
                 missingAvatars.map { (id, placeholder) ->
                     async {
-                        if (!state().isGroup || state().senders[id] !== placeholder) return@async
+                        if (!state().isGroup || state().senders[id] !== placeholder) return@async null
                         val result = semaphore.withPermit {
                             if (!state().isGroup || state().senders[id] !== placeholder) {
                                 null
@@ -1928,13 +1952,17 @@ internal class DialogExecutor(
                                 client.getProfileInBackground(id)
                             }
                         }
-                        if (result is Outcome.Ok) {
-                            if (!state().isGroup || state().senders[id] !== placeholder) return@async
-                            dispatch(Msg.Senders(mapOf(id to result.value)))
+                        if (result is Outcome.Ok && state().isGroup && state().senders[id] === placeholder) {
                             sessionStore?.upsertProfile(result.value)
+                            id to result.value
+                        } else {
+                            null
                         }
                     }
-                }.awaitAll()
+                }.awaitAll().filterNotNull()
+            }
+            if (fetched.isNotEmpty()) {
+                dispatch(Msg.Senders(fetched.toMap()))
             }
         }
     }

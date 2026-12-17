@@ -5,6 +5,7 @@ import com.arkivanov.mvikotlin.core.store.SimpleBootstrapper
 import com.arkivanov.mvikotlin.core.store.Store
 import com.arkivanov.mvikotlin.core.store.StoreFactory
 import com.arkivanov.mvikotlin.extensions.coroutines.CoroutineExecutor
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import org.monogram.core.common.Outcome
 import org.monogram.core.common.push.NotificationLocalStore
@@ -180,6 +181,7 @@ internal class NotificationsStoreFactory(
             val peerModes: Map<Long, PeerNotificationMode>,
             val folderPrefs: Map<Int, NotificationsStore.FolderPrefs>,
         ) : Msg
+        data class KindUpdated(val kind: String, val settings: NotifySettings) : Msg
         data class Local(val state: NotificationsStore.State) : Msg
         data class Loading(val value: Boolean) : Msg
         data class Message(val value: String?) : Msg
@@ -361,25 +363,37 @@ internal class NotificationsStoreFactory(
                         ),
                     )
                 }
-                val users = settings("users")
-                val chats = settings("chats")
-                val broadcasts = settings("broadcasts")
-                val exceptions = when (val result = client.getNotifyExceptions()) {
-                    is Outcome.Ok -> result.value.also { local?.notifyExceptions = it }
-                    is Outcome.Err -> cachedExceptions
-                }
-                val folders = when (val result = client.getFolders()) {
-                    is Outcome.Ok -> result.value
-                    is Outcome.Err -> cachedFolders
-                }
-                val dialogs = if (cachedChats.isNotEmpty()) {
-                    cachedChats
-                } else {
-                    when (val result = client.getChats()) {
-                        is Outcome.Ok -> result.value
-                        is Outcome.Err -> cachedChats
+                val usersDeferred = async { settings("users") }
+                val chatsDeferred = async { settings("chats") }
+                val broadcastsDeferred = async { settings("broadcasts") }
+                val exceptionsDeferred = async {
+                    when (val result = client.getNotifyExceptions()) {
+                        is Outcome.Ok -> result.value.also { local?.notifyExceptions = it }
+                        is Outcome.Err -> cachedExceptions
                     }
                 }
+                val foldersDeferred = async {
+                    when (val result = client.getFolders()) {
+                        is Outcome.Ok -> result.value
+                        is Outcome.Err -> cachedFolders
+                    }
+                }
+                val dialogsDeferred = if (cachedChats.isNotEmpty()) {
+                    null
+                } else {
+                    async {
+                        when (val result = client.getChats()) {
+                            is Outcome.Ok -> result.value
+                            is Outcome.Err -> cachedChats
+                        }
+                    }
+                }
+                val users = usersDeferred.await()
+                val chats = chatsDeferred.await()
+                val broadcasts = broadcastsDeferred.await()
+                val exceptions = exceptionsDeferred.await()
+                val folders = foldersDeferred.await()
+                val dialogs = dialogsDeferred?.await() ?: cachedChats
                 val titles = dialogs.associate { it.id.value to it.title }
                 val exceptIds =
                     exceptions.filter { it.topicId == null }.map { it.chatId.value }.toSet()
@@ -421,12 +435,14 @@ internal class NotificationsStoreFactory(
                     else -> state().users
                 }
                 val settings = current.copy(muteUntil = muteUntil)
-                if (client.updateNotifySettings(kind, settings, PeerId(0)) is Outcome.Ok) {
-                    local?.cacheNotifySettings(kind, 0L, settings)
-                }
+                dispatch(Msg.KindUpdated(kind, settings))
                 if (kind == "stories") local?.storiesEnabled = enabled
                 if (kind == "reactions") local?.reactionsEnabled = enabled
-                refresh()
+                if (client.updateNotifySettings(kind, settings, PeerId(0)) is Outcome.Ok) {
+                    local?.cacheNotifySettings(kind, 0L, settings)
+                } else {
+                    dispatch(Msg.KindUpdated(kind, current))
+                }
             }
         }
 
@@ -442,10 +458,12 @@ internal class NotificationsStoreFactory(
                     else -> state().users
                 }
                 val settings = transform(current)
+                dispatch(Msg.KindUpdated(kind, settings))
                 if (client.updateNotifySettings(kind, settings, PeerId(0)) is Outcome.Ok) {
                     local?.cacheNotifySettings(kind, 0L, settings)
+                } else {
+                    dispatch(Msg.KindUpdated(kind, current))
                 }
-                refresh()
             }
         }
 
@@ -547,6 +565,11 @@ internal class NotificationsStoreFactory(
                 chatsById = msg.chatsById,
                 addableChats = msg.addableChats,
             )
+            is Msg.KindUpdated -> when (msg.kind) {
+                "chats" -> copy(chats = msg.settings)
+                "broadcasts" -> copy(broadcasts = msg.settings)
+                else -> copy(users = msg.settings)
+            }
             is Msg.Local -> msg.state
             is Msg.Loading -> copy(loading = msg.value)
             is Msg.Message -> copy(message = msg.value)

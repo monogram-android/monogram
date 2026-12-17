@@ -57,39 +57,46 @@ internal fun MessageText(
     val density = LocalDensity.current
     val fontSizePx = with(density) { textStyle.fontSize.toPx() }
     val maxMathWidthPx = with(density) { 240.dp.roundToPx() }
-    val loadedFormulaImages by produceState<Map<MathSpan, ImageBitmap>>(
-        mathSpans.mapNotNull { span ->
-            DialogRenderCache.formula(
-                DialogRenderCache.formulaKey(
-                    span.source, span.display, contentColor.toArgb(), fontSizePx, maxMathWidthPx,
-                ),
-            )?.let { span to it }
-        }.toMap(),
-        mathSpans, contentColor, fontSizePx, maxMathWidthPx,
-    ) {
-        value = withContext(Dispatchers.Default) {
-            buildMap {
-                for (span in mathSpans) {
-                    ensureActive()
-                    val key = DialogRenderCache.formulaKey(
-                        span.source, span.display, contentColor.toArgb(), fontSizePx, maxMathWidthPx,
-                    )
-                    val cached = DialogRenderCache.formula(key)
-                    if (cached != null) {
-                        put(span, cached)
-                        continue
-                    }
-                    renderLatexBitmap(
-                        span.source, span.display, contentColor.toArgb(), fontSizePx, maxMathWidthPx,
-                    )?.let {
-                        DialogRenderCache.putFormula(key, it)
-                        put(span, it)
+    val formulaImages: Map<MathSpan, ImageBitmap> =
+        if (mathSpans.isEmpty()) {
+            emptyMap()
+        } else {
+            val loadedFormulaImages by produceState<Map<MathSpan, ImageBitmap>>(
+                mathSpans.mapNotNull { span ->
+                    DialogRenderCache.formula(
+                        DialogRenderCache.formulaKey(
+                            span.source, span.display, contentColor.toArgb(), fontSizePx, maxMathWidthPx,
+                        ),
+                    )?.let { span to it }
+                }.toMap(),
+                mathSpans, contentColor, fontSizePx, maxMathWidthPx,
+            ) {
+                value = withContext(Dispatchers.Default) {
+                    buildMap {
+                        for (span in mathSpans) {
+                            ensureActive()
+                            val key = DialogRenderCache.formulaKey(
+                                span.source, span.display, contentColor.toArgb(), fontSizePx, maxMathWidthPx,
+                            )
+                            val cached = DialogRenderCache.formula(key)
+                            if (cached != null) {
+                                put(span, cached)
+                                continue
+                            }
+                            renderLatexBitmap(
+                                span.source, span.display, contentColor.toArgb(), fontSizePx, maxMathWidthPx,
+                            )?.let {
+                                DialogRenderCache.putFormula(key, it)
+                                put(span, it)
+                            }
+                        }
                     }
                 }
             }
+            remember(loadedFormulaImages, mathSpans) {
+                loadedFormulaImages.filterKeys { it in mathSpans }
+            }
         }
-    }
-    val formulaImages = loadedFormulaImages.filterKeys { it in mathSpans }
     // A hidden spoiler reveals on tap, so it is handled as a link inside the text. The listener is
     // remembered and reads the latest lambda, so the annotated string only rebuilds on real changes.
     val latestSpoilerClick = androidx.compose.runtime.rememberUpdatedState(onSpoilerClick)
@@ -180,11 +187,18 @@ internal fun MessageText(
             )
         }
     } else {
+        val combinedInline = remember(emojiInline, formulaInline) {
+            when {
+                emojiInline.isEmpty() -> formulaInline
+                formulaInline.isEmpty() -> emojiInline
+                else -> emojiInline + formulaInline
+            }
+        }
         Text(
             text = renderedText,
             style = textStyle,
             color = contentColor,
-            inlineContent = emojiInline + formulaInline,
+            inlineContent = combinedInline,
             onTextLayout = onTextLayout,
             modifier = modifier,
         )

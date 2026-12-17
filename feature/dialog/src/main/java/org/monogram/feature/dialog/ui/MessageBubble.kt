@@ -49,6 +49,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -79,7 +81,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import org.monogram.core.common.Outcome
 import org.monogram.core.models.Message
 import org.monogram.core.models.MessageReaction
@@ -93,6 +97,7 @@ import org.monogram.core.ui.localizedServiceMessage
 import org.monogram.core.ui.menu.AppMenuItem
 import org.monogram.core.ui.menu.AppMenuPopup
 import org.monogram.core.ui.menu.AppMenuSurface
+import org.monogram.core.ui.rememberCacheGeneration
 import org.monogram.core.ui.rememberEnsuredFile
 import org.monogram.core.ui.rememberStrippedPreview
 import org.monogram.feature.dialog.InlineTranslation
@@ -100,8 +105,11 @@ import org.monogram.feature.dialog.R
 import org.monogram.feature.dialog.isNonVisualAlbum
 import org.monogram.feature.dialog.isVisualAlbum
 import org.monogram.network.http.MediaRepository
+import org.monogram.network.http.peerPhotoSmallCacheKey
 import java.text.DateFormat.getDateInstance
 import java.util.Locale
+
+private class BubbleOffsetRef(var value: Offset = Offset.Zero)
 
 @OptIn(
     ExperimentalFoundationApi::class,
@@ -159,28 +167,16 @@ fun MessageBubble(
     modifier: Modifier = Modifier,
 ) {
     val outgoing = message.outgoing
-    var bubblePosition by remember { mutableStateOf(Offset.Zero) }
+    val bubblePosition = remember { BubbleOffsetRef() }
     val summary = inlineTranslation?.takeIf { it.summary }
     val summaryResult = summary?.takeUnless { it.loading || it.error != null }?.result
     var showSummaryOriginal by remember(message.id, summaryResult) { mutableStateOf(false) }
     var summarySpoilersVisible by remember(message.id, summaryResult) { mutableStateOf(false) }
     val visibleSummary = summaryResult?.takeUnless { showSummaryOriginal }
-    var bubbleContainerLeft by remember { mutableStateOf(0f) }
-    var bubbleLeft by remember { mutableStateOf(0f) }
-    var bubbleWidth by remember { mutableStateOf(0) }
-    val density = LocalDensity.current
+    val bubbleContainerLeft = remember { mutableFloatStateOf(0f) }
+    val bubbleLeft = remember { mutableFloatStateOf(0f) }
+    val bubbleWidth = remember { mutableIntStateOf(0) }
     val showSummaryButton = !outgoing && onSummarize != null && summary == null
-    val summaryOffsetX = if (!showSummaryButton) {
-        0.dp
-    } else {
-        with(density) {
-            if (bubbleWidth > 0) {
-                (bubbleLeft + bubbleWidth - bubbleContainerLeft).toDp() + 4.dp
-            } else {
-                44.dp
-            }
-        }
-    }
 
     if (message.mediaKind == "service") {
         Box(
@@ -209,21 +205,30 @@ fun MessageBubble(
         return
     }
     val stickerOnly = isStickerOnly(message)
-    val appearanceKey = message.randomId?.takeIf { it != 0L } ?: message.id.id.toLong()
-    var appearancePlayed by rememberSaveable(appearanceKey) {
-        mutableStateOf(false)
-    }
-    val appear = remember(appearanceKey) {
-        Animatable(if (!appearancePlayed && message.shouldPlayAppear()) 0f else 1f)
-    }
-    LaunchedEffect(appearanceKey) {
-        appearancePlayed = true
-        if (appear.value < 1f) {
-            appear.animateTo(
-                1f,
-                animationSpec = tween(durationMillis = 180),
-            )
+    val shouldAnimateAppear = message.shouldPlayAppear()
+    val appearModifier = if (shouldAnimateAppear) {
+        val appearanceKey = message.randomId?.takeIf { it != 0L } ?: message.id.id.toLong()
+        var appearancePlayed by rememberSaveable(appearanceKey) {
+            mutableStateOf(false)
         }
+        val appear = remember(appearanceKey) {
+            Animatable(if (!appearancePlayed) 0f else 1f)
+        }
+        LaunchedEffect(appearanceKey) {
+            appearancePlayed = true
+            if (appear.value < 1f) {
+                appear.animateTo(
+                    1f,
+                    animationSpec = tween(durationMillis = 180),
+                )
+            }
+        }
+        Modifier.graphicsLayer {
+            val t = appear.value
+            translationY = (1f - t) * (if (outgoing) 6f else 10f)
+        }
+    } else {
+        Modifier
     }
     var spoilersVisible by remember(message.id) { mutableStateOf(false) }
     val renderedBlocks = rememberMessageBlocks(message.text.orEmpty(), message.entities)
@@ -297,50 +302,11 @@ fun MessageBubble(
         verticalAlignment = Alignment.Bottom,
     ) {
         if (!outgoing && showAvatar) {
-            val cacheGeneration = mediaRepository?.cacheGeneration?.collectAsState()?.value ?: 0L
-            val senderAvatar = rememberEnsuredFile(
-                generation = cacheGeneration,
-                identity = Triple(mediaRepository, sender?.id?.value, sender?.avatarCacheKey),
-                resolve = {
-                    sender?.avatarCacheKey?.let { mediaRepository?.cachedFile(it) }
-                },
-                ensure = {
-                    val repo = mediaRepository ?: return@rememberEnsuredFile null
-                    val peer = sender?.id ?: return@rememberEnsuredFile null
-                    val key = peerAvatarCacheKey(peer, sender.avatarCacheKey)
-                    when (val result = repo.ensureLocalAvatar(peer, key)) {
-                        is Outcome.Ok -> result.value
-                        is Outcome.Err -> null
-                    }
-                },
-            )
-            PeerAvatar(
-                title = senderTitle.orEmpty(),
-                size = 28.dp,
-                imageFile = senderAvatar,
-                previewBytes = rememberStrippedPreview(
-                    Triple(
-                        mediaRepository,
-                        sender?.id,
-                        sender?.avatarCacheKey,
-                    ),
-                ) {
-                    sender?.id?.let {
-                        mediaRepository?.peerInlineThumbJpeg(
-                            it,
-                            sender.avatarCacheKey,
-                        )
-                    }
-                },
-                modifier = Modifier
-                    .padding(end = 6.dp, bottom = 2.dp)
-                    .then(
-                        if (onOpenSender != null) {
-                            Modifier.clickable(onClick = onOpenSender)
-                        } else {
-                            Modifier
-                        },
-                    ),
+            BubbleSenderAvatar(
+                sender = sender,
+                senderTitle = senderTitle,
+                mediaRepository = mediaRepository,
+                onOpenSender = onOpenSender,
             )
         } else if (!outgoing && reserveAvatarGutter) {
             Spacer(Modifier.size(width = 34.dp, height = 28.dp))
@@ -356,10 +322,7 @@ fun MessageBubble(
                     align = if (outgoing) Alignment.End else Alignment.Start,
                 )
                 .width(IntrinsicSize.Max)
-                .graphicsLayer {
-                    val t = appear.value
-                    translationY = (1f - t) * (if (outgoing) 6f else 10f)
-                },
+                .then(appearModifier),
             horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
         ) {
             Box(
@@ -368,7 +331,7 @@ fun MessageBubble(
                     .then(
                         if (showSummaryButton) {
                             Modifier.onGloballyPositioned {
-                                bubbleContainerLeft = it.positionInWindow().x
+                                bubbleContainerLeft.floatValue = it.positionInWindow().x
                             }
                         } else {
                             Modifier
@@ -381,8 +344,8 @@ fun MessageBubble(
                         .then(
                             if (showSummaryButton) {
                                 Modifier.onGloballyPositioned {
-                                    bubbleLeft = it.positionInWindow().x
-                                    bubbleWidth = it.size.width
+                                    bubbleLeft.floatValue = it.positionInWindow().x
+                                    bubbleWidth.intValue = it.size.width
                                 }
                             } else {
                                 Modifier
@@ -402,26 +365,26 @@ fun MessageBubble(
                                 val openMenu = rememberUpdatedState(onOpenMenu)
                                 val hold = rememberUpdatedState(onLongPress)
                                 Modifier.onGloballyPositioned {
-                                        bubblePosition = it.positionInWindow()
+                                        bubblePosition.value = it.positionInWindow()
                                     }.pointerInput(hasSpoiler) {
                                         if (hasSpoiler) {
                                             menuOrHold(
                                                 onTap = {
                                                     spoilersVisible = !spoilersVisible
-                                                    openMenu.value.invoke(bubblePosition)
+                                                    openMenu.value.invoke(bubblePosition.value)
                                                 },
                                                 onLongPress = {
                                                     hold.value?.invoke() ?: openMenu.value.invoke(
-                                                        bubblePosition,
+                                                        bubblePosition.value,
                                                     )
                                                 },
                                             )
                                         } else {
                                             menuOrHold(
-                                                onTap = { openMenu.value.invoke(bubblePosition + it) },
+                                                onTap = { openMenu.value.invoke(bubblePosition.value + it) },
                                                 onLongPress = {
                                                     hold.value?.invoke() ?: openMenu.value.invoke(
-                                                        bubblePosition,
+                                                        bubblePosition.value,
                                                     )
                                                 },
                                             )
@@ -580,7 +543,7 @@ fun MessageBubble(
                                 onLongPress = onLongPress ?: onOpenMenu?.let { open ->
                                     {
                                         open(
-                                            bubblePosition,
+                                            bubblePosition.value,
                                         )
                                     }
                                 },
@@ -615,7 +578,7 @@ fun MessageBubble(
                                         onLongPress = onLongPress ?: onOpenMenu?.let { open ->
                                             {
                                                 open(
-                                                    bubblePosition,
+                                                    bubblePosition.value,
                                                 )
                                             }
                                         },
@@ -654,7 +617,7 @@ fun MessageBubble(
                                 onLongPress = onLongPress ?: onOpenMenu?.let { open ->
                                     {
                                         open(
-                                            bubblePosition,
+                                            bubblePosition.value,
                                         )
                                     }
                                 },
@@ -1143,7 +1106,15 @@ fun MessageBubble(
                     FilledTonalIconButton(
                         onClick = onSummarize,
                         modifier = Modifier
-                            .offset(x = summaryOffsetX, y = 2.dp)
+                            .offset {
+                                val width = bubbleWidth.intValue
+                                val xPx = if (width > 0) {
+                                    (bubbleLeft.floatValue + width - bubbleContainerLeft.floatValue + 4.dp.toPx()).roundToInt()
+                                } else {
+                                    44.dp.roundToPx()
+                                }
+                                IntOffset(xPx, 2.dp.roundToPx())
+                            }
                             .size(40.dp),
                     ) {
                         Icon(
@@ -1314,4 +1285,65 @@ private suspend fun PointerInputScope.menuOrHold(
             change.consume()
         }
     }
+}
+
+@Composable
+private fun BubbleSenderAvatar(
+    sender: Profile?,
+    senderTitle: String?,
+    mediaRepository: MediaRepository?,
+    onOpenSender: (() -> Unit)?,
+) {
+    val avatarKey = sender?.id?.let { peerAvatarCacheKey(it, sender.avatarCacheKey) }
+    val generationFlow = remember(mediaRepository, avatarKey) {
+        avatarKey?.let { key ->
+            mediaRepository?.cacheGeneration(listOf(key, peerPhotoSmallCacheKey(key)))
+        }
+    }
+    val senderAvatar = rememberEnsuredFile(
+        generation = rememberCacheGeneration(generationFlow),
+        identity = Triple(mediaRepository, sender?.id?.value, avatarKey),
+        resolve = {
+            sender?.avatarCacheKey?.let { mediaRepository?.cachedFile(it) }
+                ?: avatarKey?.let { mediaRepository?.cachedFile(it) }
+        },
+        ensure = {
+            val repo = mediaRepository ?: return@rememberEnsuredFile null
+            val peer = sender?.id ?: return@rememberEnsuredFile null
+            val key = avatarKey ?: peerAvatarCacheKey(peer, sender.avatarCacheKey)
+            when (val result = repo.ensureLocalAvatar(peer, key)) {
+                is Outcome.Ok -> result.value
+                is Outcome.Err -> null
+            }
+        },
+    )
+    PeerAvatar(
+        title = senderTitle.orEmpty(),
+        size = 28.dp,
+        imageFile = senderAvatar,
+        previewBytes = rememberStrippedPreview(
+            identity = Triple(
+                mediaRepository,
+                sender?.id,
+                sender?.avatarCacheKey,
+            ),
+            demand = senderAvatar == null,
+        ) {
+            sender?.id?.let {
+                mediaRepository?.peerInlineThumbJpeg(
+                    it,
+                    sender.avatarCacheKey,
+                )
+            }
+        },
+        modifier = Modifier
+            .padding(end = 6.dp, bottom = 2.dp)
+            .then(
+                if (onOpenSender != null) {
+                    Modifier.clickable(onClick = onOpenSender)
+                } else {
+                    Modifier
+                },
+            ),
+    )
 }

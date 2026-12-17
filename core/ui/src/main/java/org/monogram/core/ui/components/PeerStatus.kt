@@ -46,9 +46,8 @@ fun isPeerOnline(
  */
 @Composable
 fun rememberPeerStatusNow(status: String?, statusAt: Long?): Long {
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var now by remember(status, statusAt) { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(status, statusAt) {
-        now = System.currentTimeMillis()
         if (status != WireOnline) return@LaunchedEffect
         val remaining = onlineLeaseRemaining(statusAt)
         if (remaining > 0) delay(remaining)

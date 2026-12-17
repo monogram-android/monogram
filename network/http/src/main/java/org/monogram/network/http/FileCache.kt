@@ -29,6 +29,12 @@ data class StorageAccounting(
     val totalBytes: Long get() = completedBytes + protectedBytes + partialBytes + reservedBytes
 }
 
+data class CacheUsageSnapshot(
+    val totalBytes: Long,
+    val byKind: Map<String, Long>,
+    val byChat: Map<Long, Long>,
+)
+
 class FileCache(
     private val root: File,
     maxBytes: Long = 256L * 1024L * 1024L,
@@ -659,6 +665,32 @@ class FileCache(
                     id to row.bytes
                 }.groupBy({ it.first }, { it.second })
                 .mapValues { it.value.sum() }
+        }
+
+    /** Computes total bytes, usage by kind, and usage by chat in one lock and one disk walk. */
+    fun usageSnapshot(): CacheUsageSnapshot =
+        synchronized(recordsLock) {
+            ensureIndexLoaded()
+            val byKind = LinkedHashMap<String, Long>()
+            val byChat = LinkedHashMap<Long, Long>()
+            var indexed = 0L
+            for (row in records.values) {
+                indexed += row.bytes
+                byKind[row.kind] = (byKind[row.kind] ?: 0L) + row.bytes
+                row.chatId?.let { id ->
+                    byChat[id] = (byChat[id] ?: 0L) + row.bytes
+                }
+            }
+            val diskTotal = totalBytes()
+            val leftover = (diskTotal - indexed).coerceAtLeast(0L)
+            if (leftover > 0L) {
+                byKind[KIND_OTHER] = (byKind[KIND_OTHER] ?: 0L) + leftover
+            }
+            CacheUsageSnapshot(
+                totalBytes = diskTotal,
+                byKind = byKind,
+                byChat = byChat,
+            )
         }
 
     fun clearChat(chatId: Long): Long {

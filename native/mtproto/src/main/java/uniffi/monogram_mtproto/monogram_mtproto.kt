@@ -3848,8 +3848,6 @@ data class DialogsPageDto (
     var `nextCursor`: DialogsCursorDto?
     ,
     var `isSlice`: kotlin.Boolean
-    ,
-    var `archiveUnreadChats`: kotlin.Int? = null
 
 ){
 
@@ -3870,7 +3868,6 @@ public object FfiConverterTypeDialogsPageDto: FfiConverterRustBuffer<DialogsPage
             FfiConverterInt.read(buf),
             FfiConverterOptionalTypeDialogsCursorDto.read(buf),
             FfiConverterBoolean.read(buf),
-            FfiConverterOptionalInt.read(buf),
         )
     }
 
@@ -3878,8 +3875,7 @@ public object FfiConverterTypeDialogsPageDto: FfiConverterRustBuffer<DialogsPage
             FfiConverterSequenceTypeChatDto.allocationSize(value.`chats`) +
             FfiConverterInt.allocationSize(value.`rawCount`) +
             FfiConverterOptionalTypeDialogsCursorDto.allocationSize(value.`nextCursor`) +
-            FfiConverterBoolean.allocationSize(value.`isSlice`) +
-            FfiConverterOptionalInt.allocationSize(value.`archiveUnreadChats`)
+            FfiConverterBoolean.allocationSize(value.`isSlice`)
     )
 
     override fun write(value: DialogsPageDto, buf: ByteBuffer) {
@@ -3887,7 +3883,6 @@ public object FfiConverterTypeDialogsPageDto: FfiConverterRustBuffer<DialogsPage
             FfiConverterInt.write(value.`rawCount`, buf)
             FfiConverterOptionalTypeDialogsCursorDto.write(value.`nextCursor`, buf)
             FfiConverterBoolean.write(value.`isSlice`, buf)
-            FfiConverterOptionalInt.write(value.`archiveUnreadChats`, buf)
     }
 }
 

@@ -64,6 +64,8 @@ jobs:
             test -s app/src/main/generated/baselineProfiles/baseline-prof.txt
             test -s app/src/main/generated/baselineProfiles/startup-prof.txt
             grep -Fq 'Lorg/monogram/feature/settings/ui/ProxySettingsKt;' app/src/main/generated/baselineProfiles/baseline-prof.txt
+            grep -Fq 'Lorg/monogram/feature/chats/' app/src/main/generated/baselineProfiles/baseline-prof.txt
+            grep -Fq 'Lorg/monogram/feature/dialog/' app/src/main/generated/baselineProfiles/baseline-prof.txt
             ./gradlew :benchmark:connectedBenchmarkPerformanceAndroidTest -PtargetAbi=x86_64 -PskipNativeBuild=true -Pandroid.testInstrumentationRunnerArguments.class=org.monogram.benchmark.StartupBenchmark -Pandroid.testInstrumentationRunnerArguments.androidx.benchmark.suppressErrors=EMULATOR
       - name: Upload profiles, test reports and traces
         if: always()

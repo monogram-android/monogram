@@ -12,20 +12,39 @@ class BaselineProfileGenerator {
     val baselineProfile = BaselineProfileRule()
 
     @Test
-    fun signedOutStartup() = baselineProfile.collect(
-        packageName = TARGET_PACKAGE,
-        includeInStartupProfile = true,
-    ) {
-        pressHome()
-        startActivityAndWait()
-        awaitSignIn()
+    fun signedOutStartup() {
+        clearTargetPackageData()
+        baselineProfile.collect(
+            packageName = TARGET_PACKAGE,
+            includeInStartupProfile = true,
+        ) {
+            pressHome()
+            startActivityAndWait()
+            awaitSignIn()
+        }
     }
 
     @Test
-    fun connectionSettings() = baselineProfile.collect(packageName = TARGET_PACKAGE) {
-        pressHome()
-        startActivityAndWait()
-        awaitSignIn()
-        openAndCloseConnectionSettings()
+    fun connectionSettings() {
+        clearTargetPackageData()
+        baselineProfile.collect(packageName = TARGET_PACKAGE) {
+            pressHome()
+            startActivityAndWait()
+            awaitSignIn()
+            openAndCloseConnectionSettings()
+        }
+    }
+
+    @Test
+    fun loggedInChatsAndDialog() {
+        clearTargetPackageData()
+        baselineProfile.collect(
+            packageName = TARGET_PACKAGE,
+            includeInStartupProfile = true,
+        ) {
+            pressHome()
+            startLoggedInAndWait()
+            browseChatsAndDialog()
+        }
     }
 }

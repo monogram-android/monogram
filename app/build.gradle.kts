@@ -154,7 +154,10 @@ android {
         compose = true
         buildConfig = true
     }
-    sourceSets.getByName("androidTest").assets.srcDir("../core/database/schemas")
+    sourceSets.getByName("androidTest").assets.directories.add("../core/database/schemas")
+    listOf("debug", "release", "beta").forEach { name ->
+        sourceSets.getByName(name).kotlin.directories.add("src/prod/java")
+    }
 }
 
 androidComponents {
@@ -163,6 +166,9 @@ androidComponents {
         // Run after its finalizeDsl callback has created and initialized collection build types.
         extension.buildTypes.filter { it.name.startsWith("nonMinified") }.forEach {
             it.optimization.enable = false
+        }
+        listOf("nonMinifiedPerformance", "benchmarkPerformance").forEach { name ->
+            extension.sourceSets.findByName(name)?.kotlin?.directories?.add("src/performance/java")
         }
     }
     onVariants { variant ->

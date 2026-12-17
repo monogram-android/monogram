@@ -24,30 +24,58 @@ class StartupBenchmark {
         CompilationMode.Partial(baselineProfileMode = BaselineProfileMode.Require),
     )
 
-    private fun coldStartup(compilationMode: CompilationMode) = benchmark.measureRepeated(
-        packageName = TARGET_PACKAGE,
-        metrics = listOf(StartupTimingMetric()),
-        compilationMode = compilationMode,
-        startupMode = StartupMode.COLD,
-        iterations = 5,
-        setupBlock = { pressHome() },
-    ) {
-        startActivityAndWait()
-        awaitSignIn()
+    @Test
+    fun loggedInColdStartupWithoutProfile() = loggedInColdStartup(CompilationMode.None())
+
+    @Test
+    fun loggedInColdStartupWithProfile() = loggedInColdStartup(
+        CompilationMode.Partial(baselineProfileMode = BaselineProfileMode.Require),
+    )
+
+    private fun coldStartup(compilationMode: CompilationMode) {
+        clearTargetPackageData()
+        benchmark.measureRepeated(
+            packageName = TARGET_PACKAGE,
+            metrics = listOf(StartupTimingMetric()),
+            compilationMode = compilationMode,
+            startupMode = StartupMode.COLD,
+            iterations = 5,
+            setupBlock = { pressHome() },
+        ) {
+            startActivityAndWait()
+            awaitSignIn()
+        }
+    }
+
+    private fun loggedInColdStartup(compilationMode: CompilationMode) {
+        clearTargetPackageData()
+        benchmark.measureRepeated(
+            packageName = TARGET_PACKAGE,
+            metrics = listOf(StartupTimingMetric()),
+            compilationMode = compilationMode,
+            startupMode = StartupMode.COLD,
+            iterations = 5,
+            setupBlock = { pressHome() },
+        ) {
+            startLoggedInAndWait()
+        }
     }
 
     @Test
-    fun connectionSettingsFrames() = benchmark.measureRepeated(
-        packageName = TARGET_PACKAGE,
-        metrics = listOf(FrameTimingMetric()),
-        compilationMode = CompilationMode.Partial(baselineProfileMode = BaselineProfileMode.Require),
-        iterations = 5,
-        setupBlock = {
-            pressHome()
-            startActivityAndWait()
-            awaitSignIn()
-        },
-    ) {
-        openAndCloseConnectionSettings()
+    fun connectionSettingsFrames() {
+        clearTargetPackageData()
+        benchmark.measureRepeated(
+            packageName = TARGET_PACKAGE,
+            metrics = listOf(FrameTimingMetric()),
+            compilationMode = CompilationMode.Partial(baselineProfileMode = BaselineProfileMode.Require),
+            iterations = 5,
+            setupBlock = {
+                pressHome()
+                startActivityAndWait()
+                awaitSignIn()
+            },
+        ) {
+            openAndCloseConnectionSettings()
+        }
     }
 }

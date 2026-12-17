@@ -499,6 +499,7 @@ class RootComponent(
         scope.launch {
             val bridged = client as? BridgedMtprotoClient ?: return@launch
             if (sessionStore?.readMeta(SessionMetadataStore.KEY_AUTHORIZED) == "0") return@launch
+            if (org.monogram.BenchmarkSeed.isActive(sessionStore)) return@launch
             val result = withContext(Dispatchers.IO) { bridged.isAuthorized() }
             if (sessionStore?.readMeta(SessionMetadataStore.KEY_AUTHORIZED) == "0") return@launch
             if (result is Outcome.Ok && result.value) {

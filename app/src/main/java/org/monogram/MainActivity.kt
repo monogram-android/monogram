@@ -169,6 +169,9 @@ open class MainActivity : ComponentActivity() {
         }
         lifecycleScope.launch {
             app.awaitReady()
+            withContext(Dispatchers.IO) {
+                BenchmarkSeed.prepareForLaunch(app, intent)
+            }
             if (!notificationIntentHandled && isNotificationIntent(intent.action)) {
                 when (
                     val route =

@@ -245,8 +245,6 @@ pub struct DialogsPageDto {
     /// Absent when there is no advancing Telegram offset.
     pub next_cursor: Option<DialogsCursorDto>,
     pub is_slice: bool,
-    #[uniffi(default = None)]
-    pub archive_unread_chats: Option<i32>,
 }
 
 pub type FolderDto = mono_proto_types::dto::FolderDto;

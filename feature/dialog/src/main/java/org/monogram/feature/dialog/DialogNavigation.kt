@@ -5,6 +5,9 @@ import org.monogram.core.models.ForumTopic
 import org.monogram.core.models.Message
 import org.monogram.core.models.PeerId
 import org.monogram.core.models.Profile
+import org.monogram.core.models.findMatchingPendingOutgoing
+import org.monogram.core.models.isConfirmedOutgoing
+import org.monogram.core.models.isLocalPendingOrUnsent
 import org.monogram.core.ui.components.AppSyncStatus
 
 /** https://core.telegram.org/api/offsets — `add_offset = unreadCount - 1` for the next unread mention/reaction. */
@@ -428,18 +431,80 @@ fun dialogSyncStatus(
 
 const val SEARCH_DEBOUNCE_MS = 300L
 
+private data class LocalReconciliation(
+    val keptLocal: List<Message>,
+    val reconciledIncoming: List<Message>,
+    val matchedLocalIds: Set<Int>,
+)
+
+private fun reconcileLocalAgainstIncoming(
+    localCandidates: List<Message>,
+    incoming: List<Message>,
+): LocalReconciliation {
+    if (localCandidates.isEmpty() || incoming.isEmpty()) {
+        return LocalReconciliation(localCandidates, incoming, emptySet())
+    }
+    val incomingIds = incoming.mapTo(HashSet()) { it.id.id }
+    val updatedIncoming = incoming.toMutableList()
+    val remainingConfirmedIndices = incoming.indices.filterTo(mutableListOf()) { idx ->
+        incoming[idx].isConfirmedOutgoing()
+    }
+    val keptLocal = mutableListOf<Message>()
+    val matchedLocalIds = HashSet<Int>()
+    for (local in localCandidates) {
+        if (local.id.id in incomingIds) {
+            matchedLocalIds += local.id.id
+            continue
+        }
+        val localRandomId = local.randomId?.takeIf { it != 0L }
+        var matchedPos = -1
+        if (localRandomId != null) {
+            matchedPos = remainingConfirmedIndices.indexOfFirst { idx ->
+                updatedIncoming[idx].randomId == localRandomId
+            }
+        }
+        if (matchedPos < 0) {
+            matchedPos = remainingConfirmedIndices.indexOfFirst { idx ->
+                val candidate = updatedIncoming[idx]
+                (candidate.randomId == null || candidate.randomId == 0L) &&
+                    findMatchingPendingOutgoing(
+                        candidates = listOf(local),
+                        confirmed = candidate,
+                        maxDateDeltaSeconds = 600L,
+                    ) != null
+            }
+        }
+        if (matchedPos >= 0) {
+            val matchedIndex = remainingConfirmedIndices.removeAt(matchedPos)
+            val matched = updatedIncoming[matchedIndex]
+            if ((matched.randomId == null || matched.randomId == 0L) && localRandomId != null) {
+                updatedIncoming[matchedIndex] = matched.copy(randomId = localRandomId)
+            }
+            matchedLocalIds += local.id.id
+        } else {
+            keptLocal += local
+        }
+    }
+    return LocalReconciliation(keptLocal, updatedIncoming, matchedLocalIds)
+}
+
 fun mergeOrReplaceMessages(
     current: List<Message>,
     incoming: List<Message>,
     replace: Boolean,
 ): List<Message> {
-    val merged = if (replace || current.isEmpty()) incoming else incoming + current
-    val incomingIds = merged.mapTo(HashSet()) { it.id.id }
-    val local =
-        current.filter { message ->
-            (message.pending || message.failed || message.id.id <= 0) && message.id.id !in incomingIds
+    val localCandidates = current.filter { it.isLocalPendingOrUnsent() }
+    val (local, reconciledIncoming, matchedLocalIds) =
+        reconcileLocalAgainstIncoming(localCandidates, incoming)
+    val base =
+        if (replace || current.isEmpty()) {
+            reconciledIncoming
+        } else {
+            val remainingCurrent =
+                if (matchedLocalIds.isEmpty()) current else current.filterNot { it.id.id in matchedLocalIds }
+            reconciledIncoming + remainingCurrent
         }
-    return if (local.isEmpty()) merged else local + merged
+    return if (local.isEmpty()) base else local + base
 }
 
 fun mergeLiveEdgeMessages(
@@ -451,12 +516,21 @@ fun mergeLiveEdgeMessages(
     val minIncoming = incoming.minOf { it.id.id }
     val maxIncoming = incoming.maxOf { it.id.id }
     val incomingIds = incoming.mapTo(HashSet()) { it.id.id }
+    val localCandidates =
+        current.filter { message ->
+            message.isLocalPendingOrUnsent() && message.id.id !in incomingIds
+        }
+    val (keptLocal, reconciledIncoming, _) = reconcileLocalAgainstIncoming(localCandidates, incoming)
+    val keptLocalIds = keptLocal.mapTo(HashSet()) { it.id.id }
     val keep =
         current.filter { message ->
-            message.id.id < minIncoming || message.id.id > maxIncoming ||
-                ((message.pending || message.failed || message.id.id <= 0) && message.id.id !in incomingIds)
+            if (message.isLocalPendingOrUnsent()) {
+                message.id.id in keptLocalIds
+            } else {
+                message.id.id < minIncoming || message.id.id > maxIncoming
+            }
         }
-    return incoming + keep
+    return reconciledIncoming + keep
 }
 
 /** Median adjacent-ID gap among the newest rows, padded so a sparse cache island is not next. */

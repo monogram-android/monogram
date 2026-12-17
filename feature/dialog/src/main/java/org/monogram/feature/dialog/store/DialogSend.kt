@@ -187,6 +187,7 @@ internal fun DialogExecutor.sendUpload(
             result = client.sendUploadedMedia(
                 chatId, item, replyId, topId, TextEntities.serialize(captionEntities)
             ),
+            randomId = randomId,
         )
     }
 }
@@ -259,7 +260,7 @@ internal fun DialogExecutor.sendAlbum(items: List<UploadItem>, useDraft: Boolean
                 pending.forEachIndexed { index, (local, _) ->
                     val sent = result.value.getOrNull(index)
                     if (sent != null) {
-                        replaceOutgoing(local.id.id, sent)
+                        replaceOutgoing(local.id.id, sent, local.randomId)
                     }
                 }
                 if (result.value.size > pending.size) {
@@ -320,21 +321,38 @@ internal fun DialogExecutor.pendingOutgoing(
     )
 }
 
-internal suspend fun DialogExecutor.finishOutgoingSend(pendingId: Int, result: Outcome<Message>) {
+internal suspend fun DialogExecutor.finishOutgoingSend(
+    pendingId: Int,
+    result: Outcome<Message>,
+    randomId: Long? = null,
+) {
     when (result) {
-        is Outcome.Ok -> replaceOutgoing(pendingId, result.value)
+        is Outcome.Ok -> replaceOutgoing(pendingId, result.value, randomId)
         is Outcome.Err -> failOrKeepOutgoing(pendingId, result.telegramError)
     }
 }
 
-internal suspend fun DialogExecutor.replaceOutgoing(pendingId: Int, sent: Message) {
+internal suspend fun DialogExecutor.replaceOutgoing(
+    pendingId: Int,
+    sent: Message,
+    randomId: Long? = null,
+) {
     if (sent.id.id <= 0) return
-    val pending = snapshot().messages.firstOrNull { it.id.id == pendingId }
-    val resolved = if (sent.entities.isEmpty() && sent.text == pending?.text) {
+    val currentMessages = snapshot().messages
+    val effectiveRandomId =
+        sent.randomId?.takeIf { it != 0L }
+            ?: randomId?.takeIf { it != 0L }
+            ?: currentMessages.firstOrNull { it.id.id == pendingId }?.randomId?.takeIf { it != 0L }
+    val pending =
+        currentMessages.firstOrNull { it.id.id == pendingId }
+            ?: effectiveRandomId?.let { rid -> currentMessages.firstOrNull { it.randomId == rid } }
+            ?: currentMessages.firstOrNull { it.id.id == sent.id.id }
+    val base = if (sent.entities.isEmpty() && sent.text == pending?.text) {
         sent.copy(entities = pending?.entities.orEmpty())
     } else sent
+    val resolved = base.copy(randomId = base.randomId?.takeIf { it != 0L } ?: effectiveRandomId)
     emit(Msg.ReplacePending(pendingId, resolved))
-    warmup?.reconcileOutgoing(pendingId, resolved, pending?.randomId)
+    warmup?.reconcileOutgoing(pendingId, resolved, effectiveRandomId)
     val local = localMediaPath(pending?.mediaCacheKey)
     if (local != null && snapshot().messages.none { localMediaPath(it.mediaCacheKey) == local }) {
         releaseAttachCopy(local)
@@ -365,11 +383,11 @@ internal suspend fun DialogExecutor.absorbIncoming(
         return
     }
     val pending = if (matchPendingByRandomIdOnly) current.messages.firstOrNull {
-        incoming.randomId != 0L && it.randomId == incoming.randomId && (it.pending || it.failed || it.id.id < 0)
+        incoming.randomId != null && incoming.randomId != 0L && it.randomId == incoming.randomId && (it.pending || it.failed || it.id.id < 0)
     } else matchingPending(current.messages, incoming)
     if (pending != null) {
         PerfLog.event("send", "phase=pending_reconcile via=new_message")
-        replaceOutgoing(pending.id.id, incoming.copy(outgoing = true))
+        replaceOutgoing(pending.id.id, incoming.copy(outgoing = true), pending.randomId)
         return
     }
     val newest = current.messages.maxOfOrNull { it.id.id } ?: 0
@@ -523,18 +541,24 @@ internal fun DialogExecutor.send(
         if (current.sending) return
         emit(Msg.Sending(true))
         work.launch {
+            var releaseSending = true
             try {
                 val wire =
                     current.draftPreview?.takeIf { raw == current.draft && (!current.draftFormatting || isPremium()) }
                         ?: prepareDraftPayload(raw, current)
-                emit(Msg.Sending(false))
-                send(raw, wire, current, consumeDraft)
+                if (current.editing != null) {
+                    releaseSending = false
+                    emit(Msg.Sending(false))
+                    send(raw, wire, current, consumeDraft)
+                } else {
+                    send(raw, wire, current, consumeDraft)
+                }
             } catch (error: CancellationException) {
-                emit(Msg.Sending(false))
                 throw error
             } catch (_: Throwable) {
-                emit(Msg.Sending(false))
                 AppLog.warn("dialog", "formatting failed")
+            } finally {
+                if (releaseSending) emit(Msg.Sending(false))
             }
         }
         return
@@ -603,7 +627,7 @@ internal fun DialogExecutor.send(
         val photos = attach.any { it.kind == "photo" || it.kind == "video" }
         if (photos && !current.canSendPhotos) return
         if (!photos && !current.canSendPlain) return
-        if (consumeDraft && snapshot().draft == current.draft) applyDraft("")
+        if (consumeDraft && (snapshot().draft == current.draft || snapshot().draft == raw)) applyDraft("")
         emit(Msg.PendingAttach(emptyList()))
         if (attach.size > 1) {
             sendAlbum(
@@ -635,7 +659,7 @@ internal fun DialogExecutor.send(
     val randomId = pendingRandomId()
     val sendOp = sendSeq.incrementAndGet()
     inFlightSends += 1
-    if (consumeDraft && snapshot().draft == current.draft) applyDraft("")
+    if (consumeDraft && (snapshot().draft == current.draft || snapshot().draft == raw)) applyDraft("")
     if (consumeDraft) {
         emit(Msg.PendingAttach(emptyList()))
         setComposerReply(null)
@@ -684,7 +708,7 @@ internal fun DialogExecutor.send(
                     } else {
                         result.value
                     }
-                    replaceOutgoing(pendingId, sent)
+                    replaceOutgoing(pendingId, sent, randomId)
                     PerfLog.event("send", "id=$sendOp phase=pending_reconcile")
                 }
 

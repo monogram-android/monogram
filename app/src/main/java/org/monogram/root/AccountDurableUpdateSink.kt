@@ -8,6 +8,7 @@ import org.monogram.core.database.SessionMetadataStore
 import org.monogram.core.database.entity.UpdateCursorEntity
 import org.monogram.core.models.Chat
 import org.monogram.core.models.PeerId
+import org.monogram.core.models.parseUpdateMessageIdMarker
 import org.monogram.network.bridge.DurableUpdateBatch
 import org.monogram.network.bridge.DurableUpdateCommit
 import org.monogram.network.bridge.DurableUpdateSink
@@ -197,6 +198,10 @@ internal class AccountDurableUpdateSink(
             }
 
             is MtprotoUpdate.Ignored -> {
+                parseUpdateMessageIdMarker(update.kind)?.let { (randomId, messageId) ->
+                    cache.bindPendingMessageId(randomId, messageId)
+                    return
+                }
                 when {
                     update.kind == "difference_too_long" -> {
                         cache.invalidateCachedHistories()

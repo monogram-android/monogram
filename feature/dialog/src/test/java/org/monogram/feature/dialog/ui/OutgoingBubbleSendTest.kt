@@ -30,6 +30,11 @@ class OutgoingBubbleSendTest {
         )
         val sent = message.copy(id = MessageId(PeerId(5), 100), pending = false)
         assertEquals(listOf(sent), outgoingHistoryMessages(listOf(sent), listOf(row), emptyList()))
+        val sentWithoutRandomId = sent.copy(randomId = null)
+        assertEquals(
+            listOf(sentWithoutRandomId),
+            outgoingHistoryMessages(listOf(sentWithoutRandomId), listOf(row), emptyList()),
+        )
     }
 
     @Test

@@ -49,6 +49,8 @@ import org.monogram.core.models.Profile
 import org.monogram.core.models.ScheduledMessage
 import org.monogram.core.models.chatListPreviewSource
 import org.monogram.core.models.confirmedAccess
+import org.monogram.core.models.findMatchingPendingOutgoing
+import org.monogram.core.models.isConfirmedOutgoing
 import org.monogram.core.models.isPlaceholderPeerTitle
 import org.monogram.core.models.mergeIncomingMessage
 import org.monogram.core.models.mergeLocalCache
@@ -745,6 +747,7 @@ open class OfflineWarmup(
     ) = roomIo {
         require(message.id.id > 0)
         recentHistory.invalidate(message.id.chatId.value)
+        val effectiveRandomId = randomId?.takeIf { it != 0L } ?: message.randomId?.takeIf { it != 0L }
         val database = db
         if (database == null) {
             deleteMessage(message.id.chatId, pendingId)
@@ -752,16 +755,78 @@ open class OfflineWarmup(
             return@roomIo
         }
         database.withTransaction {
+            val chatIdValue = message.id.chatId.value
             val pending =
                 database
                     .messageDao()
-                    .byIds(message.id.chatId.value, listOf(pendingId))
+                    .byIds(chatIdValue, listOf(pendingId))
                     .singleOrNull()
-            if (pendingId != message.id.id && randomId != null && randomId != 0L && pending?.randomId == randomId) {
-                database.messageDao().delete(message.id.chatId.value, pendingId)
+            if (pendingId != message.id.id && effectiveRandomId != null && pending?.randomId == effectiveRandomId) {
+                database.messageDao().delete(chatIdValue, pendingId)
             }
-            mergeMessages(listOf(message.copy(pending = false, failed = false)))
+            if (effectiveRandomId != null) {
+                val extraPending = database
+                    .messageDao()
+                    .pendingByRandomId(chatIdValue, effectiveRandomId)
+                    .mapNotNull { row -> row.id.takeIf { it != message.id.id && it != pendingId } }
+                if (extraPending.isNotEmpty()) {
+                    database.messageDao().deleteInChat(chatIdValue, extraPending)
+                }
+            }
+            mergeMessages(
+                listOf(
+                    message.copy(
+                        pending = false,
+                        failed = false,
+                        randomId = message.randomId?.takeIf { it != 0L } ?: effectiveRandomId,
+                    ),
+                ),
+            )
             refreshPreview(message.id.chatId, pendingId)
+        }
+    }
+
+    open suspend fun bindPendingMessageId(
+        randomId: Long,
+        messageId: Int,
+    ) = roomIo {
+        if (randomId == 0L || messageId <= 0) return@roomIo
+        val database = db ?: return@roomIo
+        database.withTransaction {
+            val pendingRows = database.messageDao().pendingByRandomIdGlobal(randomId)
+            if (pendingRows.isEmpty()) return@withTransaction
+            for (row in pendingRows) {
+                recentHistory.invalidate(row.chatId)
+                val existing = database.messageDao().byIds(row.chatId, listOf(messageId)).singleOrNull()
+                if (row.id != messageId) {
+                    database.messageDao().delete(row.chatId, row.id)
+                }
+                if (existing != null) {
+                    if ((existing.randomId == null || existing.randomId == 0L) || existing.pending || existing.failed) {
+                        database.messageDao().upsertAll(
+                            listOf(
+                                existing.copy(
+                                    randomId = existing.randomId?.takeIf { it != 0L } ?: randomId,
+                                    pending = false,
+                                    failed = false,
+                                ),
+                            ),
+                        )
+                    }
+                } else {
+                    mergeMessages(
+                        listOf(
+                            row.toModel().copy(
+                                id = MessageId(PeerId(row.chatId), messageId),
+                                pending = false,
+                                failed = false,
+                                randomId = randomId,
+                            ),
+                        ),
+                    )
+                }
+                refreshPreview(PeerId(row.chatId), row.id)
+            }
         }
     }
 
@@ -1193,6 +1258,8 @@ open class OfflineWarmup(
         val changed = mutableListOf<MessageEntity>()
         val deleted = mutableSetOf<MessageId>()
         val stored = mutableMapOf<MessageId, MessageEntity>()
+        val pendingByChat = mutableMapOf<Long, MutableList<Message>>()
+        val stalePendingDeletes = mutableListOf<Pair<Long, Int>>()
         for ((chatId, rows) in messages.groupBy { it.id.chatId.value }) {
             val ids = rows.map { it.id.id }
             deleted +=
@@ -1204,16 +1271,71 @@ open class OfflineWarmup(
                 .messageDao()
                 .byIds(chatId, ids)
                 .forEach { stored[MessageId(PeerId(chatId), it.id)] = it }
+            if (rows.any { it.isConfirmedOutgoing() }) {
+                val pending = database
+                    .messageDao()
+                    .pendingForChat(chatId)
+                    .map { it.toModel() }
+                    .sortedWith(compareBy<Message> { it.date }.thenBy { it.id.id })
+                if (pending.isNotEmpty()) {
+                    pendingByChat[chatId] = pending.toMutableList()
+                }
+            }
         }
         for (message in messages) {
             if (message.id in deleted) continue
-            val incoming = message.toEntity()
             val previous = stored[message.id]
-            if (previous != null && (previous.editDate ?: 0L) > (incoming.editDate ?: 0L)) continue
+            if (previous != null && (previous.editDate ?: 0L) > (message.editDate ?: 0L)) continue
+            var incoming = message.toEntity()
+            if ((incoming.randomId == null || incoming.randomId == 0L) &&
+                previous?.randomId != null &&
+                previous.randomId != 0L
+            ) {
+                incoming = incoming.copy(randomId = previous.randomId)
+            }
+            if (message.isConfirmedOutgoing()) {
+                val pendingList = pendingByChat[message.id.chatId.value]
+                if (!pendingList.isNullOrEmpty()) {
+                    val knownRandomId = incoming.randomId?.takeIf { it != 0L }
+                    val candidate = if (knownRandomId != null) {
+                        message.copy(randomId = knownRandomId)
+                    } else {
+                        message
+                    }
+                    val matched = findMatchingPendingOutgoing(
+                        candidates = pendingList,
+                        confirmed = candidate,
+                        maxDateDeltaSeconds = 600L,
+                        preferLast = false,
+                        strictRandomId = true,
+                    )
+                    if (matched != null) {
+                        pendingList.remove(matched)
+                        if (matched.id.id != message.id.id) {
+                            stalePendingDeletes += message.id.chatId.value to matched.id.id
+                        }
+                        if ((incoming.randomId == null || incoming.randomId == 0L) &&
+                            matched.randomId != null &&
+                            matched.randomId != 0L
+                        ) {
+                            incoming = incoming.copy(randomId = matched.randomId)
+                        }
+                    }
+                }
+            }
             if (previous != incoming) changed += incoming
             stored[message.id] = incoming
-            accepted += message
+            accepted += if (incoming.randomId != message.randomId) {
+                message.copy(randomId = incoming.randomId)
+            } else {
+                message
+            }
             alreadyStored += (previous != null)
+        }
+        if (stalePendingDeletes.isNotEmpty()) {
+            for ((chatId, ids) in stalePendingDeletes.groupBy({ it.first }, { it.second })) {
+                database.messageDao().deleteInChat(chatId, ids.distinct())
+            }
         }
         if (changed.isNotEmpty()) database.messageDao().upsertAll(changed)
         return MergedMessages(accepted, alreadyStored)

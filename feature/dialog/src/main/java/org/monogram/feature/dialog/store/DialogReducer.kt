@@ -222,16 +222,33 @@ internal object DialogReducer : Reducer<DialogStore.State, Msg> {
             messages = filterThreadMessages(mergeById(messages + msg.value), threadTopId, isForum),
         )
 
-        is Msg.ReplacePending -> copy(
-            messages = mergeById(
-                messages.map {
-                    if (it.id.id == msg.pendingId) msg.sent.copy(
-                        randomId = msg.sent.randomId ?: it.randomId
-                    )
-                    else it
-                },
-            ),
-        )
+        is Msg.ReplacePending -> {
+            val targetRandomId = msg.sent.randomId?.takeIf { it != 0L }
+            val matchedByPendingId = messages.any { it.id.id == msg.pendingId }
+            val matchedByTargetId = messages.any { it.id.id == msg.sent.id.id }
+            val preservedRandomId =
+                targetRandomId
+                    ?: messages.firstOrNull {
+                        it.id.id == msg.pendingId || it.id.id == msg.sent.id.id
+                    }?.randomId
+            val replacement = msg.sent.copy(randomId = preservedRandomId)
+            val updated =
+                if (matchedByPendingId || matchedByTargetId || targetRandomId != null) {
+                    messages.mapNotNull {
+                        when {
+                            it.id.id == msg.pendingId -> replacement
+                            it.id.id == msg.sent.id.id -> replacement
+                            targetRandomId != null &&
+                                it.randomId == targetRandomId &&
+                                (it.pending || it.failed || it.id.id <= 0) -> null
+                            else -> it
+                        }
+                    }
+                } else {
+                    messages
+                }
+            copy(messages = mergeById(updated))
+        }
 
         is Msg.BindPending -> copy(
             messages = mergeById(

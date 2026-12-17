@@ -7897,6 +7897,16 @@ class DialogForumStoreTest {
         }
 
         val bulkDeletes = mutableListOf<Pair<PeerId?, List<Int>>>()
+        val reconciled = mutableListOf<Triple<Int, Message, Long?>>()
+
+        override suspend fun reconcileOutgoing(
+            pendingId: Int,
+            message: Message,
+            randomId: Long?,
+        ) {
+            reconciled += Triple(pendingId, message, randomId)
+            super.reconcileOutgoing(pendingId, message, randomId)
+        }
 
         override suspend fun deleteMessages(
             chatId: PeerId?,
@@ -7954,6 +7964,76 @@ class DialogForumStoreTest {
                 assertEquals(preview.entities, pending.entities)
                 client.sendGate!!.complete(Unit)
                 advanceUntilIdle()
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun updateMessageIdBeforeRpcReturnStillReconcilesRoomWithRandomId() =
+        runTest {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val gate = CompletableDeferred<Unit>()
+            val client = FakeClient().apply { sendGate = gate }
+            val cache = FakeWarmup()
+            val store =
+                DialogStoreFactory(
+                    DefaultStoreFactory(),
+                    client,
+                    warmup = cache,
+                    sessionStore = null,
+                    chatId = PeerId(5),
+                    seedIsForum = false,
+                    mainContext = dispatcher,
+                    markupContext = dispatcher,
+                ).create()
+            try {
+                store.accept(DialogStore.Intent.Send("race"))
+                advanceUntilIdle()
+                val pending = store.state.messages.single { it.pending && it.text == "race" }
+                val randomId = pending.randomId!!
+                val nextId = client.nextSendId
+                client.events.emit(MtprotoUpdate.Ignored("UpdateMessageId:$randomId:$nextId"))
+                advanceUntilIdle()
+                assertEquals(1, store.state.messages.count { it.text == "race" })
+                gate.complete(Unit)
+                advanceUntilIdle()
+                assertEquals(1, store.state.messages.count { it.text == "race" })
+                val sent = store.state.messages.single { it.text == "race" }
+                assertEquals(nextId, sent.id.id)
+                assertEquals(randomId, sent.randomId)
+                assertTrue(cache.reconciled.any { it.second.id.id == nextId && it.third == randomId })
+                assertEquals(listOf(nextId), cache.messages(PeerId(5)).map { it.id.id })
+            } finally {
+                store.dispose()
+            }
+        }
+
+    @Test
+    fun rapidDoubleSendWhileDraftFormattingIsInFlightSendsOnce() =
+        runTest {
+            val main = StandardTestDispatcher(testScheduler)
+            val markup = StandardTestDispatcher(testScheduler)
+            val client = FakeClient()
+            val store =
+                DialogStoreFactory(
+                    DefaultStoreFactory(),
+                    client,
+                    warmup = null,
+                    sessionStore = null,
+                    chatId = PeerId(5),
+                    seedIsForum = false,
+                    mainContext = main,
+                    markupContext = markup,
+                ).create()
+            try {
+                runCurrent()
+                store.accept(DialogStore.Intent.Send("double-tap"))
+                assertTrue(store.state.sending)
+                store.accept(DialogStore.Intent.Send("double-tap"))
+                advanceUntilIdle()
+                assertEquals(listOf("double-tap"), client.sentTexts)
+                assertEquals(1, store.state.messages.count { it.text == "double-tap" })
             } finally {
                 store.dispose()
             }

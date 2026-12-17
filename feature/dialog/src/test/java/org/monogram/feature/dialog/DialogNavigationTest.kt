@@ -961,4 +961,28 @@ class DialogNavigationTest {
             ),
         )
     }
+
+    @Test
+    fun historyAndLiveEdgeReconcileLocalPendingTwinsOneToOne() {
+        val pendingByRandomId = msg(-1, outgoing = true).copy(pending = true, text = "hello", randomId = 101L)
+        val pendingByText = msg(-2, outgoing = true).copy(pending = true, text = "hello", randomId = 102L)
+        val unmatched = msg(-3, outgoing = true).copy(pending = true, text = "unsent", randomId = 103L)
+        val confirmedByRandomId = msg(50, outgoing = true).copy(text = "hello", randomId = 101L)
+        val confirmedWithoutRandomId = msg(51, outgoing = true).copy(text = "hello\r\n", randomId = null)
+
+        val replaced = mergeOrReplaceMessages(
+            current = listOf(pendingByRandomId, pendingByText, unmatched, msg(40)),
+            incoming = listOf(confirmedWithoutRandomId, confirmedByRandomId, msg(40)),
+            replace = true,
+        )
+        assertEquals(listOf(-3, 51, 50, 40), replaced.map { it.id.id })
+        assertEquals(102L, replaced.first { it.id.id == 51 }.randomId)
+
+        val duplicateIdentical = msg(-4, outgoing = true).copy(pending = true, text = "hello", randomId = 104L)
+        val liveMerged = mergeLiveEdgeMessages(
+            current = listOf(duplicateIdentical, pendingByText, msg(40)),
+            incoming = listOf(confirmedWithoutRandomId, msg(40)),
+        )
+        assertEquals(listOf(51, 40, -2), liveMerged.map { it.id.id })
+    }
 }

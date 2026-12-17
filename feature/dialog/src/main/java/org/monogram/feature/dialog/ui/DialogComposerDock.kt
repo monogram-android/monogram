@@ -426,6 +426,9 @@ internal fun DialogComposerDock(
                 onSendLongClick = if (sendOptionsEnabled) ({ showSendOptions = true }) else null,
                 onSend = {
                     val sent = value.text
+                    if (!editing && !sending && sent.isNotBlank() && (pendingAttach.isNotEmpty() || canSendPlain)) {
+                        value = TextFieldValue("")
+                    }
                     component.onSend(sent)
                 },
                 onSlot = { action ->

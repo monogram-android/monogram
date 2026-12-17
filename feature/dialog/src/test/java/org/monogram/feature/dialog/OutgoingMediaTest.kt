@@ -96,4 +96,44 @@ class OutgoingMediaTest {
         val file = File.createTempFile("outgoing", ".jpg").apply { writeBytes(byteArrayOf(1)) }
         assertEquals(file.absolutePath, localOutgoingFile(localMediaCacheKey(file.absolutePath))?.absolutePath)
     }
+
+    @Test
+    fun matchingPendingNormalizesOutgoingTextAndAlbumGroupedId() {
+        val chat = PeerId(5)
+        val pendingText = Message(
+            id = MessageId(chat, -1),
+            senderId = null,
+            text = "  hi\r\nthere  ",
+            date = 10L,
+            outgoing = true,
+            pending = true,
+            randomId = 7L,
+        )
+        val echoedText = pendingText.copy(
+            id = MessageId(chat, 55),
+            text = "hi\nthere",
+            pending = false,
+            randomId = null,
+        )
+        assertEquals(pendingText, matchingPending(listOf(pendingText), echoedText))
+
+        val pendingAlbum = Message(
+            id = MessageId(chat, -2),
+            senderId = null,
+            text = "cap",
+            date = 11L,
+            outgoing = true,
+            mediaKind = "photo",
+            groupedId = -999L,
+            pending = true,
+            randomId = 8L,
+        )
+        val echoedAlbum = pendingAlbum.copy(
+            id = MessageId(chat, 56),
+            groupedId = 123456789L,
+            pending = false,
+            randomId = null,
+        )
+        assertEquals(pendingAlbum, matchingPending(listOf(pendingAlbum), echoedAlbum))
+    }
 }

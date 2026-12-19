@@ -20,7 +20,30 @@ data class TelegramError(
     val migrateDcId: Int? = null,
     val premiumFlood: Boolean = false,
     val migrateKind: String? = null,
+    val isRpcError: Boolean = false,
+    val diagnostic: Diagnostic? = null,
 ) {
+    data class Diagnostic(
+        val stage: Stage,
+        val operation: String,
+        val occurredAtMillis: Long,
+        val nativeStage: String? = null,
+    )
+
+    enum class Stage {
+        Connection,
+        Rpc,
+        Transport,
+        Local,
+        PeerLookup,
+    }
+
+    val requiresAuthRestart: Boolean
+        get() = type == "AUTH_RESTART" || type.startsWith("AUTH_RESTART_")
+
+    val isRetryableServerError: Boolean
+        get() = isRpcError && httpCode in 500..599 && !requiresAuthRestart
+
     val message: String get() = description.ifBlank { type.ifBlank { "Request failed" } }
 
     fun logLine(): String =
@@ -138,6 +161,7 @@ data class TelegramError(
                 migrateDcId = migrate,
                 premiumFlood = premiumFlood,
                 migrateKind = migrateKind,
+                isRpcError = rpc != null,
             )
         }
 

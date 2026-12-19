@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import org.monogram.core.common.AppLog
 import org.monogram.core.common.Outcome
 import org.monogram.core.common.PerfLog
+import org.monogram.core.common.telegram.TelegramError
 import org.monogram.core.database.OfflineWarmup
 import org.monogram.core.database.SessionMetadataStore
 import org.monogram.core.markup.MarkupParser
@@ -510,6 +511,7 @@ internal class DialogExecutor(
                 resumeHistory = historyJob?.isActive == true
                 historyGen += 1
                 historyJob?.cancel()
+                dispatch(Msg.HistoryRetrying(false))
                 olderJob?.cancel()
                 newerJob?.cancel()
                 searchJob?.cancel()
@@ -1106,6 +1108,16 @@ internal class DialogExecutor(
         }
     }
 
+    private suspend fun <T> retryHistoryRead(gen: Int, request: suspend () -> Outcome<T>): Outcome<T> =
+        retryDialogRead(
+            onRetrying = { if (historyGen == gen) dispatch(Msg.HistoryRetrying(it)) },
+            request = request,
+        )
+
+    private fun handleHistoryFailure(gen: Int, error: TelegramError) {
+        if (historyGen == gen) dispatch(Msg.HistoryError(error))
+    }
+
     internal fun refresh() {
         val opening = historyGen == 0
         historyGen += 1
@@ -1120,6 +1132,8 @@ internal class DialogExecutor(
         dispatch(Msg.LoadingNewer(false))
         val hasMemory = state().messages.isNotEmpty()
         dispatch(Msg.Error(null))
+        dispatch(Msg.HistoryError(null))
+        dispatch(Msg.HistoryRetrying(false))
         historyJob?.cancel()
         historyJob =
             scope.launch {
@@ -1261,11 +1275,9 @@ internal class DialogExecutor(
                     AppLog.api("dialog", "getReplies start chat=${chatId.value} top=$historyTop")
                     when (
                         val result =
-                            client.getReplies(
-                                chatId,
-                                historyTop,
-                                HISTORY_FIRST_LIMIT,
-                            )
+                            retryHistoryRead(gen) {
+                                client.getReplies(chatId, historyTop, HISTORY_FIRST_LIMIT)
+                            }
                     ) {
                         is Outcome.Ok -> {
                             if (gen != historyGen) return@launch
@@ -1299,7 +1311,7 @@ internal class DialogExecutor(
                         }
 
                         is Outcome.Err -> {
-                            handleError(result.telegramError, cachedThread.isEmpty() && !hasMemory)
+                            handleHistoryFailure(gen, result.telegramError)
                         }
                     }
                     if (gen != historyGen) return@launch
@@ -1397,11 +1409,13 @@ internal class DialogExecutor(
                     unreadAroundGeneration = gen
                     when (
                         val result =
-                            topicOrHistoryPage(
-                                limit = HISTORY_FIRST_LIMIT,
-                                offsetId = readBoundary,
-                                addOffset = -UNREAD_SEEK_NEWER,
-                            )
+                            retryHistoryRead(gen) {
+                                topicOrHistoryPage(
+                                    limit = HISTORY_FIRST_LIMIT,
+                                    offsetId = readBoundary,
+                                    addOffset = -UNREAD_SEEK_NEWER,
+                                )
+                            }
                     ) {
                         is Outcome.Ok -> {
                             val rows = result.value
@@ -1468,12 +1482,17 @@ internal class DialogExecutor(
                                 "history",
                                 "phase=page elapsed_ms=${PerfLog.nowMs() - historyAt} result=err",
                             )
-                            handleError(result.telegramError, cached.isEmpty() && !hasMemory)
+                            handleHistoryFailure(gen, result.telegramError)
                         }
                     }
                 } else {
-                    val reusePrepared = opening && threadTopMsgId == 0 && pendingJump <= 0
-                    when (val result = olderHistoryPage(HISTORY_FIRST_LIMIT, offsetId = 0, reusePrepared = reusePrepared)) {
+                    var reusePrepared = opening && threadTopMsgId == 0 && pendingJump <= 0
+                    val result = retryHistoryRead(gen) {
+                        val page = olderHistoryPage(HISTORY_FIRST_LIMIT, offsetId = 0, reusePrepared = reusePrepared)
+                        reusePrepared = false
+                        page
+                    }
+                    when (result) {
                         is Outcome.Ok -> {
                             val (messages, rawCount, next) = result.value
                             PerfLog.event(
@@ -1533,7 +1552,7 @@ internal class DialogExecutor(
                                 "history",
                                 "phase=page elapsed_ms=${PerfLog.nowMs() - historyAt} result=err",
                             )
-                            handleError(result.telegramError, cached.isEmpty() && !hasMemory)
+                            handleHistoryFailure(gen, result.telegramError)
                         }
                     }
                 }

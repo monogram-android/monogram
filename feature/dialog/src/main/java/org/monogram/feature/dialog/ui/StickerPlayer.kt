@@ -6,8 +6,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalDensity
@@ -175,6 +177,8 @@ internal suspend fun playOwnedSticker(
     animationEnabled: Boolean,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
     owner: LottieHandleOwner = NativeLottieHandleOwner,
+    skipEmptyFrames: Boolean = false,
+    pauseWhileScrolling: Boolean = true,
     publish: (Bitmap) -> Unit,
 ) {
     withCompactLottie(lottieBytes, dispatcher, owner) { handle ->
@@ -205,7 +209,7 @@ internal suspend fun playOwnedSticker(
         val outW = max(1, (width * scale).roundToInt())
         val outH = max(1, (height * scale).roundToInt())
 
-        suspend fun drawFrame(frameIndex: Int): Boolean {
+        suspend fun drawFrame(frameIndex: Int): Boolean? {
             currentCoroutineContext().ensureActive()
             val rgba = try {
                 owner.renderFrame(handle, frameIndex.toFloat(), outW, outH)
@@ -214,6 +218,7 @@ internal suspend fun playOwnedSticker(
             } catch (_: Exception) {
                 null
             } ?: return false
+            if (skipEmptyFrames && (3 until rgba.size step 4).none { rgba[it] != 0.toByte() }) return null
             val rendered = argbFrameBitmap(rgba, outW, outH) ?: return false
             withContext(Dispatchers.Main.immediate) {
                 publish(rendered)
@@ -221,8 +226,16 @@ internal suspend fun playOwnedSticker(
             return true
         }
 
-        if (!drawFrame(0)) return@withCompactLottie
-        if (!animationEnabled || frames <= 1) return@withCompactLottie
+        val firstFrame = drawFrame(0)
+        if (firstFrame == false || frames <= 1) return@withCompactLottie
+        if (!animationEnabled) {
+            if (firstFrame == null) {
+                for (index in 1 until frames step max(1, frames / 12)) {
+                    if (drawFrame(index) != null) break
+                }
+            }
+            return@withCompactLottie
+        }
 
         val presentMs = if (fps > 30f) 33L else (1000f / fps).toLong().coerceAtLeast(24L)
         val startNs = System.nanoTime()
@@ -230,7 +243,7 @@ internal suspend fun playOwnedSticker(
         var lastFrameIndex = 0
         while (true) {
             currentCoroutineContext().ensureActive()
-            if (MediaScrollGate.isScrolling()) {
+            if (pauseWhileScrolling && MediaScrollGate.isScrolling()) {
                 val pauseStart = System.nanoTime()
                 delay(presentMs)
                 pausedNs += System.nanoTime() - pauseStart
@@ -240,7 +253,7 @@ internal suspend fun playOwnedSticker(
                 ((System.nanoTime() - startNs - pausedNs) / 1_000_000L).coerceAtLeast(0L)
             val frameIndex = sourceFrameIndex(elapsedMs, frames, fps)
             if (frameIndex != lastFrameIndex) {
-                if (!drawFrame(frameIndex)) return@withCompactLottie
+                if (drawFrame(frameIndex) == false) return@withCompactLottie
                 lastFrameIndex = frameIndex
             }
             delay(presentMs)
@@ -254,27 +267,34 @@ fun StickerPlayer(
     modifier: Modifier = Modifier,
     displaySize: Dp = 192.dp,
     active: Boolean = true,
+    fallback: (@Composable () -> Unit)? = null,
+    animate: Boolean = LocalMediaAnimationEnabled.current,
+    pauseWhileScrolling: Boolean = true,
 ) {
-    val animationEnabled = LocalMediaAnimationEnabled.current
     val displaySizePx = with(LocalDensity.current) { displaySize.roundToPx() }
     val frame = remember(lottieBytes, displaySizePx) { mutableStateOf<Bitmap?>(null) }
     val tick = remember(lottieBytes, displaySizePx) { mutableStateOf(0) }
+    val hasFrame = remember(frame) { derivedStateOf(structuralEqualityPolicy()) { frame.value != null } }
+    val skipEmptyFrames = fallback != null
     DisposableEffect(lottieBytes, displaySizePx) {
         onDispose { frame.value = null }
     }
 
-    LaunchedEffect(lottieBytes, displaySizePx, active, animationEnabled) {
+    LaunchedEffect(lottieBytes, displaySizePx, active, animate, skipEmptyFrames, pauseWhileScrolling) {
         if (!active) return@LaunchedEffect
         playOwnedSticker(
             lottieBytes = lottieBytes,
             displaySizePx = displaySizePx,
-            animationEnabled = animationEnabled,
+            animationEnabled = animate,
+            skipEmptyFrames = skipEmptyFrames,
+            pauseWhileScrolling = pauseWhileScrolling,
         ) { rendered ->
             frame.value = rendered
             tick.value++
         }
     }
 
+    if (fallback != null && !hasFrame.value) fallback()
     Canvas(modifier = modifier.size(displaySize)) {
         tick.value
         frame.value?.takeIf { !it.isRecycled }?.let { bitmap ->

@@ -125,6 +125,8 @@ internal sealed interface Msg {
     data class Pinned(val value: List<Message>) : Msg
     data class PinnedIndex(val value: Int) : Msg
     data class Error(val value: TelegramError?) : Msg
+    data class HistoryError(val value: TelegramError?) : Msg
+    data class HistoryRetrying(val value: Boolean) : Msg
     data class Typing(
         val userId: PeerId,
         val name: String?,

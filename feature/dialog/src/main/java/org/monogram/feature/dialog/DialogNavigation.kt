@@ -13,11 +13,6 @@ import org.monogram.core.ui.components.AppSyncStatus
 /** https://core.telegram.org/api/offsets — `add_offset = unreadCount - 1` for the next unread mention/reaction. */
 fun unreadJumpAddOffset(count: Int): Int = (count - 1).coerceAtLeast(0)
 
-/** Newest-first list: unread cluster sits at the bottom; divider is the first older row.
- * The count-index fallback is only valid on the latest window. On a stale window
- * (jumped to pinned/date, newer messages not loaded) the count would point at an
- * arbitrary old row, so no divider is shown until the latest page loads. */
-
 fun visibleUnreadBadgeCount(
     messages: List<Message>,
     unreadCount: Int,
@@ -30,12 +25,14 @@ fun visibleUnreadBadgeCount(
         0
     }
 
+/** Index of the oldest unread row in a newest-first list, adjusted to keep albums together. */
 fun unreadDividerIndex(
     messages: List<Message>,
     unreadCount: Int,
     readInboxMaxId: Int,
     hasNewer: Boolean = false,
 ): Int? {
+    if (unreadCount <= 0) return null
     val raw =
         if (readInboxMaxId > 0) {
             messages.indexOfLast { !it.outgoing && it.id.id > readInboxMaxId }.takeIf { it >= 0 }
@@ -88,7 +85,7 @@ fun unreadAnchorId(
     hasOlder: Boolean,
     hasNewer: Boolean,
 ): Int? {
-    if (messages.isEmpty()) return null
+    if (unreadCount <= 0 || messages.isEmpty()) return null
     if (readInboxMaxId > 0) {
         val index = messages.indexOfLast { !it.outgoing && it.id.id > readInboxMaxId }
         if (index < 0) return null

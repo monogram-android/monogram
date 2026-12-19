@@ -274,6 +274,8 @@
     <string name="settings_input_bar_send_by_enter_sub">Enter надсилає повідомлення, Shift+Enter додає новий рядок</string>
     <string name="settings_input_bar_fix_previews">Виправлення перегляду посилань</string>
     <string name="settings_input_bar_fix_previews_sub">Виправляти перегляд посилань для X, Bluesky, TikTok, Reddit та Pixiv</string>
+    <string name="settings_input_bar_ai_button">Показувати кнопку «Написати за допомогою ШІ»</string>
+    <string name="settings_input_bar_ai_button_sub">Показувати кнопку ШІ, коли чернетка містить текст</string>
     <string name="settings_about">Monogram</string>
     <string name="settings_api_layer">Шар API %1$d</string>
     <string name="settings_update_beta">Бета-оновлення</string>
@@ -467,6 +469,9 @@
     <string name="settings_text_tools_excluded">Не перекладати ці мови</string>
     <string name="settings_text_tools_search_language">Пошук мов</string>
     <string name="settings_text_tools_no_languages">Відповідних мов не знайдено</string>
+    <string name="settings_text_tools_provider">Постачальник ШІ</string>
+    <string name="settings_text_tools_show_api_key">Показати ключ API</string>
+    <string name="settings_text_tools_hide_api_key">Приховати ключ API</string>
     <string name="settings_text_tools_sub">Виберіть, як переклад і інструменти ШІ обробляють текст</string>
     <string name="settings_text_tools_telegram">Telegram</string>
     <string name="settings_text_tools_openai">Сумісний з OpenAI</string>

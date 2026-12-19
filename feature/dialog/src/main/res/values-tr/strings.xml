@@ -352,7 +352,7 @@
     <string name="dialog_editor_clear">Biçimlendirmeyi kaldır</string>
     <string name="dialog_editor_url">Bağlantı adresi</string>
     <string name="dialog_editor_language">Dil (isteğe bağlı)</string>
-    <string name="dialog_editor_open">Düzenleyiciyi genişlet</string>
+    <string name="dialog_editor_open">Tam ekran düzenleyiciyi aç</string>
     <string name="dialog_rich_date_at_time">%1$s saat %2$s</string>
     <string name="dialog_media_progress_speed">%1$s · %2$s/sn</string>
     <string name="dialog_media_giveaway">Çekiliş</string>
@@ -440,6 +440,8 @@
     <string name="dialog_tools_emoji">Emoji ekle</string>
     <string name="dialog_tools_draft_changed">Taslak değişti. Araçları kapatıp yeniden açın</string>
     <string name="dialog_tools_generate">Önizleme oluştur</string>
+    <string name="dialog_tools_regenerate">Yeniden oluştur</string>
+    <string name="dialog_tools_import_style">Stili içe aktar</string>
     <string name="dialog_tools_result">Sonuç</string>
     <string name="dialog_tools_changes">Değişiklikleri göster</string>
     <string name="dialog_tools_settings">Çeviri ayarları</string>
@@ -449,7 +451,11 @@
     <string name="dialog_tools_excluded_hint">Dil istisnaları, kullanılabildiğinde Android dil algılamasını kullanır</string>
     <string name="dialog_tools_unavailable">Bu araçlar sunucu yapılandırmasında kullanılamıyor</string>
     <string name="dialog_tools_premium_chat">Otomatik çevirili kanallar dışında sohbet çevirisi için Telegram Premium gerekir</string>
-    <string name="dialog_tools_peer_disabled">Bu sohbette çeviriyi devre dışı bırak</string>
+    <string name="dialog_tools_translating">Çevriliyor…</string>
+    <string name="dialog_tools_translated_language">Çeviri dili: %1$s</string>
+    <string name="dialog_tools_translation_language">Çeviri dili</string>
+    <string name="dialog_tools_peer_enable">Bu sohbet için etkinleştir</string>
+    <string name="dialog_tools_peer_disabled">Bu sohbet için devre dışı bırak</string>
     <string name="dialog_tools_example">Örnek</string>
     <string name="dialog_tools_remove_tone">Kaldır</string>
     <string name="dialog_tools_create_tone">Stil oluştur</string>
@@ -465,6 +471,8 @@
     <string name="dialog_tools_offline">Çevrimdışısınız. Bağlantınızı kontrol edip tekrar deneyin</string>
     <string name="dialog_tools_error">İstek tamamlanamadı. Tekrar deneyin</string>
     <string name="dialog_tools_retry_after">%1$d saniye sonra tekrar deneyin</string>
+    <string name="dialog_request_retrying">Otomatik olarak tekrar deneniyor…</string>
+    <string name="dialog_copy_error_details">Hata ayrıntılarını kopyala</string>
     <string name="dialog_tools_target_language">Çeviri dili: %1$s</string>
     <string name="dialog_tools_languages">Diller</string>
     <string name="dialog_tools_search_language">Dil ara</string>

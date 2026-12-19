@@ -341,7 +341,7 @@
     <string name="dialog_editor_clear">書式を削除</string>
     <string name="dialog_editor_url">リンクのURL</string>
     <string name="dialog_editor_language">言語（任意）</string>
-    <string name="dialog_editor_open">エディターを展開</string>
+    <string name="dialog_editor_open">全画面エディターを開く</string>
     <string name="dialog_rich_date_at_time">%1$s %2$s</string>
     <string name="dialog_media_progress_speed">%1$s · %2$s/秒</string>
     <string name="dialog_media_giveaway">抽選</string>
@@ -429,6 +429,8 @@
     <string name="dialog_tools_emoji">絵文字を追加</string>
     <string name="dialog_tools_draft_changed">下書きが変更されました。ツールを閉じて開き直してください</string>
     <string name="dialog_tools_generate">プレビューを生成</string>
+    <string name="dialog_tools_regenerate">再生成</string>
+    <string name="dialog_tools_import_style">スタイルをインポート</string>
     <string name="dialog_tools_result">結果</string>
     <string name="dialog_tools_changes">変更を表示</string>
     <string name="dialog_tools_settings">翻訳設定</string>
@@ -438,7 +440,11 @@
     <string name="dialog_tools_excluded_hint">利用可能な場合、Androidの言語検出で除外言語を判定します</string>
     <string name="dialog_tools_unavailable">サーバー設定でこれらのツールは利用できません</string>
     <string name="dialog_tools_premium_chat">自動翻訳が有効なチャンネルを除き、チャット翻訳にはTelegram Premiumが必要です</string>
-    <string name="dialog_tools_peer_disabled">このチャットの翻訳を無効にする</string>
+    <string name="dialog_tools_translating">翻訳中…</string>
+    <string name="dialog_tools_translated_language">%1$sに翻訳済み</string>
+    <string name="dialog_tools_translation_language">翻訳先の言語</string>
+    <string name="dialog_tools_peer_enable">このチャットで有効にする</string>
+    <string name="dialog_tools_peer_disabled">このチャットで無効にする</string>
     <string name="dialog_tools_example">例</string>
     <string name="dialog_tools_remove_tone">削除</string>
     <string name="dialog_tools_create_tone">スタイルを作成</string>
@@ -454,6 +460,8 @@
     <string name="dialog_tools_offline">オフラインです。接続を確認して再試行してください</string>
     <string name="dialog_tools_error">リクエストを完了できませんでした。再試行してください</string>
     <string name="dialog_tools_retry_after">%1$d秒後に再試行してください</string>
+    <string name="dialog_request_retrying">自動で再試行しています…</string>
+    <string name="dialog_copy_error_details">エラーの詳細をコピー</string>
     <string name="dialog_tools_target_language">翻訳先：%1$s</string>
     <string name="dialog_tools_languages">言語</string>
     <string name="dialog_tools_search_language">言語を検索</string>

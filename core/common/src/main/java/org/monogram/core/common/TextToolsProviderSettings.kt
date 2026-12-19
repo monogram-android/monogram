@@ -13,11 +13,13 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import androidx.core.content.edit
 
+private const val DEFAULT_TEXT_TOOLS_MODEL = "gpt-6-luna"
+
 /** Stores optional text-tool provider settings without exposing API keys in preferences. */
 data class TextToolsProviderConfig(
     val provider: String = "telegram",
     val baseUrl: String = "https://api.openai.com/v1",
-    val model: String = "gpt-4o-mini",
+    val model: String = DEFAULT_TEXT_TOOLS_MODEL,
     val apiKey: String = "",
 ) {
     val isCustom: Boolean get() = provider == "openai-compatible"
@@ -67,7 +69,7 @@ object TextToolsProviderSettings {
                     TextToolsProviderConfig(
                         provider = row.optString("provider", "telegram"),
                         baseUrl = row.optString("baseUrl", "https://api.openai.com/v1"),
-                        model = row.optString("model", "gpt-6.1-luna"),
+                        model = row.optString("model", DEFAULT_TEXT_TOOLS_MODEL),
                         apiKey = row.optString("apiKey"),
                     )
                 } else {

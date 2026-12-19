@@ -274,6 +274,8 @@
     <string name="settings_input_bar_send_by_enter_sub">Enter отправляет сообщение, Shift+Enter добавляет новую строку</string>
     <string name="settings_input_bar_fix_previews">Исправление предпросмотра ссылок</string>
     <string name="settings_input_bar_fix_previews_sub">Исправлять превью ссылок для X, Bluesky, TikTok, Reddit и Pixiv</string>
+    <string name="settings_input_bar_ai_button">Показывать кнопку «Написать с ИИ»</string>
+    <string name="settings_input_bar_ai_button_sub">Показывать кнопку ИИ, когда в черновике есть текст</string>
     <string name="settings_about">Monogram</string>
     <string name="settings_api_layer">Слой API %1$d</string>
     <string name="settings_update_beta">Бета-обновления</string>
@@ -467,6 +469,9 @@
     <string name="settings_text_tools_excluded">Не переводить эти языки</string>
     <string name="settings_text_tools_search_language">Поиск языков</string>
     <string name="settings_text_tools_no_languages">Подходящие языки не найдены</string>
+    <string name="settings_text_tools_provider">Провайдер ИИ</string>
+    <string name="settings_text_tools_show_api_key">Показать ключ API</string>
+    <string name="settings_text_tools_hide_api_key">Скрыть ключ API</string>
     <string name="settings_text_tools_sub">Выберите, как перевод и инструменты ИИ обрабатывают текст</string>
     <string name="settings_text_tools_telegram">Telegram</string>
     <string name="settings_text_tools_openai">Совместимый с OpenAI</string>

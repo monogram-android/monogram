@@ -13,6 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.monogram.core.common.Outcome
 import org.monogram.core.common.TelegramCredentials
+import org.monogram.core.common.telegram.TelegramError
 import org.monogram.mtproto.MtprotoNative
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -27,7 +28,7 @@ class SessionCoreOwnershipTest {
             override fun connect(handle: Long) {
                 rejectedCalls++
                 throw uniffi.monogram_mtproto.MtprotoException.Message(
-                    "temp bind RPC 400: ENCRYPTED_MESSAGE_INVALID",
+                    "connect stage=prepare_session: $TEMP_BIND_REJECTION",
                 )
             }
         }
@@ -47,6 +48,19 @@ class SessionCoreOwnershipTest {
         try {
             val results = (1..8).map { async { first.connect() } }.map { it.await() }
             assertTrue(results.all { it is Outcome.Err })
+            val failure = (results.first() as Outcome.Err).telegramError
+            assertEquals("ENCRYPTED_MESSAGE_INVALID", failure.pattern)
+            assertEquals(400, failure.httpCode)
+            assertTrue(failure.isRpcError)
+            assertEquals(TelegramError.Stage.Connection, failure.diagnostic?.stage)
+            assertEquals("auth.bindTempAuthKey", failure.diagnostic?.operation)
+            assertEquals("prepare_session", failure.diagnostic?.nativeStage)
+            assertTrue(
+                nativeFailureLogLine(failure, TEMP_BIND_REJECTION).contains(
+                    "cause=temporary_session_bind_rejected stage=connection request=auth.bindTempAuthKey " +
+                        "code_source=rpc native_stage=prepare_session",
+                ),
+            )
             assertEquals(1, rejectedCalls)
             assertFalse(first.sessionDead)
             assertTrue(second.connect() is Outcome.Ok)
@@ -61,6 +75,26 @@ class SessionCoreOwnershipTest {
         } finally {
             first.close()
             second.close()
+        }
+    }
+
+    @Test
+    fun unclassifiedConnectionFailureDistinguishesLocalFallbackCodeFromRpcCode() = runTest {
+        val core = SessionCore(
+            TelegramCredentials(1, "fixture"), "fixture.session", MtprotoNative.Stub,
+            1_000L, StandardTestDispatcher(testScheduler), {},
+        )
+        try {
+            val raw = "opaque failure payload=private-fixture"
+            val failure = core.fail(
+                IllegalStateException("connect stage=restore_profile: $raw"), "connect failed",
+            ).telegramError
+            val log = nativeFailureLogLine(failure, raw)
+            assertTrue(log.contains("stage=connection request=connect code_source=fallback native_stage=restore_profile"))
+            assertFalse(log.contains("private-fixture"))
+            assertFalse(failure.isRpcError)
+        } finally {
+            core.close()
         }
     }
 

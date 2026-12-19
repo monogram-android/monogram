@@ -341,7 +341,7 @@
     <string name="dialog_editor_clear">清除格式</string>
     <string name="dialog_editor_url">链接地址</string>
     <string name="dialog_editor_language">语言（可选）</string>
-    <string name="dialog_editor_open">展开编辑器</string>
+    <string name="dialog_editor_open">打开全屏编辑器</string>
     <string name="dialog_rich_date_at_time">%1$s %2$s</string>
     <string name="dialog_media_progress_speed">%1$s · %2$s/秒</string>
     <string name="dialog_media_giveaway">抽奖</string>
@@ -429,6 +429,8 @@
     <string name="dialog_tools_emoji">添加表情</string>
     <string name="dialog_tools_draft_changed">草稿已更改。请关闭并重新打开工具</string>
     <string name="dialog_tools_generate">生成预览</string>
+    <string name="dialog_tools_regenerate">重新生成</string>
+    <string name="dialog_tools_import_style">导入风格</string>
     <string name="dialog_tools_result">结果</string>
     <string name="dialog_tools_changes">显示更改</string>
     <string name="dialog_tools_settings">翻译设置</string>
@@ -438,7 +440,11 @@
     <string name="dialog_tools_excluded_hint">语言排除功能会在可用时使用 Android 语言检测</string>
     <string name="dialog_tools_unavailable">服务器配置中未启用这些工具</string>
     <string name="dialog_tools_premium_chat">除启用自动翻译的频道外，聊天翻译需要 Telegram Premium</string>
-    <string name="dialog_tools_peer_disabled">禁用此聊天的翻译</string>
+    <string name="dialog_tools_translating">正在翻译…</string>
+    <string name="dialog_tools_translated_language">已翻译为%1$s</string>
+    <string name="dialog_tools_translation_language">翻译语言</string>
+    <string name="dialog_tools_peer_enable">为此聊天启用</string>
+    <string name="dialog_tools_peer_disabled">为此聊天停用</string>
     <string name="dialog_tools_example">示例</string>
     <string name="dialog_tools_remove_tone">移除</string>
     <string name="dialog_tools_create_tone">创建风格</string>
@@ -454,6 +460,8 @@
     <string name="dialog_tools_offline">当前离线，请检查连接后重试</string>
     <string name="dialog_tools_error">无法完成请求，请重试</string>
     <string name="dialog_tools_retry_after">请在 %1$d 秒后重试</string>
+    <string name="dialog_request_retrying">正在自动重试…</string>
+    <string name="dialog_copy_error_details">复制错误详情</string>
     <string name="dialog_tools_target_language">翻译为%1$s</string>
     <string name="dialog_tools_languages">语言</string>
     <string name="dialog_tools_search_language">搜索语言</string>

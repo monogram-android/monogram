@@ -460,6 +460,8 @@ interface DialogStore : Store<DialogStore.Intent, DialogStore.State, Nothing> {
         val loadingNewer: Boolean = false,
         internal val serverHistoryBoundaryId: Int? = null,
         val error: TelegramError? = null,
+        val historyError: TelegramError? = null,
+        val historyRetrying: Boolean = false,
         val fromCache: Boolean = false,
         val hasOlder: Boolean = true,
         val hasNewer: Boolean = false,

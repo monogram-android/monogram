@@ -73,6 +73,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import org.monogram.core.models.Message
+import org.monogram.core.models.MessageId
 import org.monogram.core.common.Outcome
 import org.monogram.core.models.Chat
 import org.monogram.core.models.Presence
@@ -138,7 +140,7 @@ private val ChatRowCorner = ChatRowMetrics.Corner
 private val ChatRowShape = RoundedCornerShape(ChatRowCorner)
 private val ArchiveAvatarShape = RoundedCornerShape(18.dp)
 private val PinnedChipShape = RoundedCornerShape(8.dp)
-private val ChatThumbShape = RoundedCornerShape(12.dp)
+private val ChatThumbShape = RoundedCornerShape(4.dp)
 
 /** Localized labels for the chat-list rows, resolved once per screen. */
 @Immutable
@@ -825,18 +827,10 @@ private fun StaticChatPreviewRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (thumbAvailable(row, media)) {
-            LastMessageThumb(
-                chat = row,
-                mediaRepository = mediaRepository,
-            )
+        if (mediaRepository != null && media != null && supportsPreviewThumbnail(row, media)) {
+            LastMessageThumb(row, mediaRepository, media, bodyColor)
         } else if (media != null) {
-            Icon(
-                imageVector = media.icon,
-                contentDescription = null,
-                tint = bodyColor,
-                modifier = Modifier.size(16.dp),
-            )
+            ChatPreviewIcon(media, bodyColor)
         }
         if (sender != null) {
             Text(
@@ -956,72 +950,81 @@ private fun ChatOnlineDot(
 @Composable
 private fun LastMessageThumb(
     chat: Chat,
-    mediaRepository: MediaRepository?,
+    mediaRepository: MediaRepository,
+    media: ChatPreviewMedia,
+    tint: Color,
 ) {
-    val key = chat.lastMediaThumbCacheKey ?: return
+    val key = chat.lastMediaThumbCacheKey?.takeIf { it.isNotBlank() }
+    val id = MessageId(chat.id, chat.lastMessageId)
+    val probe = remember(id, key, chat.lastMessageMediaKind) {
+        Message(
+            id = id,
+            senderId = null,
+            text = null,
+            date = 0L,
+            outgoing = false,
+            mediaKind = chat.lastMessageMediaKind,
+            thumbCacheKey = key,
+        )
+    }
+    val identity = Triple(mediaRepository, id, key)
+    val inline = rememberStrippedPreview(identity) { mediaRepository.inlineThumbJpeg(probe) }
     val file =
         rememberEnsuredFile(
             generation =
                 rememberCacheGeneration(
-                    remember(mediaRepository, key) { mediaRepository?.cacheGeneration(key) },
+                    remember(mediaRepository, key) { key?.let(mediaRepository::cacheGeneration) },
                 ),
-            identity = Triple(mediaRepository, chat.id.value, key),
-            demand = true,
+            identity = identity,
+            demand = key != null,
             deferWhileScrolling = true,
-            resolve = { mediaRepository?.cachedFile(key) },
+            resolve = { key?.let(mediaRepository::cachedFile) },
             ensure = {
-                val repo = mediaRepository ?: return@rememberEnsuredFile null
-                if (chat.lastMessageId == 0) return@rememberEnsuredFile null
-                val probe =
-                    org.monogram.core.models.Message(
-                        id =
-                            org.monogram.core.models
-                                .MessageId(chat.id, chat.lastMessageId),
-                        senderId = null,
-                        text = null,
-                        date = 0L,
-                        outgoing = false,
-                        mediaCacheKey = key,
-                        thumbCacheKey = key,
-                    )
-                when (val result = repo.ensureLocalMessageThumb(probe, MediaPriority.THUMB)) {
+                when (val result = mediaRepository.ensureLocalMessageThumb(probe, MediaPriority.THUMB)) {
                     is Outcome.Ok -> result.value
                     is Outcome.Err -> null
                 }
             },
         )
-    val local = file ?: return
     val context = LocalContext.current
     val sizePx = with(LocalDensity.current) { ChatRowThumbSize.roundToPx() }
-    val request =
-        remember(context, local, sizePx) {
-            ImageRequest
-                .Builder(context)
-                .data(local)
-                .size(sizePx)
-                .memoryCacheKey("${local.absolutePath}:${local.length()}:$sizePx")
-                .diskCacheKey("${local.absolutePath}:${local.length()}")
-                .crossfade(false)
-                .build()
-        }
-    AsyncImage(
-        model = request,
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
-        modifier =
-            Modifier
-                .size(ChatRowThumbSize)
-                .clip(ChatThumbShape),
-    )
+    var failedFile by remember(identity, file) { mutableStateOf(false) }
+    val data = file?.takeUnless { failedFile } ?: inline
+    val request = remember(context, data, sizePx) {
+        data?.let { ImageRequest.Builder(context).data(it).size(sizePx).build() }
+    }
+    if (request == null) {
+        ChatPreviewIcon(media, tint)
+        return
+    }
+    var loaded by remember(request) { mutableStateOf(false) }
+    Box(
+        Modifier.size(ChatRowThumbSize).clip(ChatThumbShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (!loaded) ChatPreviewIcon(media, tint)
+        AsyncImage(
+            model = request,
+            contentDescription = null,
+            modifier = Modifier.matchParentSize(),
+            contentScale = ContentScale.Crop,
+            onSuccess = { loaded = true },
+            onError = { if (data is File) failedFile = true },
+        )
+    }
 }
 
-/** Thumbnails only exist for visual media with a cached small preview. */
-private fun thumbAvailable(
+@Composable
+private fun ChatPreviewIcon(media: ChatPreviewMedia, tint: Color) {
+    Icon(media.icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = tint)
+}
+
+private fun supportsPreviewThumbnail(
     chat: Chat,
     media: ChatPreviewMedia?,
 ): Boolean =
-    (media == ChatPreviewMedia.Photo || media == ChatPreviewMedia.Video || media == ChatPreviewMedia.Gif) && chat.lastMessageId != 0 &&
-        !chat.lastMediaThumbCacheKey.isNullOrBlank()
+    (media == ChatPreviewMedia.Photo || media == ChatPreviewMedia.Video || media == ChatPreviewMedia.Gif) &&
+        chat.lastMessageId != 0
 
 private val ChatPreviewMedia.icon: ImageVector
     get() =

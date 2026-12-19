@@ -7,6 +7,7 @@ import kotlinx.coroutines.launch
 import org.monogram.core.common.Outcome
 import org.monogram.core.common.TextToolsProviderConfig
 import org.monogram.core.common.TextToolsProviderSettings
+import org.monogram.core.common.telegram.TelegramError
 import org.monogram.core.models.Message
 import org.monogram.core.models.PeerId
 import org.monogram.core.models.TextEntity
@@ -111,6 +112,10 @@ internal class DialogTextTools(
                     it.copy(
                         availability = null,
                         availabilityError = null,
+                        peerLookupDiagnostic = null,
+                        availabilityRetrying = false,
+                        chatError = null,
+                        chatRetrying = false,
                         hasChatTranslationContent = false,
                         chatAllowed = false,
                         chatEnabled = false,
@@ -162,7 +167,7 @@ internal class DialogTextTools(
             }
 
             TextToolsAction.RetryChat -> {
-                translateVisible()
+                translateVisible(retry = true)
             }
 
             TextToolsAction.RetryAvailability -> {
@@ -436,8 +441,10 @@ internal class DialogTextTools(
                     customProvider = providerConfig?.isCustom == true,
                     providerConfigured = providerConfig?.isConfigured != false,
                     availabilityLoading = true,
+                    availabilityRetrying = false,
                     premiumLookupError = null,
                     availabilityError = null,
+                    peerLookupDiagnostic = null,
                     manualEnabled = TextToolsSettings.manualTranslation(),
                     chatEnabledPreference = TextToolsSettings.chatTranslation(),
                     excludedLanguages = TextToolsSettings.excludedLanguages(),
@@ -452,12 +459,40 @@ internal class DialogTextTools(
                     } ?: false,
                 )
             }
-            when (val result = executor.client.getTextToolsAvailability(executor.chatId)) {
+            val onRetrying: (Boolean) -> Unit = { retrying ->
+                if (current(token)) update { it.copy(availabilityRetrying = retrying) }
+            }
+            val availability = retryDialogRead(
+                onRetrying = onRetrying,
+                embeddedError = { it.peerLookupError?.let(TelegramError::parse) },
+            ) {
+                executor.client.getTextToolsAvailability(executor.chatId)
+            }
+            when (val result = availability) {
                 is Outcome.Ok -> {
-                    var premiumError: org.monogram.core.common.telegram.TelegramError? = null
-                    if (current(
+                    val peerError = result.value.peerLookupError?.let { raw ->
+                        TelegramError.parse(raw).copy(
+                            diagnostic = TelegramError.Diagnostic(
+                                stage = TelegramError.Stage.PeerLookup,
+                                operation = "full-peer-info",
+                                occurredAtMillis = System.currentTimeMillis(),
+                            ),
+                        )
+                    }
+                    val previous = state.availability?.takeIf { it.peerLookupError == null }
+                    val availability = if (peerError != null && previous != null) {
+                        result.value.copy(
+                            peerTranslationsDisabled = previous.peerTranslationsDisabled,
+                            channelAutoTranslation = previous.channelAutoTranslation,
+                            peerLookupError = null,
+                        )
+                    } else {
+                        result.value
+                    }
+                    var premiumError: TelegramError? = null
+                    if (peerError == null && current(
                             token,
-                        ) && result.value.chatTranslation && !state.customProvider && !result.value.channelAutoTranslation && !executor.isPremium() && accountPremium == null
+                        ) && availability.chatTranslation && !state.customProvider && !availability.channelAutoTranslation && !executor.isPremium() && accountPremium == null
                     ) {
                         val cached =
                             executor.sessionStore?.readMeta(org.monogram.core.database.SessionMetadataStore.KEY_PREMIUM)
@@ -471,7 +506,10 @@ internal class DialogTextTools(
                             }
 
                             else -> {
-                                when (val profile = executor.client.getProfileInBackground(PeerId(0))) {
+                                val profile = retryDialogRead(onRetrying) {
+                                    executor.client.getProfileInBackground(PeerId(0))
+                                }
+                                when (profile) {
                                     is Outcome.Ok -> {
                                         if (profile.value.id.value == account) {
                                             profile.value.isPremium
@@ -495,11 +533,12 @@ internal class DialogTextTools(
                     if (current(token)) {
                         update {
                             it.copy(
-                                availability = result.value,
+                                availability = availability,
+                                peerLookupDiagnostic = peerError,
                                 premiumLookupError = premiumError.takeIf { accountPremium == null && !executor.isPremium() },
                                 availabilityLoading = false,
                                 chatAllowed = it.customProvider || (accountPremium
-                                    ?: executor.isPremium()) || result.value.channelAutoTranslation,
+                                    ?: executor.isPremium()) || availability.channelAutoTranslation,
                             )
                         }
                         translateVisible()
@@ -539,6 +578,7 @@ internal class DialogTextTools(
             it.copy(
                 translations = it.translations.filterValues { translation -> !translation.loading },
                 chatLoading = false,
+                chatRetrying = false,
                 chatError = null,
                 messageResult = it.messageResult?.copy(loading = false),
             )
@@ -758,7 +798,7 @@ internal class DialogTextTools(
         }
     }
 
-    private fun translateVisible() {
+    private fun translateVisible(retry: Boolean = false) {
         eligibilityJob?.cancel()
         if (!state.hasChatTranslationContent && !state.chatEnabled && state.chatEnabledPreference && state.providerConfigured) {
             val ids = visible
@@ -777,6 +817,7 @@ internal class DialogTextTools(
         if (!state.providerConfigured || !state.chatEnabled || !state.chatAllowed || !state.showChatTranslation || chatJob?.isActive == true) {
             return
         }
+        if (state.chatError != null && !retry) return
         val token = generation
         val language = state.targetLanguage
         chatJob = executor.work.launch {
@@ -808,11 +849,9 @@ internal class DialogTextTools(
                         language,
                     )
                 } else {
-                    executor.client.translateMessageTexts(
-                        executor.chatId,
-                        batch.map { it.id.id },
-                        language,
-                    )
+                    retryChatTranslation(token) {
+                        executor.client.translateMessageTexts(executor.chatId, batch.map { it.id.id }, language)
+                    }
                 }
                 when (result) {
                     is Outcome.Ok -> {
@@ -846,6 +885,14 @@ internal class DialogTextTools(
             }
             if (current(token)) update { it.copy(chatLoading = false) }
         }
+    }
+
+    private suspend fun <T> retryChatTranslation(token: Long, request: suspend () -> Outcome<T>): Outcome<T> {
+        if (state.customProvider) return request()
+        return retryDialogRead(
+            onRetrying = { retrying -> if (current(token)) update { it.copy(chatRetrying = retrying) } },
+            request = request,
+        )
     }
 
     /** Polls carry their question/answers in the media payload, so they translate through the text API. */
@@ -882,7 +929,8 @@ internal class DialogTextTools(
         }
         val translated = buildList {
             for (batch in batches) {
-                when (val result = executor.client.translateTexts(batch, language)) {
+                val result = retryChatTranslation(token) { executor.client.translateTexts(batch, language) }
+                when (result) {
                     is Outcome.Ok -> {
                         if (result.value.size != batch.size) return@buildList
                         addAll(result.value)
@@ -1166,6 +1214,7 @@ internal class DialogTextTools(
                 translations = it.translations - ids,
                 messageResult = if (selected) null else it.messageResult,
                 chatLoading = false,
+                chatRetrying = false,
             )
         }
         translateVisible()
@@ -1188,6 +1237,9 @@ internal class DialogTextTools(
         update {
             it.copy(
                 availabilityLoading = false,
+                availabilityRetrying = false,
+                chatRetrying = false,
+                chatError = null,
                 chatLoading = false,
                 translations = it.translations.filterValues { translation -> !translation.loading },
                 messageResult = it.messageResult?.copy(loading = false),

@@ -352,7 +352,7 @@
     <string name="dialog_editor_clear">Հեռացնել ձևաչափումը</string>
     <string name="dialog_editor_url">Հղման հասցե</string>
     <string name="dialog_editor_language">Լեզու (ըստ ցանկության)</string>
-    <string name="dialog_editor_open">Ընդլայնել խմբագիրը</string>
+    <string name="dialog_editor_open">Բացել լիաէկրան խմբագիրը</string>
     <string name="dialog_rich_date_at_time">%1$s, %2$s</string>
     <string name="dialog_media_progress_speed">%1$s · %2$s/վ</string>
     <string name="dialog_discard_draft">Հեռացնել սևագիրը</string>
@@ -440,6 +440,8 @@
     <string name="dialog_tools_emoji">Ավելացնել էմոջիներ</string>
     <string name="dialog_tools_draft_changed">Սևագիրը փոխվել է։ Փակեք և կրկին բացեք գործիքները</string>
     <string name="dialog_tools_generate">Ստեղծել նախադիտում</string>
+    <string name="dialog_tools_regenerate">Կրկին ստեղծել</string>
+    <string name="dialog_tools_import_style">Ներմուծել ոճը</string>
     <string name="dialog_tools_result">Արդյունք</string>
     <string name="dialog_tools_changes">Ցուցադրել փոփոխությունները</string>
     <string name="dialog_tools_settings">Թարգմանության կարգավորումներ</string>
@@ -449,7 +451,11 @@
     <string name="dialog_tools_excluded_hint">Լեզուների բացառումն օգտագործում է Android-ի լեզվի ճանաչումը, երբ այն հասանելի է</string>
     <string name="dialog_tools_unavailable">Այս գործիքները հասանելի չեն սերվերի կարգավորումներում</string>
     <string name="dialog_tools_premium_chat">Զրույցի թարգմանության համար անհրաժեշտ է Telegram Premium՝ բացառությամբ ինքնաթարգմանությամբ ալիքների</string>
-    <string name="dialog_tools_peer_disabled">Անջատել թարգմանությունն այս զրույցում</string>
+    <string name="dialog_tools_translating">Թարգմանվում է…</string>
+    <string name="dialog_tools_translated_language">Թարգմանված է %1$s լեզվով</string>
+    <string name="dialog_tools_translation_language">Թարգմանության լեզու</string>
+    <string name="dialog_tools_peer_enable">Միացնել այս զրույցի համար</string>
+    <string name="dialog_tools_peer_disabled">Անջատել այս զրույցի համար</string>
     <string name="dialog_tools_example">Օրինակ</string>
     <string name="dialog_tools_remove_tone">Հեռացնել</string>
     <string name="dialog_tools_create_tone">Ստեղծել ոճ</string>
@@ -465,6 +471,8 @@
     <string name="dialog_tools_offline">Կապ չկա։ Ստուգեք կապը և կրկին փորձեք</string>
     <string name="dialog_tools_error">Չհաջողվեց կատարել հարցումը։ Կրկին փորձեք</string>
     <string name="dialog_tools_retry_after">Կրկին փորձեք %1$d վայրկյանից</string>
+    <string name="dialog_request_retrying">Ինքնաշխատ կրկնափորձ…</string>
+    <string name="dialog_copy_error_details">Պատճենել սխալի մանրամասները</string>
     <string name="dialog_tools_target_language">Թարգմանել՝ %1$s</string>
     <string name="dialog_tools_languages">Լեզուներ</string>
     <string name="dialog_tools_search_language">Որոնել լեզուներ</string>

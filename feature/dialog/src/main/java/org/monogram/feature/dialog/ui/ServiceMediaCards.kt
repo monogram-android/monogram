@@ -92,17 +92,20 @@ internal fun ServiceMediaCard(
     onShowPollVoters: (() -> Unit)? = null,
     onClosePoll: (() -> Unit)? = null,
     pollVoting: Boolean = false,
+    translatedPoll: Poll? = null,
 ) {
     val mapTiles = mediaRepository?.mapTiles
     when (message.mediaKind) {
         "poll" -> message.poll?.let {
             PollBubbleCard(
-                it,
+                translatedPoll ?: it,
                 onPollVote.takeIf { message.id.id > 0 && !message.pending },
                 onShowPollVoters,
                 modifier,
                 pollVoting,
-                onClose = onClosePoll.takeIf { message.id.id > 0 && !message.pending })
+                onClose = onClosePoll.takeIf { message.id.id > 0 && !message.pending },
+                statePoll = it,
+            )
         }
 
         "geo" -> message.geoPlace?.let { LocationBubbleCard(it, mapTiles, modifier) }
@@ -147,8 +150,9 @@ internal fun PollBubbleCard(
     modifier: Modifier = Modifier,
     voting: Boolean = false,
     onClose: (() -> Unit)? = null,
+    statePoll: Poll = poll,
 ) {
-    var confirmClose by rememberSaveable(poll) { mutableStateOf(false) }
+    var confirmClose by rememberSaveable(statePoll) { mutableStateOf(false) }
     val canClose = poll.creator && !poll.closed && onClose != null
     val canRetract =
         poll.isAnswered && !poll.isQuiz && !poll.revotingDisabled && !poll.closed && onVote != null
@@ -168,7 +172,7 @@ internal fun PollBubbleCard(
             }) { Text(stringResource(R.string.dialog_cancel)) }
         },
     )
-    var selected by rememberSaveable(poll) { mutableStateOf(listOf<String>()) }
+    var selected by rememberSaveable(statePoll) { mutableStateOf(listOf<String>()) }
     val canVote = onVote != null && !poll.closed && !poll.isAnswered && !voting
     Surface(modifier.width(CardWidthDp), color = Color.Transparent) {
         Column(

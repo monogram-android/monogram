@@ -274,6 +274,8 @@
     <string name="settings_input_bar_send_by_enter_sub">Enter で送信、Shift+Enter で改行</string>
     <string name="settings_input_bar_fix_previews">リンクのプレビュー修正</string>
     <string name="settings_input_bar_fix_previews_sub">X、Bluesky、TikTok、Reddit、Pixivのリンクプレビューを修正</string>
+    <string name="settings_input_bar_ai_button">AIで作成ボタンを表示</string>
+    <string name="settings_input_bar_ai_button_sub">下書きに文字があるときにAI作成ボタンを表示</string>
     <string name="settings_about">Monogram</string>
     <string name="settings_api_layer">APIレイヤー %1$d</string>
     <string name="settings_update_beta">ベータ版アップデート</string>
@@ -464,6 +466,9 @@
     <string name="settings_text_tools_excluded">翻訳しない言語</string>
     <string name="settings_text_tools_search_language">言語を検索</string>
     <string name="settings_text_tools_no_languages">一致する言語がありません</string>
+    <string name="settings_text_tools_provider">AIプロバイダー</string>
+    <string name="settings_text_tools_show_api_key">APIキーを表示</string>
+    <string name="settings_text_tools_hide_api_key">APIキーを非表示</string>
     <string name="settings_text_tools_sub">翻訳とAI文章ツールでのテキスト処理方法を選択</string>
     <string name="settings_text_tools_telegram">Telegram</string>
     <string name="settings_text_tools_openai">OpenAI互換</string>

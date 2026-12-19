@@ -374,7 +374,7 @@
     <string name="dialog_editor_clear">Прибрати форматування</string>
     <string name="dialog_editor_url">Адреса посилання</string>
     <string name="dialog_editor_language">Мова (необов’язково)</string>
-    <string name="dialog_editor_open">Розгорнути редактор</string>
+    <string name="dialog_editor_open">Відкрити повноекранний редактор</string>
     <string name="dialog_rich_date_at_time">%1$s о %2$s</string>
     <string name="dialog_media_progress_speed">%1$s · %2$s/с</string>
     <string name="dialog_media_giveaway">Розіграш</string>
@@ -462,6 +462,8 @@
     <string name="dialog_tools_emoji">Додати емодзі</string>
     <string name="dialog_tools_draft_changed">Чернетка змінилася. Закрийте та знову відкрийте інструменти</string>
     <string name="dialog_tools_generate">Створити попередній перегляд</string>
+    <string name="dialog_tools_regenerate">Згенерувати знову</string>
+    <string name="dialog_tools_import_style">Імпортувати стиль</string>
     <string name="dialog_tools_result">Результат</string>
     <string name="dialog_tools_changes">Показати зміни</string>
     <string name="dialog_tools_settings">Налаштування перекладу</string>
@@ -471,7 +473,11 @@
     <string name="dialog_tools_excluded_hint">Виключення мов використовує визначення мови Android, коли воно доступне</string>
     <string name="dialog_tools_unavailable">Ці інструменти недоступні в конфігурації сервера</string>
     <string name="dialog_tools_premium_chat">Для перекладу чату потрібен Telegram Premium, окрім каналів з автоматичним перекладом</string>
-    <string name="dialog_tools_peer_disabled">Вимкнути переклад у цьому чаті</string>
+    <string name="dialog_tools_translating">Перекладаємо…</string>
+    <string name="dialog_tools_translated_language">Мова перекладу: %1$s</string>
+    <string name="dialog_tools_translation_language">Мова перекладу</string>
+    <string name="dialog_tools_peer_enable">Увімкнути для цього чату</string>
+    <string name="dialog_tools_peer_disabled">Вимкнути для цього чату</string>
     <string name="dialog_tools_example">Приклад</string>
     <string name="dialog_tools_remove_tone">Прибрати</string>
     <string name="dialog_tools_create_tone">Створити стиль</string>
@@ -487,6 +493,8 @@
     <string name="dialog_tools_offline">Немає з’єднання. Перевірте підключення та спробуйте знову</string>
     <string name="dialog_tools_error">Не вдалося виконати запит. Спробуйте знову</string>
     <string name="dialog_tools_retry_after">Спробуйте знову через %1$d с</string>
+    <string name="dialog_request_retrying">Автоматично повторюємо спробу…</string>
+    <string name="dialog_copy_error_details">Скопіювати відомості про помилку</string>
     <string name="dialog_tools_target_language">Перекласти на %1$s</string>
     <string name="dialog_tools_languages">Мови</string>
     <string name="dialog_tools_search_language">Пошук мов</string>

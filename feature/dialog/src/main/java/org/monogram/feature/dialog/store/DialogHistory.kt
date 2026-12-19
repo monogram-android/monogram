@@ -133,6 +133,9 @@ internal fun DialogExecutor.jumpToMessageId(
     if (!jumpNeedsFetch(snapshot().messages, messageId)) {
         // Even an in-window jump supersedes an older network jump/pagination request.
         historyGen += 1
+        historyJob?.cancel()
+        emit(Msg.HistoryRetrying(false))
+        emit(Msg.HistoryError(null))
         olderRequestId++
         activeOlderRequestId = null
         newerRequestId++
@@ -144,6 +147,8 @@ internal fun DialogExecutor.jumpToMessageId(
         return
     }
     historyGen += 1
+    emit(Msg.HistoryRetrying(false))
+    emit(Msg.HistoryError(null))
     val gen = historyGen
     cachedOlderTail = emptyList()
     olderRequestId++
@@ -644,7 +649,7 @@ internal fun DialogExecutor.loadNewer() {
     val offsetId = newerHistoryOffset() ?: return
     val state = snapshot()
     if (state.loading || state.loadingNewer || !state.hasNewer) return
-    if (state.searchQuery.isNotBlank() || state.error?.requiresReauth == true) return
+    if (state.searchQuery.isNotBlank() || state.error?.requiresReauth == true || state.historyError?.requiresReauth == true) return
     val gen = historyGen
     val requestId = ++newerRequestId
     activeNewerRequestId = requestId
@@ -747,6 +752,8 @@ internal fun DialogExecutor.jump(epochSeconds: Int) {
     // continuation state before starting it so an in-flight older page cannot merge into
     // the new window and its cursor cannot be reused for the wrong date range.
     historyGen += 1
+    emit(Msg.HistoryRetrying(false))
+    emit(Msg.HistoryError(null))
     val gen = historyGen
     serverHistoryBoundaryId = null
     cachedOlderTail = emptyList()
@@ -832,7 +839,10 @@ internal fun DialogExecutor.search(query: String) {
     }
     // Search replaces the history window; invalidate every in-flight history operation
     // before the request starts so old pages cannot merge into search results.
+    historyJob?.cancel()
     historyGen += 1
+    emit(Msg.HistoryRetrying(false))
+    emit(Msg.HistoryError(null))
     val gen = historyGen
     olderRequestId++
     activeOlderRequestId = null

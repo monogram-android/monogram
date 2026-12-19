@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material3.Text
@@ -150,14 +151,16 @@ internal fun CustomEmojiGlyph(
     compact: Boolean = false,
     onClick: (() -> Unit)? = null,
     playback: PanelCellPlayback? = null,
+    animate: Boolean? = null,
 ) {
     val repo = LocalDialogMedia.current
     val animationEnabled = if (playback == null) LocalMediaAnimationEnabled.current else false
-    val (mediaVisible, visibilityModifier) = if (playback == null && animationEnabled) {
+    val (mediaVisible, visibilityModifier) = if (animate == null && playback == null && animationEnabled) {
         rememberViewportVisible(documentId)
     } else {
         false to Modifier
     }
+    val playAnimation = animationEnabled && (animate ?: mediaVisible)
     val cacheChanges = remember(repo, documentId) {
         repo?.cacheGeneration("emoji:$documentId")
     }
@@ -180,6 +183,9 @@ internal fun CustomEmojiGlyph(
     val kind = remember(cacheGeneration, local?.absolutePath, local?.length()) {
         local?.let(::glyphFileKind)
     }
+    val fallbackContent: (@Composable () -> Unit)? = fallback.takeIf(String::isNotBlank)?.let { emoji ->
+        { Text(text = emoji, style = TextStyle(fontSize = 18.sp)) }
+    }
     Box(
         modifier = Modifier
             .size(size)
@@ -188,8 +194,8 @@ internal fun CustomEmojiGlyph(
         contentAlignment = Alignment.Center,
     ) {
         if (local == null) {
-            if (fallback.isNotEmpty()) {
-                Text(text = fallback, style = TextStyle(fontSize = 18.sp))
+            if (fallbackContent != null) {
+                fallbackContent()
             } else if (compact) {
                 MonogramLoading(size = size / 3)
             }
@@ -216,27 +222,37 @@ internal fun CustomEmojiGlyph(
                         lottieBytes = bytes!!,
                         modifier = Modifier.fillMaxSize(),
                         displaySize = size,
-                        active = mediaVisible,
+                        active = animate != null || mediaVisible || !animationEnabled,
+                        animate = if (animate == null) animationEnabled else playAnimation,
+                        pauseWhileScrolling = animate == null,
+                        fallback = fallbackContent,
                     )
-                } else if (fallback.isNotEmpty()) {
-                    Text(text = fallback, style = TextStyle(fontSize = 18.sp))
+                } else {
+                    fallbackContent?.invoke()
                 }
             }
 
             kind == GlyphFileKind.Webm -> {
                 VpxStickerPlayer(
                     file = local,
-                    active = mediaVisible,
+                    active = playAnimation,
                     modifier = Modifier.fillMaxSize(),
+                    fallback = fallbackContent,
+                    decodeStill = animate != null,
                 )
             }
 
             else -> {
+                var loaded by remember(local) { mutableStateOf(false) }
+                if (!loaded) fallbackContent?.invoke()
                 AsyncImage(
                     model = local,
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize(),
+                    onLoading = { loaded = false },
+                    onSuccess = { loaded = true },
+                    onError = { loaded = false },
                 )
             }
         }
@@ -253,6 +269,7 @@ internal fun VideoStill(
     maxSizePx: Int = 720,
     extract: Boolean = true,
     requestKey: String? = null,
+    fallback: (@Composable () -> Unit)? = null,
 ) {
     val maxSide = maxSizePx.coerceAtLeast(1)
     val key = requestKey ?: posterRequestKey(file.absolutePath, maxSide)
@@ -272,6 +289,8 @@ internal fun VideoStill(
             contentScale = contentScale,
             modifier = modifier,
         )
+    } else if (fallback != null) {
+        Box(modifier.wrapContentSize(Alignment.Center)) { fallback() }
     }
 }
 

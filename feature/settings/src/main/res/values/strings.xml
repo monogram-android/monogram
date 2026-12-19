@@ -274,6 +274,8 @@
     <string name="settings_input_bar_send_by_enter_sub">Enter sends a message; Shift+Enter inserts a new line</string>
     <string name="settings_input_bar_fix_previews">Fix link previews</string>
     <string name="settings_input_bar_fix_previews_sub">Fix link previews for X, Bluesky, TikTok, Reddit, and Pixiv</string>
+    <string name="settings_input_bar_ai_button">Show Write with AI button</string>
+    <string name="settings_input_bar_ai_button_sub">Show the AI writing button when your draft has text</string>
     <string name="settings_about">Monogram</string>
     <string name="settings_api_layer">API layer %1$d</string>
     <string name="settings_update_beta">Beta updates</string>
@@ -465,6 +467,9 @@
     <string name="settings_text_tools_excluded">Do not translate these languages</string>
     <string name="settings_text_tools_search_language">Search languages</string>
     <string name="settings_text_tools_no_languages">No matching languages</string>
+    <string name="settings_text_tools_provider">AI provider</string>
+    <string name="settings_text_tools_show_api_key">Show API key</string>
+    <string name="settings_text_tools_hide_api_key">Hide API key</string>
     <string name="settings_text_tools_sub">Choose how translation and AI writing tools process text</string>
     <string name="settings_text_tools_telegram">Telegram</string>
     <string name="settings_text_tools_openai">OpenAI-compatible</string>

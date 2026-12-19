@@ -2,6 +2,9 @@ package org.monogram.feature.dialog.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.fadeIn
@@ -9,6 +12,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -20,32 +24,52 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Spellcheck
+import androidx.compose.material.icons.outlined.CommentsDisabled
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Translate
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -61,18 +85,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.arkivanov.decompose.extensions.compose.subscribeAsState
@@ -86,10 +110,6 @@ import org.monogram.core.ui.components.LanguagePickerSheet
 import org.monogram.core.ui.components.languageDisplayName
 import org.monogram.core.ui.loading.MonogramLoading
 import org.monogram.core.ui.loading.MonogramLoadingInlineSize
-import org.monogram.core.ui.menu.AppMenuDivider
-import org.monogram.core.ui.menu.AppMenuItem
-import org.monogram.core.ui.menu.AppMenuPopup
-import org.monogram.core.ui.menu.AppMenuSurface
 import org.monogram.feature.dialog.AiComposerState
 import org.monogram.feature.dialog.AiTextTab
 import org.monogram.feature.dialog.DialogComponent
@@ -104,48 +124,24 @@ internal fun DialogTranslationMenu(
     state: DialogTextToolsState,
     onAction: (TextToolsAction) -> Unit,
 ) {
-    if (!state.providerConfigured || !state.chatEnabledPreference) return
-    if (!state.chatEnabled && !state.hasChatTranslationContent && state.peerError == null) return
     val availability = state.availability
-    if (availability?.chatTranslation != true && state.availabilityError == null) return
+    val visible = state.hasChatTranslationRequestContext &&
+        (availability?.chatTranslation == true || state.availabilityError != null)
     val peerDisabled = availability?.peerTranslationsDisabled == true
-    if (!state.customProvider && (!state.chatAllowed || availability?.peerLookupError != null) && state.availabilityError == null) {
-        availability?.peerLookupError?.let { error ->
-            TextToolsError(
-                org.monogram.core.common.telegram.TelegramError.parse(error),
-            ) { onAction(TextToolsAction.RetryAvailability) }
-            return
-        }
-        state.premiumLookupError?.let { error ->
-            TextToolsError(error) { onAction(TextToolsAction.RetryAvailability) }
-        }
-        return
-    }
-    if (peerDisabled && state.customProvider && state.availabilityError == null) return
+    if (!state.customProvider && (!state.chatAllowed || availability?.peerLookupError != null) &&
+        state.availabilityError == null && state.peerError == null
+    ) return
     val canTranslate = state.showChatTranslation && state.chatAllowed && !state.peerSaving
     var choosingLanguage by rememberSaveable { mutableStateOf(false) }
 
-    Column {
+    AnimatedVisibility(
+        visible = visible && !(peerDisabled && state.customProvider && state.availabilityError == null),
+        enter = expandVertically() + fadeIn(),
+        exit = shrinkVertically() + fadeOut(),
+    ) {
         TranslationBarActions(state, canTranslate, onAction) { choosingLanguage = true }
-        when {
-            state.peerError != null -> TextToolsError(state.peerError) {
-                onAction(
-                    TextToolsAction.PeerDisabled(
-                        !peerDisabled
-                    )
-                )
-            }
-
-            state.availabilityError != null -> TextToolsError(state.availabilityError) {
-                onAction(
-                    TextToolsAction.RetryAvailability
-                )
-            }
-
-            state.chatError != null -> TextToolsError(state.chatError) { onAction(TextToolsAction.RetryChat) }
-        }
     }
-    if (choosingLanguage && canTranslate) {
+    if (choosingLanguage && visible && canTranslate) {
         LanguagePicker(state.targetLanguage, onSelect = {
             choosingLanguage = false
             if (it != state.targetLanguage) onAction(TextToolsAction.Language(it))
@@ -164,82 +160,67 @@ private fun TranslationBarActions(
     val peerDisabled = availability?.peerTranslationsDisabled == true
     val translating = state.chatEnabled
     var expanded by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(
-            modifier = Modifier.weight(1f),
-            onClick = {
-                if (translating || canTranslate) {
-                    onAction(TextToolsAction.ChatEnabled(!translating))
-                } else {
-                    expanded = true
+    val scheme = MaterialTheme.colorScheme
+    val container by animateColorAsState(if (translating) scheme.secondaryContainer else scheme.surfaceContainerHigh)
+    val content by animateColorAsState(if (translating) scheme.onSecondaryContainer else scheme.onSurfaceVariant)
+    val loading = state.chatLoading || state.peerSaving
+    val language = languageDisplayName(state.targetLanguage)
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = container,
+        contentColor = content,
+    ) {
+        Row(
+            Modifier.fillMaxWidth()
+                .toggleable(translating, enabled = translating || canTranslate, role = Role.Switch) {
+                    onAction(TextToolsAction.ChatEnabled(it))
                 }
-            },
+                .heightIn(min = 48.dp)
+                .padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+            AnimatedContent(
+                targetState = loading,
+                modifier = Modifier.size(18.dp),
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                contentAlignment = Alignment.Center,
+                label = "translation progress",
             ) {
-                if (state.chatLoading || state.peerSaving) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                    )
-                } else {
-                    Icon(
-                        Icons.Outlined.Translate,
-                        contentDescription = null,
-                        tint = if (translating) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                }
-                Text(
-                    when {
-                        translating -> {
-                            stringResource(R.string.dialog_tools_show_original)
-                        }
-
-                        canTranslate -> {
-                            stringResource(
-                                R.string.dialog_tools_target_language,
-                                languageDisplayName(state.targetLanguage)
-                            )
-                        }
-
-                        else -> {
-                            stringResource(R.string.dialog_tools_translate_chat)
-                        }
-                    },
-                )
+                if (it) CircularProgressIndicator(Modifier.size(16.dp), color = content, strokeWidth = 2.dp)
+                else Icon(Icons.Outlined.Translate, contentDescription = null, modifier = Modifier.size(18.dp))
             }
-        }
-        IconButton(onClick = { expanded = true }) {
-            Icon(Icons.Outlined.MoreVert, stringResource(R.string.dialog_tools_settings))
-        }
-        AppMenuPopup(expanded, onDismiss = { expanded = false }, alignToAnchorEnd = true) {
-            AppMenuSurface(scrollState = rememberScrollState()) {
-                when {
-                    state.availabilityError != null -> {
-                        AppMenuItem(
-                            text = stringResource(R.string.dialog_retry_load),
-                            icon = Icons.Outlined.Refresh,
-                            onClick = {
-                                expanded = false
-                                onAction(TextToolsAction.RetryAvailability)
+            Text(
+                text = when {
+                    loading -> stringResource(R.string.dialog_tools_translating)
+                    translating -> stringResource(R.string.dialog_tools_translated_language, language)
+                    canTranslate -> stringResource(R.string.dialog_tools_target_language, language)
+                    else -> stringResource(R.string.dialog_tools_translate_chat)
+                },
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                IconButton(onClick = { expanded = true }, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.MoreVert, stringResource(R.string.dialog_tools_settings), Modifier.size(20.dp))
+                }
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false },
+                    shape = RoundedCornerShape(20.dp),
+                    containerColor = scheme.surfaceContainerHigh,
+                ) {
+                    if (!peerDisabled) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.dialog_tools_translation_language)) },
+                            leadingIcon = { Icon(Icons.Outlined.Language, null, Modifier.size(20.dp)) },
+                            trailingIcon = {
+                                Text(language, Modifier.widthIn(max = 88.dp), color = scheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             },
-                        )
-                    }
-
-                    !peerDisabled -> {
-                        AppMenuItem(
-                            text = stringResource(
-                                R.string.dialog_tools_target_language,
-                                languageDisplayName(state.targetLanguage),
-                            ),
-                            icon = Icons.Outlined.Language,
-                            labelMaxLines = 2,
                             enabled = canTranslate,
                             onClick = {
                                 expanded = false
@@ -247,25 +228,21 @@ private fun TranslationBarActions(
                             },
                         )
                     }
-                }
-                if (availability?.chatTranslation == true && !state.customProvider) {
-                    if (!peerDisabled) AppMenuDivider()
-                    AppMenuItem(
-                        text = stringResource(R.string.dialog_tools_peer_disabled),
-                        trailing = {
-                            Checkbox(
-                                checked = peerDisabled,
-                                onCheckedChange = null,
-                                enabled = !state.peerSaving,
-                            )
-                        },
-                        labelMaxLines = 2,
-                        enabled = !state.peerSaving,
-                        onClick = {
-                            expanded = false
-                            onAction(TextToolsAction.PeerDisabled(!peerDisabled))
-                        },
-                    )
+                    if (availability?.chatTranslation == true && !state.customProvider) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(stringResource(if (peerDisabled) R.string.dialog_tools_peer_enable else R.string.dialog_tools_peer_disabled))
+                            },
+                            leadingIcon = {
+                                Icon(if (peerDisabled) Icons.Outlined.Translate else Icons.Outlined.CommentsDisabled, null, Modifier.size(20.dp))
+                            },
+                            enabled = !state.peerSaving,
+                            onClick = {
+                                expanded = false
+                                onAction(TextToolsAction.PeerDisabled(!peerDisabled))
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -402,40 +379,74 @@ internal fun DialogTextToolsPages(
             return
         }
         CompositionLocalProvider(LocalDialogMedia provides component.mediaRepository) {
-            TextToolsPage(
-                title = when (child.configuration) {
-                    DialogComponent.TextToolsScreen.Composer -> {
-                        stringResource(R.string.dialog_tools_ai)
-                    }
-
-                    DialogComponent.TextToolsScreen.Settings, DialogComponent.TextToolsScreen.TonesFromSettings -> {
-                        stringResource(R.string.dialog_tools_settings)
-                    }
-
-                    DialogComponent.TextToolsScreen.Tones -> {
-                        stringResource(
-                            R.string.dialog_tools_manage_tones,
-                        )
-                    }
-                },
+            val managing = configuration == DialogComponent.TextToolsScreen.Tones
+            AiWritingSheet(
+                managing = managing,
                 onBack = component::backTextToolsScreen,
             ) {
-                when (child.configuration) {
-                    DialogComponent.TextToolsScreen.Composer -> {
-                        AiComposerPage(component, tools, composer, onApplyEditor)
-                    }
+                if (managing) {
+                    TextTonesPage(component, tools)
+                } else {
+                    AiComposerPage(component, tools, composer, onApplyEditor)
+                }
+            }
+        }
+    }
+}
 
-                    DialogComponent.TextToolsScreen.Settings, DialogComponent.TextToolsScreen.TonesFromSettings -> {
-                        Unit
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+private fun AiWritingSheet(
+    managing: Boolean,
+    onBack: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+    val scope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) { keyboard?.hide() }
+    ModalBottomSheet(
+        onDismissRequest = {
+            onBack()
+            if (managing) scope.launch { sheetState.show() }
+        },
+        sheetState = sheetState,
+        sheetMaxWidth = 640.dp,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 0.dp,
+    ) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().heightIn(max = maxHeight * 0.82f)) {
+                Row(
+                    modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth()
+                        .align(Alignment.CenterHorizontally).padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (managing) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.dialog_back))
+                        }
                     }
-
-                    DialogComponent.TextToolsScreen.Tones -> {
-                        TextTonesPage(
-                            component,
-                            tools,
-                        )
+                    Text(
+                        stringResource(if (managing) R.string.dialog_tools_manage_tones else R.string.dialog_tools_ai),
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!managing) {
+                        IconButton(onClick = {
+                            scope.launch {
+                                sheetState.hide()
+                                if (!sheetState.isVisible) onBack()
+                            }
+                        }) {
+                            Icon(Icons.Outlined.Close, stringResource(org.monogram.core.ui.R.string.media_preview_close))
+                        }
                     }
                 }
+                content()
             }
         }
     }
@@ -472,24 +483,18 @@ private fun TextToolsPage(
                         .safeDrawingPadding()
                         .imePadding(),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = stringResource(R.string.dialog_cancel),
-                            )
-                        }
-                        Text(title, style = MaterialTheme.typography.titleLarge)
-                    }
+                    TopAppBar(
+                        title = { Text(title) },
+                        navigationIcon = {
+                            IconButton(onClick = onBack) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.dialog_cancel))
+                            }
+                        },
+                    )
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                         Box(
                             Modifier
-                                .widthIn(max = 720.dp)
+                                .fillMaxSize()
                                 .fillMaxSize(),
                         ) { content() }
                     }
@@ -500,6 +505,7 @@ private fun TextToolsPage(
 }
 
 @Composable
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 private fun AiComposerPage(
     component: DialogComponent,
     tools: DialogTextToolsState,
@@ -518,94 +524,159 @@ private fun AiComposerPage(
     ) {
         component.onTextTools(TextToolsAction.ComposerOptions(nextTab, nextTone, nextEmoji))
     }
-    Column(
+    LaunchedEffect(tools.tonesLoaded, tools.tones, tone) {
+        if (tools.tonesLoaded && tools.tones.none { it.key == tone }) {
+            component.onTextTools(
+                TextToolsAction.ComposerOptions(tab, tools.tones.firstOrNull()?.key, emojify),
+            )
+        }
+    }
+    Column(Modifier.fillMaxWidth()) {
+      Column(
         Modifier
+            .weight(1f, fill = false)
+            .widthIn(max = 600.dp)
             .fillMaxWidth()
+            .align(Alignment.CenterHorizontally)
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(
-            stringResource(R.string.dialog_tools_composer_hint),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+      ) {
         if (!tools.providerConfigured) {
             TextToolsProviderHint()
         }
-        val tabs = listOf(AiTextTab.Style, AiTextTab.Proofread)
-        PrimaryScrollableTabRow(selectedTabIndex = tabs.indexOf(tab).coerceAtLeast(0)) {
-            tabs.forEach { item ->
-                Tab(selected = tab == item, onClick = { options(nextTab = item) }, text = {
-                    Text(
-                        stringResource(
-                            when (item) {
-                                AiTextTab.Translate -> R.string.dialog_tools_translate
-                                AiTextTab.Style -> R.string.dialog_tools_style
-                                AiTextTab.Proofread -> R.string.dialog_tools_proofread
-                            },
-                        ),
-                    )
-                })
+        Row(
+            Modifier.fillMaxWidth().selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            AiTextTab.entries.forEach { item ->
+                val selected = tab == item
+                val (icon, label) = when (item) {
+                    AiTextTab.Translate -> Icons.Outlined.Translate to R.string.dialog_tools_translate
+                    AiTextTab.Style -> Icons.Outlined.AutoFixHigh to R.string.dialog_tools_style
+                    AiTextTab.Proofread -> Icons.Outlined.Spellcheck to R.string.dialog_tools_proofread
+                }
+                val container by androidx.compose.animation.animateColorAsState(
+                    if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    label = "aiModeContainer",
+                )
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(18.dp),
+                    color = container,
+                    contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .selectable(selected, role = Role.Tab) { options(nextTab = item) }
+                            .padding(horizontal = 4.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Text(
+                            stringResource(label),
+                            style = MaterialTheme.typography.labelLarge,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    }
+                }
             }
         }
         if (tab == AiTextTab.Translate) {
             LanguageButton(tools.targetLanguage) {
-                component.onTextTools(
-                    TextToolsAction.Language(it),
-                )
+                component.onTextTools(TextToolsAction.Language(it))
             }
         }
         if (tab == AiTextTab.Style) {
             if (tools.customProvider) {
                 OutlinedTextField(
                     value = tone.orEmpty(),
-                    onValueChange = {
-                        options(
-                            nextTone = it.take(1024).takeIf(String::isNotBlank),
-                        )
-                    },
+                    onValueChange = { options(nextTone = it.take(1024).takeIf(String::isNotBlank)) },
                     label = { Text(stringResource(R.string.dialog_tools_tone_prompt)) },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 2,
                 )
+            } else {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(stringResource(R.string.dialog_tools_style), style = MaterialTheme.typography.titleSmall)
+                    TextButton(onClick = component::openTextToolsTones) {
+                        Text(stringResource(R.string.dialog_tools_manage_tones))
+                    }
+                }
             }
             if (tools.tonesLoading) CircularProgressIndicator()
             if (tools.tones.isNotEmpty()) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    tools.tones.forEach { item ->
-                        FilterChip(
-                            selected = tone == item.key,
-                            onClick = { options(nextTone = item.key) },
-                            label = { ToneLabel(item) },
+                val initialTone = tools.tones.indexOfFirst { it.key == tone }.coerceAtLeast(0)
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth().selectableGroup(),
+                    state = rememberLazyListState(initialFirstVisibleItemIndex = initialTone),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(tools.tones, key = AiTextTone::key) { item ->
+                        val selected = tone == item.key
+                        val container by androidx.compose.animation.animateColorAsState(
+                            if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                            label = "toneContainer",
                         )
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = container,
+                            contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        ) {
+                            Column(
+                                Modifier.widthIn(min = 64.dp)
+                                    .selectable(selected, role = Role.RadioButton) { options(nextTone = item.key) }
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                item.iconContent(animate = selected)?.invoke()
+                                Text(item.title, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
                     }
                 }
             } else if (tools.tonesLoaded) {
                 Text(stringResource(R.string.dialog_tools_no_tones))
             }
-            if (!tools.customProvider) {
-                TextButton(onClick = component::openTextToolsTones) { Text(stringResource(R.string.dialog_tools_manage_tones)) }
-            }
-            PreferenceRow(
-                stringResource(R.string.dialog_tools_emoji),
-                emojify,
-            ) { options(nextEmoji = it) }
             tools.toneError?.let {
                 TextToolsError(it, { component.onTextTools(TextToolsAction.LoadTones) })
             }
         }
-        Text(
-            stringResource(
-                if (composer.start == 0 && composer.end == composer.original.text.length) {
-                    R.string.dialog_tools_original
-                } else {
-                    R.string.dialog_editor_selection
-                },
-            ),
-            style = MaterialTheme.typography.labelLarge,
-        )
-        SelectionContainer { ToolRichText(composer.input) }
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 32.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                stringResource(if (composer.start == 0 && composer.end == composer.original.text.length) R.string.dialog_tools_original else R.string.dialog_editor_selection),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (tab == AiTextTab.Style) {
+                Row(
+                    Modifier.heightIn(min = 48.dp)
+                        .toggleable(emojify, role = Role.Checkbox) { options(nextEmoji = it) },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Checkbox(checked = emojify, onCheckedChange = null)
+                    Text(stringResource(R.string.dialog_tools_emoji), style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        ) {
+            SelectionContainer(Modifier.padding(16.dp)) { ToolRichText(composer.input) }
+        }
         if (composer.stale) {
             Text(
                 stringResource(R.string.dialog_tools_draft_changed),
@@ -614,61 +685,86 @@ private fun AiComposerPage(
         }
         if (composer.loading) ToolProgress { component.onTextTools(TextToolsAction.CancelRequest) }
         composer.error?.let { TextToolsError(it, { component.onTextTools(TextToolsAction.Retry) }) }
-        Button(
-            onClick = {
-                component.onTextTools(
-                    TextToolsAction.Compose(
-                        tab,
-                        tone,
-                        emojify && tab == AiTextTab.Style,
-                    ),
-                )
-            },
-            enabled = tools.providerConfigured && !composer.loading && !composer.stale && (tab != AiTextTab.Style || tone != null || emojify),
-        ) {
-            Text(stringResource(R.string.dialog_tools_generate))
-        }
-        composer.result?.let { generated ->
-            HorizontalDivider()
-            Text(
-                stringResource(R.string.dialog_tools_result),
-                style = MaterialTheme.typography.labelLarge,
-            )
-            SelectionContainer { ToolRichText(generated.result) }
-            ToolResultActions(generated.result.text)
-            generated.diff?.let { diff ->
-                var showDiff by rememberSaveable { mutableStateOf(false) }
-                TextButton(onClick = {
-                    showDiff = !showDiff
-                }) { Text(stringResource(R.string.dialog_tools_changes)) }
-                if (showDiff) ToolDiffText(diff)
-            }
-            Button(
-                onClick = {
-                    if (onApplyEditor != null) {
-                        onApplyEditor(composer, generated.result)
-                        return@Button
-                    }
-                    val old = field.value
-                    val end = composer.start + generated.result.text.length
-                    component.onTextTools(TextToolsAction.Apply)
-                    if (component.state.value.textTools.composer == null) {
-                        val draft = component.state.value.draft
-                        field.value = old.copy(
-                            text = draft,
-                            selection = if (composer.start == 0 && composer.end == composer.original.text.length) {
-                                TextRange(draft.length)
-                            } else {
-                                TextRange(composer.start, end)
-                            },
-                            composition = null,
+        AnimatedContent(targetState = composer.result, label = "aiResult") { result ->
+          result?.let { generated ->
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            stringResource(R.string.dialog_tools_result),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
                         )
+                        ToolResultActions(generated.result.text)
                     }
-                },
-                enabled = !composer.loading && !composer.stale,
-            ) { Text(stringResource(R.string.dialog_tools_replace_draft)) }
+                    SelectionContainer { ToolRichText(generated.result) }
+                    generated.diff?.let { diff ->
+                        var showDiff by rememberSaveable { mutableStateOf(false) }
+                        TextButton(onClick = { showDiff = !showDiff }) {
+                            Text(stringResource(R.string.dialog_tools_changes))
+                        }
+                        if (showDiff) ToolDiffText(diff)
+                    }
+                }
+            }
+          }
         }
-        TextButton(onClick = component::closeTextToolsScreen) { Text(stringResource(R.string.dialog_cancel)) }
+      }
+      Row(
+          modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth().align(Alignment.CenterHorizontally).padding(horizontal = 16.dp, vertical = 8.dp),
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+      ) {
+          val generated = composer.result
+          if (generated == null) {
+              Button(
+                  modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                  shape = RoundedCornerShape(28.dp),
+                  onClick = { component.onTextTools(TextToolsAction.Compose(tab, tone, emojify && tab == AiTextTab.Style)) },
+                  enabled = tools.providerConfigured && !composer.loading && !composer.stale && (tab != AiTextTab.Style || tone != null || emojify),
+              ) {
+                  if (composer.loading) LoadingIndicator(modifier = Modifier.size(24.dp))
+                  else Text(stringResource(R.string.dialog_tools_generate))
+              }
+          } else {
+              FilledTonalButton(
+                  onClick = { component.onTextTools(TextToolsAction.Compose(tab, tone, emojify && tab == AiTextTab.Style)) },
+                  enabled = tools.providerConfigured && !composer.loading && !composer.stale,
+                  modifier = Modifier.weight(1f).heightIn(min = 56.dp),
+              ) {
+                  Text(stringResource(R.string.dialog_tools_regenerate))
+              }
+              Button(
+                  onClick = {
+                      if (onApplyEditor != null) {
+                          onApplyEditor(composer, generated.result)
+                      } else {
+                          val old = field.value
+                          val end = composer.start + generated.result.text.length
+                          component.onTextTools(TextToolsAction.Apply)
+                          if (component.state.value.textTools.composer == null) {
+                              val draft = component.state.value.draft
+                              field.value = old.copy(
+                                  text = draft,
+                                  selection = if (composer.start == 0 && composer.end == composer.original.text.length) TextRange(draft.length) else TextRange(composer.start, end),
+                                  composition = null,
+                              )
+                          }
+                      }
+                  },
+                  enabled = !composer.loading && !composer.stale,
+                  modifier = Modifier.weight(1f).heightIn(min = 56.dp),
+                  shape = RoundedCornerShape(28.dp),
+              ) {
+                  Text(stringResource(R.string.dialog_tools_replace_draft))
+              }
+          }
+      }
     }
 }
 
@@ -682,13 +778,12 @@ private fun TextTonesPage(
     var resolve by rememberSaveable { mutableStateOf("") }
     var deleting by remember { mutableStateOf<AiTextTone?>(null) }
     val context = LocalContext.current
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+    Column(Modifier.fillMaxWidth()) {
+      Column(
+        Modifier.weight(1f, fill = false).widthIn(max = 600.dp).fillMaxWidth().align(Alignment.CenterHorizontally)
+            .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+      ) {
         Text(
             stringResource(R.string.dialog_tools_styles_hint),
             style = MaterialTheme.typography.bodyMedium,
@@ -698,8 +793,43 @@ private fun TextTonesPage(
         tools.toneError?.let {
             TextToolsError(it, { component.onTextTools(TextToolsAction.LoadTones) })
         }
-        tools.tones.forEach { tone ->
-            ToneLabel(tone)
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        tools.tones.forEachIndexed { index, tone ->
+            val active = tools.composer?.tone == tone.key
+            val cardShape = RoundedCornerShape(
+                topStart = if (index == 0) 20.dp else 4.dp,
+                topEnd = if (index == 0) 20.dp else 4.dp,
+                bottomStart = if (index == tools.tones.lastIndex) 20.dp else 4.dp,
+                bottomEnd = if (index == tools.tones.lastIndex) 20.dp else 4.dp,
+            )
+            Surface(
+                modifier = Modifier.clickable(enabled = tools.composer != null) {
+                    val composer = tools.composer ?: return@clickable
+                    component.onTextTools(
+                        TextToolsAction.ComposerOptions(AiTextTab.Style, tone.key, composer.emojify),
+                    )
+                    component.backTextToolsScreen()
+                },
+                color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                shape = cardShape,
+            ) {
+              Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val icon = tone.iconContent(animate = false)
+                    Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+                        if (icon != null) {
+                            icon()
+                        } else {
+                            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                                Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+                                    Text(tone.title.take(1), style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
+                    }
+                    Text(tone.title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                    if (active) Icon(Icons.Outlined.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                }
             if (!tone.key.startsWith("default:")) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (tone.creator) {
@@ -745,27 +875,29 @@ private fun TextTonesPage(
                     }
                 }
             }
-            HorizontalDivider()
+              }
+            }
+        }
         }
         if (tools.tonesLoaded && tools.tones.isEmpty()) Text(stringResource(R.string.dialog_tools_no_tones))
-        TextButton(onClick = {
-            creating = true
-        }) { Text(stringResource(R.string.dialog_tools_create_tone)) }
-        OutlinedTextField(
-            value = resolve,
-            onValueChange = {
-                resolve = it
-            },
-            singleLine = true,
-            label = { Text(stringResource(R.string.dialog_tools_tone_link)) },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Button(
-            onClick = {
-                component.onTextTools(TextToolsAction.ResolveTone(resolve))
-            },
-            enabled = resolve.isNotBlank() && !tools.toneBusy,
-        ) { Text(stringResource(R.string.dialog_tools_preview_tone)) }
+        Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(stringResource(R.string.dialog_tools_import_style), style = MaterialTheme.typography.titleMedium)
+                OutlinedTextField(
+                    value = resolve,
+                    onValueChange = { resolve = it },
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.dialog_tools_tone_link)) },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                FilledTonalButton(
+                    onClick = { component.onTextTools(TextToolsAction.ResolveTone(resolve)) },
+                    enabled = resolve.isNotBlank() && !tools.toneBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(stringResource(R.string.dialog_tools_preview_tone)) }
+            }
+        }
         tools.resolvedTone?.let { tone ->
             ToneLabel(tone)
             tone.prompt?.let { Text(it) }
@@ -789,7 +921,12 @@ private fun TextTonesPage(
             }
         }
         tools.toneExample?.let { ToolRichText(it) }
-        TextButton(onClick = component::backFromTextToolsTones) { Text(stringResource(R.string.dialog_select_done)) }
+      }
+      Button(
+          onClick = { creating = true },
+          modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth().align(Alignment.CenterHorizontally).padding(horizontal = 16.dp, vertical = 8.dp).heightIn(min = 56.dp),
+          shape = RoundedCornerShape(28.dp),
+      ) { Text(stringResource(R.string.dialog_tools_create_tone)) }
     }
     if (creating || edit != null) {
         ToneEditor(edit, tools, component) {
@@ -832,70 +969,89 @@ private fun ToneEditor(
     LaunchedEffect(tools.toneBusy, tools.toneError, submitted) {
         if (submitted && !tools.toneBusy && tools.toneError == null) onDismiss()
     }
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = {
-            Text(
-                stringResource(
-                    if (tone == null) {
-                        R.string.dialog_tools_create_tone
-                    } else {
-                        R.string.dialog_edit
-                    },
-                ),
-            )
-        },
-        text = {
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 24.dp),
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) {
             Column(
-                Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 640.dp).imePadding(),
             ) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = {
-                        if (it.length <= 12) {
-                            title = it
-                        }
-                    },
-                    label = { Text(stringResource(R.string.dialog_tools_tone_title)) },
-                    singleLine = true,
+                Text(
+                    stringResource(if (tone == null) R.string.dialog_tools_create_tone else R.string.dialog_edit),
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.padding(start = 24.dp, top = 24.dp, end = 24.dp, bottom = 16.dp),
                 )
-                OutlinedTextField(
-                    value = prompt,
-                    onValueChange = {
-                        if (it.length <= 1024) {
-                            prompt = it
+                Column(
+                    modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())
+                        .padding(horizontal = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { if (it.length <= 12) title = it },
+                        label = { Text(stringResource(R.string.dialog_tools_tone_title)) },
+                        supportingText = { Text("${title.length}/12") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = prompt,
+                        onValueChange = { if (it.length <= 1024) prompt = it },
+                        label = { Text(stringResource(R.string.dialog_tools_tone_prompt)) },
+                        supportingText = { Text("${prompt.length}/1024") },
+                        minLines = 4,
+                        maxLines = 8,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(stringResource(R.string.dialog_tools_display_author), style = MaterialTheme.typography.bodyLarge)
+                            Switch(checked = author, onCheckedChange = { author = it })
                         }
-                    },
-                    label = { Text(stringResource(R.string.dialog_tools_tone_prompt)) },
-                    minLines = 3,
-                    maxLines = 6,
-                )
-                PreferenceRow(stringResource(R.string.dialog_tools_display_author), author) {
-                    author = it
+                    }
+                    tools.toneError?.let { TextToolsError(it, null) }
+                    if (tools.toneBusy) CircularProgressIndicator()
                 }
-                tools.toneError?.let { TextToolsError(it, null) }
-                if (tools.toneBusy) CircularProgressIndicator()
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onDismiss) { Text(stringResource(R.string.dialog_cancel)) }
+                    Button(
+                        onClick = {
+                            component.onTextTools(
+                                TextToolsAction.WriteTone(
+                                    tone?.key,
+                                    title,
+                                    prompt,
+                                    tone?.emojiId ?: 0,
+                                    author,
+                                ),
+                            )
+                            submitted = true
+                        },
+                        enabled = !tools.toneBusy && title.isNotBlank() && prompt.isNotBlank(),
+                        shape = RoundedCornerShape(24.dp),
+                    ) { Text(stringResource(R.string.dialog_tools_save_tone)) }
+                }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                component.onTextTools(
-                    TextToolsAction.WriteTone(
-                        tone?.key,
-                        title,
-                        prompt,
-                        tone?.emojiId ?: 0,
-                        author,
-                    ),
-                )
-                submitted = true
-            }, enabled = !tools.toneBusy && title.isNotBlank() && prompt.isNotBlank()) {
-                Text(stringResource(R.string.dialog_tools_save_tone))
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.dialog_cancel)) } },
-    )
+        }
+    }
 }
 
 @Composable
@@ -904,8 +1060,27 @@ private fun ToneLabel(tone: AiTextTone) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (tone.emojiId != 0L) CustomEmojiGlyph(tone.emojiId, size = 24.dp)
+        tone.iconContent()?.invoke()
         Text(tone.title)
+    }
+}
+
+private fun AiTextTone.iconContent(animate: Boolean? = null): (@Composable () -> Unit)? {
+    val fallback = when (key) {
+        "default:formal" -> "🤝"
+        "default:corp", "default:corporate" -> "💼"
+        "default:zen" -> "🗿"
+        "default:tribal" -> "🥁"
+        "default:short" -> "🎯"
+        "default:biblical" -> "📜"
+        "default:viking" -> "🪓"
+        "default:voice" -> "🎙️"
+        else -> null
+    }
+    return when {
+        emojiId != 0L -> ({ CustomEmojiGlyph(emojiId, fallback = fallback ?: "✨", size = 24.dp, animate = animate) })
+        fallback != null -> ({ Text(fallback, style = MaterialTheme.typography.bodyMedium) })
+        else -> null
     }
 }
 
@@ -1012,13 +1187,13 @@ private fun ToolResultActions(text: String) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(onClick = {
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        IconButton(onClick = {
             scope.launch {
                 clipboard.setClipEntry(ClipEntry(android.content.ClipData.newPlainText("", text)))
             }
-        }) { Text(stringResource(R.string.dialog_copy)) }
-        TextButton(onClick = {
+        }, modifier = Modifier.size(32.dp)) { Icon(Icons.Outlined.ContentCopy, contentDescription = stringResource(R.string.dialog_copy), modifier = Modifier.size(18.dp)) }
+        IconButton(onClick = {
             context.startActivity(
                 android.content.Intent.createChooser(
                     android.content.Intent(android.content.Intent.ACTION_SEND).apply {
@@ -1028,7 +1203,7 @@ private fun ToolResultActions(text: String) {
                     null,
                 ),
             )
-        }) { Text(stringResource(R.string.dialog_instant_view_share)) }
+        }, modifier = Modifier.size(32.dp)) { Icon(Icons.Outlined.Share, contentDescription = stringResource(R.string.dialog_instant_view_share), modifier = Modifier.size(18.dp)) }
     }
 }
 
@@ -1046,25 +1221,7 @@ internal fun TextToolsError(
     error: TelegramError,
     retry: (() -> Unit)?,
 ) {
-    Column(
-        Modifier
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .semantics { liveRegion = LiveRegionMode.Polite },
-    ) {
-        Text(
-            stringResource(
-                when {
-                    error.premiumFlood -> R.string.dialog_tools_premium_quota
-                    error.retryAfterSeconds != null -> R.string.dialog_tools_flood
-                    error.kind == TelegramError.Kind.Network -> R.string.dialog_tools_offline
-                    else -> R.string.dialog_tools_error
-                },
-            ),
-            color = MaterialTheme.colorScheme.error,
-        )
-        error.retryAfterSeconds?.let { Text(stringResource(R.string.dialog_tools_retry_after, it)) }
-        if (retry != null) TextButton(onClick = retry) { Text(stringResource(R.string.dialog_retry_load)) }
-    }
+    DialogRequestNotice(listOf(DialogRequestFailure("text-tools", error, retry)))
 }
 
 @Composable

@@ -1,7 +1,9 @@
 package org.monogram.feature.dialog.ui
 
 import android.text.format.DateFormat.getTimeFormat
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -38,7 +40,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Summarize
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -77,6 +79,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -86,6 +93,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import org.monogram.core.common.Outcome
 import org.monogram.core.models.Message
+import org.monogram.core.models.poll
 import org.monogram.core.models.MessageReaction
 import org.monogram.core.models.Profile
 import org.monogram.core.models.ReplyMarkupKind
@@ -161,13 +169,25 @@ fun MessageBubble(
     selectAllNonce: Int = 0,
     onSelectedText: (String) -> Unit = {},
     inlineTranslation: InlineTranslation? = null,
-    onDismissTranslation: () -> Unit = {},
     onRetryTranslation: (() -> Unit)? = null,
     onSummarize: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val outgoing = message.outgoing
     val bubblePosition = remember { BubbleOffsetRef() }
+    val translated = inlineTranslation?.takeUnless { it.summary || it.loading || it.error != null }
+        ?.result?.takeIf { it.text.differsFrom(message.text.orEmpty()) }
+    val translationPending = inlineTranslation?.takeIf { it.loading || it.error != null }
+    val originalPoll = message.poll
+    val translatedPoll = inlineTranslation?.takeUnless { it.summary || it.loading || it.error != null }?.poll
+        ?.takeIf { poll ->
+            originalPoll != null && (
+                poll.question.text.differsFrom(originalPoll.question) ||
+                    originalPoll.answers.zip(poll.answers).any { (answer, translation) -> translation.text.differsFrom(answer.text) } ||
+                    poll.solution?.text?.differsFrom(originalPoll.solution) == true
+                )
+        }
+    var showTranslationOriginal by remember(message.id, translated, translatedPoll) { mutableStateOf(false) }
     val summary = inlineTranslation?.takeIf { it.summary }
     val summaryResult = summary?.takeUnless { it.loading || it.error != null }?.result
     var showSummaryOriginal by remember(message.id, summaryResult) { mutableStateOf(false) }
@@ -250,7 +270,7 @@ fun MessageBubble(
     val bubbleHeader =
         (showSender && senderTitle != null) || !message.fwdFrom.isNullOrBlank() || message.fwdFromId != null || message.fwdDate != null || !message.viaBot.isNullOrBlank()
     val mediaCaption = shouldShowMessageCaption(message.mediaKind, message.text, message.fileName)
-    val hasBubbleText = mediaCaption || inlineTranslation != null
+    val hasBubbleText = mediaCaption || translated != null || translatedPoll != null || translationPending != null || summaryResult != null
     val isVisual = isVisualAlbum(album)
     val isNonVisual = isNonVisualAlbum(album)
     val groupedAlbum = isVisual
@@ -264,7 +284,7 @@ fun MessageBubble(
     val edgeMedia = edgeVisualMedia && !mediaOnlyBubble
     val mediaBleedTop = edgeMedia && !bubbleHeader && !showReplyQuote
     val mediaBleedBottom = shouldBleedMediaBottom(edgeMedia, hasBubbleText, hasComments)
-    val mediaOverlayMeta = visibleSummary == null && shouldOverlayMediaMeta(
+    val mediaOverlayMeta = visibleSummary == null && translated == null && translatedPoll == null && shouldOverlayMediaMeta(
         stickerOnly = stickerOnly,
         edgeVisualMedia = edgeVisualMedia,
         mediaCaption = mediaCaption,
@@ -592,6 +612,16 @@ fun MessageBubble(
                                 mediaRepository = mediaRepository,
                                 onClosePoll = onClosePoll?.let { close -> { close(message.id.id) } },
                                 pollVoting = pollVoting,
+                                translatedPoll = translatedPoll?.takeUnless { showTranslationOriginal }?.let { translated ->
+                                    originalPoll?.copy(
+                                        question = translated.question.text.ifBlank { originalPoll.question },
+                                        answers = originalPoll.answers.mapIndexed { index, answer ->
+                                            val text = translated.answers.getOrNull(index)?.text
+                                            answer.copy(text = text?.takeIf { it.isNotBlank() } ?: answer.text)
+                                        },
+                                        solution = translated.solution?.text?.takeIf { it.isNotBlank() } ?: originalPoll.solution,
+                                    )
+                                },
                                 onPollVote = onPollVote?.let { vote ->
                                     { options ->
                                         vote(
@@ -898,7 +928,57 @@ fun MessageBubble(
                             )
                         }
                     }
-                    if (visibleSummary == null && mediaCaption && !mediaOverlayMeta && message.text != message.checklist?.title) {
+                    if (translated != null) {
+                        val originalText = message.text.orEmpty()
+                        val originalSizeText = remember(originalText, message.entities) {
+                            buildAnnotatedString {
+                                append(originalText)
+                                applyMessageEntities(originalText, message.entities, Color.Unspecified)
+                            }
+                        }
+                        val translatedSizeText = remember(translated) {
+                            buildAnnotatedString {
+                                append(translated.text)
+                                applyMessageEntities(translated.text, translated.entities, Color.Unspecified)
+                            }
+                        }
+                        Column(
+                            Modifier.padding(horizontal = edgeContentPad)
+                                .widthIn(
+                                    min = rememberWidestTextWidth(
+                                        originalSizeText,
+                                        translatedSizeText,
+                                        MaterialTheme.typography.bodyLarge,
+                                    ),
+                                )
+                                .animateContentSize(),
+                        ) {
+                            AnimatedContent(
+                                targetState = showTranslationOriginal,
+                                transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(100)) },
+                                label = "translated message",
+                            ) { original ->
+                                RichMessageContent(
+                                    text = if (original) originalText else translated.text,
+                                    entities = if (original) message.entities else translated.entities,
+                                    preparedBlocks = renderedBlocks.takeIf { original },
+                                    contentColor = onContainer,
+                                    linkColor = MaterialTheme.colorScheme.primary,
+                                    revealSpoilers = spoilersVisible,
+                                    onSpoilerClick = { spoilersVisible = !spoilersVisible },
+                                    selectable = selectable,
+                                    selectAllNonce = selectAllNonce,
+                                    onSelectedText = onSelectedText,
+                                    onOpenStickerPack = onOpenStickerPack,
+                                    hostMessage = message,
+                                    mediaRepository = mediaRepository,
+                                )
+                            }
+                            TranslationBubbleFooter(message, showTranslationOriginal, onContainer, showReadStatus) {
+                                showTranslationOriginal = !showTranslationOriginal
+                            }
+                        }
+                    } else if (visibleSummary == null && mediaCaption && !mediaOverlayMeta && message.text != message.checklist?.title) {
                         var textLayoutInfo by remember(
                             message.id,
                             renderedBlocks,
@@ -941,7 +1021,7 @@ fun MessageBubble(
                                 )
                             },
                         )
-                    } else if (visibleSummary == null && !mediaOverlayMeta) {
+                    } else if (visibleSummary == null && !mediaOverlayMeta && translatedPoll == null) {
                         MessageMetadata(
                             message = message,
                             time = messageTime(message.date),
@@ -950,97 +1030,21 @@ fun MessageBubble(
                             showReadStatus = showReadStatus,
                         )
                     }
-                    if (inlineTranslation != null && (summary == null || summaryResult == null)) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(
-                                horizontal = edgeContentPad,
-                                vertical = 8.dp,
-                            ),
-                        )
-                        AnimatedVisibility(
-                            visible = inlineTranslation.loading,
-                            enter = fadeIn(tween(160)) + expandVertically(tween(220)),
-                            exit = fadeOut(tween(100)) + shrinkVertically(tween(180)),
+                    if (translationPending?.loading == true) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = edgeContentPad, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                modifier = Modifier.padding(
-                                    horizontal = edgeContentPad,
-                                    vertical = 4.dp,
-                                ),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                MonogramLoading(
-                                    size = MonogramLoadingInlineSize,
-                                    color = onContainer,
-                                    status = null,
-                                )
-                                Text(
-                                    text = stringResource(R.string.dialog_tools_working),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = onContainer,
-                                )
-                            }
+                            MonogramLoading(size = MonogramLoadingInlineSize, color = onContainer, status = null)
+                            Text(stringResource(R.string.dialog_tools_working), style = MaterialTheme.typography.labelSmall)
                         }
-                        if (!inlineTranslation.loading) {
-                            if (inlineTranslation.error != null) {
-                                TextToolsError(inlineTranslation.error, onRetryTranslation)
-                            } else {
-                                Column(
-                                    Modifier
-                                        .animateContentSize()
-                                        .padding(horizontal = edgeContentPad),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    inlineTranslation.result?.let {
-                                        MessageText(
-                                            it.text,
-                                            it.entities,
-                                            onContainer,
-                                            MaterialTheme.colorScheme.primary,
-                                            revealSpoilers = spoilersVisible,
-                                        )
-                                    }
-                                    inlineTranslation.poll?.let { poll ->
-                                        MessageText(
-                                            poll.question.text,
-                                            poll.question.entities,
-                                            onContainer,
-                                            MaterialTheme.colorScheme.primary,
-                                            revealSpoilers = spoilersVisible,
-                                        )
-                                        poll.answers.forEach { answer ->
-                                            MessageText(
-                                                "• ${answer.text}",
-                                                answer.entities.map {
-                                                    it.copy(offset = it.offset + 2)
-                                                },
-                                                onContainer,
-                                                MaterialTheme.colorScheme.primary,
-                                                revealSpoilers = spoilersVisible,
-                                            )
-                                        }
-                                        poll.solution?.let {
-                                            MessageText(
-                                                it.text,
-                                                it.entities,
-                                                onContainer,
-                                                MaterialTheme.colorScheme.primary,
-                                                revealSpoilers = spoilersVisible,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if (summary == null && !inlineTranslation.loading && inlineTranslation.error == null) {
-                            TextButton(
-                                onClick = onDismissTranslation,
-                                modifier = Modifier
-                                    .align(Alignment.Start)
-                                    .padding(start = edgeContentPad),
-                            ) {
-                                Text(stringResource(R.string.dialog_tools_show_original))
+                    }
+                    translationPending?.error?.let { TextToolsError(it, onRetryTranslation) }
+                    if (translatedPoll != null) {
+                        Box(Modifier.padding(horizontal = edgeContentPad)) {
+                            TranslationBubbleFooter(message, showTranslationOriginal, onContainer, showReadStatus) {
+                                showTranslationOriginal = !showTranslationOriginal
                             }
                         }
                     }
@@ -1161,6 +1165,63 @@ private fun Message.shouldPlayAppear(): Boolean {
     if (pending || failed || id.id < 0) return true
     val ageSeconds = (System.currentTimeMillis() / 1000L) - date
     return ageSeconds in 0..6
+}
+
+private fun String.differsFrom(original: String): Boolean =
+    isNotBlank() && !trim().equals(original.trim(), ignoreCase = true)
+
+@Composable
+private fun rememberWidestTextWidth(first: AnnotatedString, second: AnnotatedString, style: TextStyle): Dp {
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    return remember(first, second, style, density, measurer) {
+        with(density) {
+            val constraints = Constraints(maxWidth = BUBBLE_MAX_WIDTH_DP.dp.roundToPx())
+            maxOf(
+                measurer.measure(first, style, softWrap = false, constraints = constraints).size.width,
+                measurer.measure(second, style, softWrap = false, constraints = constraints).size.width,
+            ).toDp()
+        }
+    }
+}
+
+@Composable
+private fun TranslationBubbleFooter(
+    message: Message,
+    showOriginal: Boolean,
+    contentColor: Color,
+    showReadStatus: Boolean,
+    onToggle: () -> Unit,
+) {
+    val originalLabel = stringResource(R.string.dialog_tools_show_original)
+    val translationLabel = stringResource(R.string.dialog_tools_show_translation)
+    val labelStyle = MaterialTheme.typography.labelSmall
+    val labelWidth = rememberWidestTextWidth(AnnotatedString(originalLabel), AnnotatedString(translationLabel), labelStyle)
+    Row(
+        modifier = Modifier.fillMaxWidthInBubble().padding(top = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                    .clickable(role = Role.Button, onClick = onToggle)
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val color = MaterialTheme.colorScheme.primary
+                Icon(Icons.Outlined.Translate, contentDescription = null, Modifier.size(12.dp), tint = color)
+                Text(
+                    text = if (showOriginal) translationLabel else originalLabel,
+                    modifier = Modifier.widthIn(min = labelWidth),
+                    style = labelStyle,
+                    color = color,
+                )
+            }
+        }
+        MessageMetadata(message, messageTime(message.date), color = contentColor.copy(alpha = 0.72f), showReadStatus = showReadStatus)
+    }
 }
 
 /** Stretch to the bubble width without reporting parent max as intrinsic width. */

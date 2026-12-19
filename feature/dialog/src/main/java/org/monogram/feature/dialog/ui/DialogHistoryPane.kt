@@ -894,17 +894,6 @@ private fun HistoryMessagesLazyList(
                 olderMessage.date,
                 zone,
             )
-            if (slice.unreadAt != null && index == slice.unreadAt) {
-                Text(
-                    text = stringResource(R.string.dialog_unread),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    style = MaterialTheme.typography.labelLarge,
-                    textAlign = TextAlign.Center,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
             Column(
                 Modifier.animateItem(
                     fadeInSpec = tween(180),
@@ -919,6 +908,17 @@ private fun HistoryMessagesLazyList(
                             zone = zone,
                         )
                     }
+                }
+                if (index == slice.unreadAt) {
+                    Text(
+                        text = stringResource(R.string.dialog_unread),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                 }
                 val selectableForForwarding = album.all(::isForwardSelectionCandidate)
                 val selectedForForwarding = album.any { it.id.id in selectedSet }
@@ -1059,11 +1059,6 @@ private fun HistoryMessagesLazyList(
                                 },
                                 album = album,
                                 inlineTranslation = inlineTool,
-                                onDismissTranslation = {
-                                    component.onTextTools(
-                                        TextToolsAction.DismissTranslation(textToolsMessage.id.id),
-                                    )
-                                },
                                 onRetryTranslation = {
                                     val isSummary = inlineTool?.summary == true
                                     component.onTextTools(

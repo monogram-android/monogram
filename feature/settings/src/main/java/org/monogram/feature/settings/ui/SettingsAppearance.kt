@@ -236,6 +236,7 @@ internal fun LazyListScope.appearanceItems(
     }
 
     item {
+        Spacer(Modifier.height(12.dp))
         SettingsTile(
             icon = Icons.Outlined.TextFields,
             title = stringResource(R.string.settings_text_tools),

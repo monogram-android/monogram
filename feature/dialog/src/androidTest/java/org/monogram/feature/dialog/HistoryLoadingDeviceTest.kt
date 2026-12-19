@@ -162,7 +162,7 @@ class HistoryLoadingDeviceTest {
                         if (initial) historyResponses++
                         continuation.resume(
                             if (failure) {
-                                Outcome.Err("offline")
+                                Outcome.Err("RPC timeout")
                             } else {
                                 val messages = rows.map(::message)
                                 when {
@@ -576,7 +576,7 @@ class HistoryLoadingDeviceTest {
         }
 
     @Test
-    fun cachedUnreadOpeningSurvivesOfflineAndRetry() =
+    fun cachedUnreadOpeningSurvivesTimeoutAndRetriesAutomatically() =
         scenario(true, true) { component ->
             compose.waitUntil(15000) {
                 component.state.value.messages
@@ -590,14 +590,14 @@ class HistoryLoadingDeviceTest {
             timing("history_cached_unread_render", openingAt)
             compose.waitUntil(10000) { readHistoryCalls > 0 }
             compose.waitForIdle()
-            assertTrue(component.state.value.error == null)
+            assertTrue(component.state.value.historyError == null)
             compose.onNodeWithText("Fixture 221", substring = true).assertIsDisplayed()
             compose.runOnUiThread {
                 offline = true
                 component.onRefresh()
             }
             compose.waitUntil(10000) {
-                historyResponses >= 2 && !component.state.value.loading && component.state.value.error != null
+                historyResponses >= 2 && component.state.value.historyRetrying
             }
             assertTrue(
                 component.state.value.messages
@@ -606,10 +606,10 @@ class HistoryLoadingDeviceTest {
             val refreshAt = android.os.SystemClock.elapsedRealtime()
             compose.runOnUiThread {
                 offline = false
-                component.onRefresh()
             }
             compose.waitUntil(10000) {
-                historyResponses >= 3 && !component.state.value.loading && component.state.value.error == null
+                historyResponses >= 3 && !component.state.value.loading &&
+                    !component.state.value.historyRetrying && component.state.value.historyError == null
             }
             assertTrue(
                 component.state.value.messages

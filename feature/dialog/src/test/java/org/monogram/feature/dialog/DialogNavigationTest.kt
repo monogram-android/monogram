@@ -308,7 +308,7 @@ class DialogNavigationTest {
                 msg(26),
             )
 
-        assertEquals(1, unreadDividerIndex(messages, unreadCount = 0, readInboxMaxId = 27))
+        assertEquals(1, unreadDividerIndex(messages, unreadCount = 2, readInboxMaxId = 27))
     }
 
     @Test
@@ -321,7 +321,7 @@ class DialogNavigationTest {
                 msg(27),
             )
 
-        assertEquals(0, unreadDividerIndex(messages, unreadCount = 0, readInboxMaxId = 27))
+        assertEquals(0, unreadDividerIndex(messages, unreadCount = 3, readInboxMaxId = 27))
     }
 
     @Test
@@ -432,13 +432,21 @@ class DialogNavigationTest {
     @Test
     fun unreadDividerIgnoresOutgoing() {
         val messages = listOf(msg(30), msg(25, outgoing = true), msg(20), msg(10))
-        assertEquals(2, unreadDividerIndex(messages, unreadCount = 0, readInboxMaxId = 10))
+        assertEquals(2, unreadDividerIndex(messages, unreadCount = 2, readInboxMaxId = 10))
     }
 
     @Test
     fun unreadDividerAbsentWhenCaughtUp() {
         val messages = listOf(msg(30), msg(20))
         assertNull(unreadDividerIndex(messages, unreadCount = 0, readInboxMaxId = 30))
+    }
+
+    @Test
+    fun zeroUnreadCountIgnoresAnOlderInboxBoundary() {
+        val messages = listOf(msg(30), msg(20), msg(10))
+        assertEquals(1, unreadDividerIndex(messages, unreadCount = 2, readInboxMaxId = 10))
+        assertNull(unreadDividerIndex(messages, unreadCount = 0, readInboxMaxId = 10))
+        assertNull(unreadAnchorId(messages, unreadCount = 0, readInboxMaxId = 10, hasOlder = false, hasNewer = false))
     }
 
     @Test

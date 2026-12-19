@@ -274,6 +274,8 @@
     <string name="settings_input_bar_send_by_enter_sub">Enter odošle správu; Shift+Enter pridá nový riadok</string>
     <string name="settings_input_bar_fix_previews">Oprava náhľadov odkazov</string>
     <string name="settings_input_bar_fix_previews_sub">Opravovať náhľady odkazov pre X, Bluesky, TikTok, Reddit a Pixiv</string>
+    <string name="settings_input_bar_ai_button">Zobraziť tlačidlo Písať pomocou AI</string>
+    <string name="settings_input_bar_ai_button_sub">Zobraziť tlačidlo AI, keď koncept obsahuje text</string>
     <string name="settings_about">Monogram</string>
     <string name="settings_api_layer">Vrstva API %1$d</string>
     <string name="settings_update_beta">Beta aktualizácie</string>
@@ -466,6 +468,9 @@
     <string name="settings_text_tools_excluded">Neprekladať tieto jazyky</string>
     <string name="settings_text_tools_search_language">Hľadať jazyky</string>
     <string name="settings_text_tools_no_languages">Žiadne zodpovedajúce jazyky</string>
+    <string name="settings_text_tools_provider">Poskytovateľ AI</string>
+    <string name="settings_text_tools_show_api_key">Zobraziť kľúč API</string>
+    <string name="settings_text_tools_hide_api_key">Skryť kľúč API</string>
     <string name="settings_text_tools_sub">Vyberte, ako preklad a nástroje AI spracúvajú text</string>
     <string name="settings_text_tools_telegram">Telegram</string>
     <string name="settings_text_tools_openai">Kompatibilný s OpenAI</string>

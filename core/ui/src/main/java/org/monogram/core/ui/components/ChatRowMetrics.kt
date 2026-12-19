@@ -32,5 +32,5 @@ object ChatRowMetrics {
     val RightGap = 8.dp
     val RightSpacing = 6.dp
 
-    val ThumbSize = 32.dp
+    val ThumbSize = 18.dp
 }

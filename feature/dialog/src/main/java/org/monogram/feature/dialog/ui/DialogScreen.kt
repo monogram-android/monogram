@@ -53,7 +53,7 @@ import org.monogram.core.models.TextEntity
 import org.monogram.core.models.poll
 import org.monogram.core.models.remapTextEntities
 import org.monogram.core.ui.TextToolsSettings
-import org.monogram.core.ui.components.AppStatusBanner
+import org.monogram.core.ui.components.AppSyncProgress
 import org.monogram.core.ui.components.AppSyncStatus
 import org.monogram.core.ui.components.SearchField
 import org.monogram.core.ui.currentLocation
@@ -491,15 +491,11 @@ internal fun DialogScreen(
                         .padding(top = inner.calculateTopPadding())
                         .imePadding(),
                 ) {
-                    selectedMessageIds.value.singleOrNull()?.let { id ->
+                    val selectedActions = selectedMessageIds.value.singleOrNull()?.let { id ->
                         state.messages.firstOrNull { it.id.id == id }
                             ?.let { messageMenuActions(state, it) }
-                    }?.let { actions ->
-                        if (actions.providerRequired) TextToolsProviderHint()
-                        actions.translationError?.let { error ->
-                            TextToolsError(error) { component.onTextTools(TextToolsAction.RetryAvailability) }
-                        }
                     }
+                    if (selectedActions?.providerRequired == true) TextToolsProviderHint()
                     AnimatedVisibility(
                         visible = showSearch,
                         enter = fadeIn() + expandVertically(),
@@ -515,15 +511,29 @@ internal fun DialogScreen(
                             busyLabel = stringResource(R.string.dialog_inline_loading),
                         )
                     }
-                    AppStatusBanner(
-                        sync = if (state.messages.isEmpty() && state.loading) {
-                            AppSyncStatus.Hidden
-                        } else {
-                            syncStatus
-                        },
-                        error = state.error,
-                        onRetry = component::onRefresh,
+                    val translationFailures = chatTranslationFailures(
+                        state.textTools,
+                        chatBarVisible = !showSearch,
+                        selectedError = selectedActions?.translationError,
+                        onAction = component::onTextTools,
                     )
+                    val failures = buildList {
+                        state.historyError?.let { add(DialogRequestFailure("history", it, component::onRefresh)) }
+                        state.error?.let { add(DialogRequestFailure("chat", it)) }
+                        addAll(translationFailures)
+                    }
+                    val translationRetrying = state.textTools.chatRetrying ||
+                        (state.textTools.availabilityRetrying &&
+                            ((!showSearch && state.textTools.hasChatTranslationRequestContext) ||
+                                (selectedActions != null && state.textTools.manualEnabled)))
+                    val retrying = state.historyRetrying || translationRetrying
+                    if (failures.isNotEmpty() || retrying) {
+                        DialogRequestNotice(failures, retrying)
+                    } else {
+                        AppSyncProgress(
+                            sync = if (state.messages.isEmpty() && state.loading) AppSyncStatus.Hidden else syncStatus,
+                        )
+                    }
                     val sharedOnline = rememberDisplayUpgradeOnline()
                     CompositionLocalProvider(
                         LocalDialogMedia provides component.mediaRepository,

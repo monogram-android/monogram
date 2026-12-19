@@ -303,6 +303,8 @@ internal object DialogReducer : Reducer<DialogStore.State, Msg> {
 
         is Msg.PinnedIndex -> copy(pinnedIndex = msg.value)
         is Msg.Error -> copy(error = msg.value)
+        is Msg.HistoryError -> copy(historyError = msg.value)
+        is Msg.HistoryRetrying -> copy(historyRetrying = msg.value)
         is Msg.Typing -> {
             val next = if (msg.active) {
                 val name =

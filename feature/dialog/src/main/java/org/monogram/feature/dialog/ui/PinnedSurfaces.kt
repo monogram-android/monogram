@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -68,6 +69,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
+import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
 import org.monogram.core.common.Outcome
 import org.monogram.core.models.Checklists
@@ -82,11 +85,15 @@ import org.monogram.core.models.poll
 import org.monogram.core.models.venueCard
 import org.monogram.core.ui.components.AppModalSheet
 import org.monogram.core.ui.localizedServiceMessage
+import org.monogram.core.ui.rememberCacheGeneration
 import org.monogram.core.ui.rememberEnsuredFile
+import org.monogram.core.ui.rememberStrippedPreview
 import org.monogram.feature.dialog.DialogTime
 import org.monogram.feature.dialog.R
 import org.monogram.network.http.MediaPriority
 import org.monogram.network.http.MediaRepository
+import org.monogram.network.http.legacyPhotoDisplayCacheKey
+import org.monogram.network.http.mediaThumbCacheKey
 import java.io.File
 import java.time.ZoneId
 
@@ -331,40 +338,41 @@ private fun PinnedLeadingThumb(
     mediaRepository: MediaRepository?,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val shape = MaterialTheme.shapes.small
     val file = rememberPinnedThumb(message, mediaRepository)
-    if (file != null) {
-        val context = LocalContext.current
-        val sizePx = with(LocalDensity.current) { size.roundToPx() }
-        AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(file)
-                .size(sizePx)
-                .memoryCacheKey("${file.absolutePath}:${file.length()}:$sizePx")
-                .diskCacheKey("${file.absolutePath}:${file.length()}")
-                .crossfade(false)
-                .build(),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(size)
-                .clip(shape),
-        )
-        return
+    val inline = rememberStrippedPreview(
+        identity = Triple(mediaRepository, message.id, message.thumbCacheKey ?: message.mediaCacheKey),
+        demand = pinnedThumbAvailable(message.mediaKind),
+    ) {
+        mediaRepository?.inlineThumbJpeg(message)
     }
+    val sizePx = with(LocalDensity.current) { size.roundToPx() }
+    val context = LocalContext.current
+    val request = remember(context, file, sizePx) {
+        file?.let {
+            ImageRequest.Builder(context).data(it).size(sizePx).build()
+        }
+    }
+    val painter = rememberAsyncImagePainter(request, contentScale = ContentScale.Crop)
     Box(
         modifier = Modifier
             .size(size)
-            .clip(shape)
-            .background(scheme.surfaceContainerHigh),
+            .clip(MaterialTheme.shapes.small)
+            .background(scheme.surfaceContainerHighest),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = pinnedTypeIcon(message.mediaKind),
-            contentDescription = null,
-            tint = scheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp),
-        )
+        if (painter.state is AsyncImagePainter.State.Success) {
+            Image(painter, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        } else {
+            Icon(
+                imageVector = pinnedTypeIcon(message.mediaKind),
+                contentDescription = null,
+                tint = scheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+            if (inline != null) {
+                AsyncImage(inline, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+            }
+        }
     }
 }
 
@@ -373,18 +381,29 @@ private fun rememberPinnedThumb(
     message: Message,
     mediaRepository: MediaRepository?,
 ): File? {
-    val key = message.thumbCacheKey ?: message.mediaCacheKey
-    val generationFlow = remember(mediaRepository, key) {
-        key?.let { mediaRepository?.cacheGeneration(it) }
+    val fullKey = message.mediaCacheKey
+    val displayKey = fullKey?.let { messageMediaDisplayCacheKey(message.mediaKind.orEmpty(), it) }
+    val thumbKey = message.thumbCacheKey?.takeUnless { it == fullKey }
+        ?: fullKey?.let(::mediaThumbCacheKey)
+    val keys = remember(thumbKey, displayKey, fullKey, message.mediaKind) {
+        if (!pinnedThumbAvailable(message.mediaKind)) emptyList()
+        else listOfNotNull(
+            thumbKey,
+            displayKey,
+            fullKey?.takeIf { displayKey != null }?.let(::legacyPhotoDisplayCacheKey),
+            fullKey?.takeIf { message.mediaKind == "photo" || message.mediaKind == "sticker" },
+        ).distinct()
     }
-    val generation = org.monogram.core.ui.rememberCacheGeneration(generationFlow)
+    val generationFlow = remember(mediaRepository, keys) {
+        mediaRepository?.takeIf { keys.isNotEmpty() }?.cacheGeneration(keys)
+    }
     return rememberEnsuredFile(
-        generation = generation,
-        identity = Triple(mediaRepository, message.id, key),
-        resolve = { key?.let { mediaRepository?.cachedFile(it) } },
+        generation = rememberCacheGeneration(generationFlow),
+        identity = Triple(mediaRepository, message.id, keys),
+        demand = mediaRepository != null && thumbKey != null && keys.isNotEmpty(),
+        resolve = { keys.firstNotNullOfOrNull { mediaRepository?.cachedFile(it) } },
         ensure = {
             val repo = mediaRepository ?: return@rememberEnsuredFile null
-            if (!pinnedThumbAvailable(message.mediaKind)) return@rememberEnsuredFile null
             when (val result = repo.ensureLocalMessageThumb(message, MediaPriority.VISIBLE)) {
                 is Outcome.Ok -> result.value
                 is Outcome.Err -> null

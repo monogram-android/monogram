@@ -150,19 +150,22 @@ internal fun VpxStickerPlayer(
     file: File,
     modifier: Modifier = Modifier,
     active: Boolean = true,
+    fallback: (@Composable () -> Unit)? = null,
+    decodeStill: Boolean = false,
 ) {
     val animationEnabled = LocalMediaAnimationEnabled.current
     val playable = active && animationEnabled
     org.monogram.core.ui.rememberFileLease(file)
     val frame = remember(file.absolutePath) { mutableStateOf<ImageBitmap?>(null) }
     val hasFrame = remember(file.absolutePath) { mutableStateOf(false) }
-    LaunchedEffect(file.absolutePath, playable) {
-        if (!playable) return@LaunchedEffect
-        playLegacyVpx(file) { next ->
+    val skipEmptyFrames = fallback != null
+    LaunchedEffect(file.absolutePath, playable, skipEmptyFrames, decodeStill) {
+        if (!playable && (!decodeStill || hasFrame.value)) return@LaunchedEffect
+        playLegacyVpx(file, skipEmptyFrames = skipEmptyFrames) { next ->
             withContext(Dispatchers.Main.immediate) {
                 frame.value = next
                 if (!hasFrame.value) hasFrame.value = true
-                isActive
+                isActive && playable
             }
         }
     }
@@ -171,7 +174,8 @@ internal fun VpxStickerPlayer(
             VideoStill(
                 file = file,
                 modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Fit
+                contentScale = ContentScale.Fit,
+                fallback = fallback,
             )
         }
         Canvas(Modifier.fillMaxSize()) {
@@ -373,6 +377,7 @@ internal suspend fun playLegacyVpx(
     file: File,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
     owner: VpxHandleOwner = NativeVpxHandleOwner,
+    skipEmptyFrames: Boolean = false,
     onFrame: suspend (ImageBitmap) -> Boolean,
 ) {
     runLegacyVpxSlot(dispatcher) {
@@ -385,7 +390,7 @@ internal suspend fun playLegacyVpx(
         }
         when (alpha) {
             true -> withOwnedVpxHandles(owner, 2) { handles ->
-                playAlphaVpxLoop(file, handles[0], handles[1], owner, onFrame)
+                playAlphaVpxLoop(file, handles[0], handles[1], owner, skipEmptyFrames, onFrame)
             }
 
             false -> withOwnedVpxHandles(owner, 1) { handles ->
@@ -402,6 +407,7 @@ private suspend fun playAlphaVpxLoop(
     colorHandle: Long,
     alphaHandle: Long,
     owner: VpxHandleOwner,
+    skipEmptyFrames: Boolean,
     onFrame: suspend (ImageBitmap) -> Boolean,
 ) {
     try {
@@ -414,6 +420,10 @@ private suspend fun playAlphaVpxLoop(
                 val alpha = sample.alpha?.let { decodeAlphaFrame(owner, alphaHandle, it) }
                 if (color == null || color.rgba.isEmpty()) continue
                 if (alpha != null && (alpha.width != color.width || alpha.height != color.height || alpha.alpha.size != color.width * color.height)) continue
+                if (skipEmptyFrames && alpha != null && alpha.alpha.all { it == 0.toByte() }) {
+                    delay(33L)
+                    continue
+                }
                 if (alpha != null) {
                     for (i in alpha.alpha.indices) color.rgba[i * 4 + 3] = alpha.alpha[i]
                 } else {

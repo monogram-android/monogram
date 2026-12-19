@@ -19,6 +19,27 @@ internal fun nativeExceptionMessage(error: Exception): String = when (error) {
     else -> error.message
 }.orEmpty()
 
+internal const val TEMP_BIND_REJECTION = "temp bind RPC 400: ENCRYPTED_MESSAGE_INVALID"
+
+private val CONNECT_STAGE = Regex("^connect stage=(prepare_session|read_lanes|persist_session|restore_profile): ")
+
+internal fun nativeConnectStage(raw: String): String? = CONNECT_STAGE.find(raw)?.groupValues?.get(1)
+
+internal fun connectErrorText(raw: String): String =
+    nativeConnectStage(raw)?.let { raw.removePrefix("connect stage=$it: ") } ?: raw
+
+internal fun diagnosticOperation(fallback: String): String = when (fallback) {
+    "connect failed" -> "connect"
+    "getHistory failed", "getHistoryPage failed", "getOlderHistoryPage failed",
+    "getNewerHistoryPage failed" -> "messages.getHistory"
+    "getReplies failed" -> "messages.getReplies"
+    "getTextToolsAvailability failed" -> "help.getAppConfig"
+    "getProfileInBackground failed", "getProfile failed" -> "profile-lookup"
+    "translateMessageTexts failed", "translateTexts failed" -> "messages.translateText"
+    "togglePeerTextTranslations failed" -> "messages.togglePeerTranslations"
+    else -> "bridge"
+}
+
 internal fun isMissingThumbError(raw: String): Boolean {
     val text = raw.lowercase()
     return text.contains("no downloadable thumb") ||
@@ -30,11 +51,12 @@ internal fun isFileMigrateError(raw: String): Boolean =
     raw.contains("FILE_MIGRATE", ignoreCase = true)
 
 internal fun nativeFailureLogLine(error: TelegramError, raw: String = ""): String {
-    val summary = if (error.recognized) error.logLine()
+    val summary = if (error.recognized) error.copy(type = error.pattern ?: "UNKNOWN").logLine()
     else "kind=${error.kind} http=${error.httpCode} recognized=false"
     // Only fixed labels cross this boundary: native errors can contain payloads.
     val lower = raw.lowercase()
     val cause = when {
+        raw == TEMP_BIND_REJECTION -> "temporary_session_bind_rejected"
         (lower.startsWith("rpc ") && !lower.startsWith("rpc timeout")) ||
                 (raw.isBlank() && error.recognized) -> "rpc_rejected"
         // Native-side sign-out signal: the authorization died earlier, this call
@@ -60,12 +82,21 @@ internal fun nativeFailureLogLine(error: TelegramError, raw: String = ""): Strin
     val reason = SESSION_INVALIDATED.find(raw)?.groupValues?.get(1)?.uppercase()
     val rpcFailure = if (error.recognized) null else SAFE_RPC_FAILURE.matchEntire(raw)
     val local = if (error.recognized) null else nativeLocalReason(raw)
+    val diagnostic = error.diagnostic?.let {
+        val codeSource = when {
+            error.isRpcError -> "rpc"
+            error.recognized -> "catalog"
+            else -> "fallback"
+        }
+        " stage=${it.stage.name.lowercase()} request=${it.operation} code_source=$codeSource" +
+            (it.nativeStage?.let { stage -> " native_stage=$stage" } ?: "")
+    }.orEmpty()
     return "$summary cause=$cause" +
             (rpcFailure?.let { " rpc_code=${it.groupValues[1]} rpc_type=${it.groupValues[2]}" } ?: "") +
             (reason?.let { " reason=$it" } ?: "") +
             (constructor?.let { " constructor=$it" } ?: "") +
             (badMessageCode?.let { " bad_msg_code=$it" } ?: "") +
-            (local?.let { " local=$it" } ?: "")
+            (local?.let { " local=$it" } ?: "") + diagnostic
 }
 
 private val SAFE_RPC_FAILURE = Regex("RPC ([1-5][0-9]{2}): ([A-Z][A-Z0-9_]{0,79})")

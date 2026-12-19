@@ -274,6 +274,8 @@
     <string name="settings_input_bar_send_by_enter_sub">Enter 发送消息；Shift+Enter 换行</string>
     <string name="settings_input_bar_fix_previews">修复链接预览</string>
     <string name="settings_input_bar_fix_previews_sub">修复 X、Bluesky、TikTok、Reddit 和 Pixiv 的链接预览</string>
+    <string name="settings_input_bar_ai_button">显示 AI 写作按钮</string>
+    <string name="settings_input_bar_ai_button_sub">草稿有文字时显示 AI 写作按钮</string>
     <string name="settings_about">Monogram</string>
     <string name="settings_api_layer">API 层 %1$d</string>
     <string name="settings_update_beta">Beta 测试版更新</string>
@@ -464,6 +466,9 @@
     <string name="settings_text_tools_excluded">不翻译这些语言</string>
     <string name="settings_text_tools_search_language">搜索语言</string>
     <string name="settings_text_tools_no_languages">没有匹配的语言</string>
+    <string name="settings_text_tools_provider">AI 提供商</string>
+    <string name="settings_text_tools_show_api_key">显示 API 密钥</string>
+    <string name="settings_text_tools_hide_api_key">隐藏 API 密钥</string>
     <string name="settings_text_tools_sub">选择翻译和 AI 写作工具如何处理文本</string>
     <string name="settings_text_tools_telegram">Telegram</string>
     <string name="settings_text_tools_openai">兼容 OpenAI</string>

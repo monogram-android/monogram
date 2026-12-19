@@ -352,7 +352,7 @@
     <string name="dialog_editor_clear">Quitar formato</string>
     <string name="dialog_editor_url">URL del enlace</string>
     <string name="dialog_editor_language">Lenguaje (opcional)</string>
-    <string name="dialog_editor_open">Ampliar editor</string>
+    <string name="dialog_editor_open">Abrir el editor a pantalla completa</string>
     <string name="dialog_rich_date_at_time">%1$s a las %2$s</string>
     <string name="dialog_media_progress_speed">%1$s · %2$s/s</string>
     <string name="dialog_media_giveaway">Sorteo</string>
@@ -440,6 +440,8 @@
     <string name="dialog_tools_emoji">Añadir emojis</string>
     <string name="dialog_tools_draft_changed">El borrador cambió. Cierra y vuelve a abrir las herramientas</string>
     <string name="dialog_tools_generate">Generar vista previa</string>
+    <string name="dialog_tools_regenerate">Regenerar</string>
+    <string name="dialog_tools_import_style">Importar estilo</string>
     <string name="dialog_tools_result">Resultado</string>
     <string name="dialog_tools_changes">Mostrar cambios</string>
     <string name="dialog_tools_settings">Ajustes de traducción</string>
@@ -449,7 +451,11 @@
     <string name="dialog_tools_excluded_hint">La exclusión de idiomas usa la detección de Android cuando está disponible</string>
     <string name="dialog_tools_unavailable">Estas herramientas no están disponibles en la configuración del servidor</string>
     <string name="dialog_tools_premium_chat">La traducción del chat requiere Telegram Premium, salvo en canales con traducción automática</string>
-    <string name="dialog_tools_peer_disabled">Desactivar traducción en este chat</string>
+    <string name="dialog_tools_translating">Traduciendo…</string>
+    <string name="dialog_tools_translated_language">Traducido a %1$s</string>
+    <string name="dialog_tools_translation_language">Idioma de traducción</string>
+    <string name="dialog_tools_peer_enable">Activar para este chat</string>
+    <string name="dialog_tools_peer_disabled">Desactivar para este chat</string>
     <string name="dialog_tools_example">Ejemplo</string>
     <string name="dialog_tools_remove_tone">Quitar</string>
     <string name="dialog_tools_create_tone">Crear estilo</string>
@@ -465,6 +471,8 @@
     <string name="dialog_tools_offline">Sin conexión. Comprueba tu conexión y vuelve a intentarlo</string>
     <string name="dialog_tools_error">No se pudo completar la solicitud. Inténtalo de nuevo</string>
     <string name="dialog_tools_retry_after">Inténtalo de nuevo en %1$d segundos</string>
+    <string name="dialog_request_retrying">Reintentando automáticamente…</string>
+    <string name="dialog_copy_error_details">Copiar detalles del error</string>
     <string name="dialog_tools_target_language">Traducir al %1$s</string>
     <string name="dialog_tools_languages">Idiomas</string>
     <string name="dialog_tools_search_language">Buscar idiomas</string>

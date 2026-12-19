@@ -1,6 +1,8 @@
 package org.monogram.network.bridge.text
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.monogram.core.common.Outcome
 import org.monogram.core.common.TextToolsProviderSettings
 import org.monogram.core.models.AiTextResult
@@ -19,6 +21,11 @@ internal class TextToolsApi(
     private val core: SessionCore,
     private val customProvider: OpenAiCompatibleTextProvider = OpenAiCompatibleTextProvider(),
 ) : TextToolsOps {
+    private data class CachedAvailability(val handle: Long, val expiresAt: Long, val value: TextToolsAvailability)
+
+    private val availabilityMutex = Mutex()
+    private val availabilityCache = LinkedHashMap<PeerId, CachedAvailability>(16, 0.75f, true)
+
     private fun customConfig() =
         core.providerAccountId?.let(TextToolsProviderSettings::load)?.takeIf { it.isCustom }
 
@@ -27,16 +34,36 @@ internal class TextToolsApi(
 
     override suspend fun getTextToolsAvailability(chatId: PeerId): Outcome<TextToolsAvailability> {
         if (customConfig() != null) return Outcome.Ok(TextToolsAvailability())
-        return request("getTextToolsAvailability") { handle ->
-            core.native.getTextToolsAvailability(handle, chatId.value).let {
+        return availabilityMutex.withLock {
+            val cached = availabilityCache[chatId]
+            if (cached != null && !core.sessionDead && core.isCurrentHandle(cached.handle) &&
+                core.clock.elapsedMs() < cached.expiresAt
+            ) {
+                return@withLock Outcome.Ok(cached.value)
+            }
+            var requestHandle = 0L
+            val result = request("getTextToolsAvailability") { handle ->
+                requestHandle = handle
+                val value = core.native.getTextToolsAvailability(handle, chatId.value)
                 TextToolsAvailability(
-                    it.manualTranslation,
-                    it.chatTranslation,
-                    it.peerTranslationsDisabled,
-                    it.channelAutoTranslation,
-                    it.peerLookupError,
+                    value.manualTranslation,
+                    value.chatTranslation,
+                    value.peerTranslationsDisabled,
+                    value.channelAutoTranslation,
+                    value.peerLookupError,
                 )
             }
+            if (result is Outcome.Ok && result.value.peerLookupError == null &&
+                !core.sessionDead && core.isCurrentHandle(requestHandle)
+            ) {
+                availabilityCache[chatId] = CachedAvailability(
+                    requestHandle,
+                    core.clock.elapsedMs() + 120_000L,
+                    result.value,
+                )
+                if (availabilityCache.size > 128) availabilityCache.remove(availabilityCache.keys.first())
+            }
+            result
         }
     }
 
@@ -219,9 +246,12 @@ internal class TextToolsApi(
     ): Outcome<Unit> = if (customConfig() != null) {
         Outcome.Err("Translation preferences are available only with Telegram")
     } else {
-        request("togglePeerTextTranslations", write = true) { handle ->
-            core.native.togglePeerTextTranslations(handle, chatId.value, disabled)
-            Unit
+        availabilityMutex.withLock {
+            availabilityCache.remove(chatId)
+            request("togglePeerTextTranslations", write = true) { handle ->
+                core.native.togglePeerTextTranslations(handle, chatId.value, disabled)
+                Unit
+            }
         }
     }
 

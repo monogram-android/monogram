@@ -274,6 +274,8 @@
     <string name="settings_input_bar_send_by_enter_sub">Enter-ը ուղարկում է, Shift+Enter-ը՝ նոր տող</string>
     <string name="settings_input_bar_fix_previews">Հղումների նախադիտման ուղղում</string>
     <string name="settings_input_bar_fix_previews_sub">Ուղղել հղումների նախադիտումները X-ի, Bluesky-ի, TikTok-ի, Reddit-ի և Pixiv-ի համար</string>
+    <string name="settings_input_bar_ai_button">Ցուցադրել «Գրել AI-ով» կոճակը</string>
+    <string name="settings_input_bar_ai_button_sub">Ցուցադրել AI գրելու կոճակը, երբ սևագիրը տեքստ է պարունակում</string>
     <string name="settings_about">Monogram</string>
     <string name="settings_api_layer">API շերտ %1$d</string>
     <string name="settings_update_beta">Բետա թարմացումներ</string>
@@ -465,6 +467,9 @@
     <string name="settings_text_tools_excluded">Չթարգմանել այս լեզուները</string>
     <string name="settings_text_tools_search_language">Որոնել լեզուներ</string>
     <string name="settings_text_tools_no_languages">Համապատասխան լեզուներ չկան</string>
+    <string name="settings_text_tools_provider">AI մատակարար</string>
+    <string name="settings_text_tools_show_api_key">Ցուցադրել API բանալին</string>
+    <string name="settings_text_tools_hide_api_key">Թաքցնել API բանալին</string>
     <string name="settings_text_tools_sub">Ընտրեք, թե ինչպես են թարգմանությունն ու AI գործիքները մշակում տեքստը</string>
     <string name="settings_text_tools_telegram">Telegram</string>
     <string name="settings_text_tools_openai">OpenAI-ի հետ համատեղելի</string>

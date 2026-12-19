@@ -264,12 +264,11 @@ class MediaRepository(
         java.util.LinkedHashMap<String, ByteArray>(INLINE_THUMB_CAP, 0.75f, true)
 
     fun inlineThumbJpeg(message: Message): ByteArray? {
-        val key =
-            message.thumbCacheKey ?: message.mediaCacheKey?.let(::mediaThumbCacheKey) ?: return null
-        cachedInlineThumb(key)?.let { return it }
+        val key = message.thumbCacheKey ?: message.mediaCacheKey?.let(::mediaThumbCacheKey)
+        key?.let(::cachedInlineThumb)?.let { return it }
         val bytes = inlineThumbPeek?.peek(message.id.chatId, message.id.id) ?: return null
         if (bytes.isNotEmpty()) {
-            rememberInlineThumb(key, bytes)
+            if (key != null) rememberInlineThumb(key, bytes)
             PerfLog.event("stripped_inline")
         }
         return bytes.takeIf { it.isNotEmpty() }

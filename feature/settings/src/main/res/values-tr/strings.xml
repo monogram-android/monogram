@@ -274,6 +274,8 @@
     <string name="settings_input_bar_send_by_enter_sub">Enter mesajı gönderir; Shift+Enter yeni satır ekler</string>
     <string name="settings_input_bar_fix_previews">Bağlantı önizlemelerini düzelt</string>
     <string name="settings_input_bar_fix_previews_sub">X, Bluesky, TikTok, Reddit ve Pixiv için bağlantı önizlemelerini düzelt</string>
+    <string name="settings_input_bar_ai_button">Yapay zekâyla yaz düğmesini göster</string>
+    <string name="settings_input_bar_ai_button_sub">Taslakta metin olduğunda yapay zekâ yazma düğmesini göster</string>
     <string name="settings_about">Monogram</string>
     <string name="settings_api_layer">API katmanı %1$d</string>
     <string name="settings_update_beta">Beta güncellemeleri</string>
@@ -465,6 +467,9 @@
     <string name="settings_text_tools_excluded">Bu dilleri çevirme</string>
     <string name="settings_text_tools_search_language">Dil ara</string>
     <string name="settings_text_tools_no_languages">Eşleşen dil yok</string>
+    <string name="settings_text_tools_provider">Yapay zekâ sağlayıcısı</string>
+    <string name="settings_text_tools_show_api_key">API anahtarını göster</string>
+    <string name="settings_text_tools_hide_api_key">API anahtarını gizle</string>
     <string name="settings_text_tools_sub">Çeviri ve yapay zekâ yazma araçlarının metni nasıl işleyeceğini seçin</string>
     <string name="settings_text_tools_telegram">Telegram</string>
     <string name="settings_text_tools_openai">OpenAI uyumlu</string>

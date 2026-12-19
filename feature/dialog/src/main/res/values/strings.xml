@@ -353,7 +353,7 @@
     <string name="dialog_editor_clear">Remove formatting</string>
     <string name="dialog_editor_url">Link URL</string>
     <string name="dialog_editor_language">Language (optional)</string>
-    <string name="dialog_editor_open">Expand editor</string>
+    <string name="dialog_editor_open">Open full-screen editor</string>
     <string name="dialog_rich_date_at_time">%1$s at %2$s</string>
     <string name="dialog_media_progress_speed">%1$s · %2$s/s</string>
     <string name="dialog_discard_draft">Discard draft</string>
@@ -441,6 +441,8 @@
     <string name="dialog_tools_emoji">Add emoji</string>
     <string name="dialog_tools_draft_changed">The draft changed. Close and reopen the tools</string>
     <string name="dialog_tools_generate">Generate preview</string>
+    <string name="dialog_tools_regenerate">Regenerate</string>
+    <string name="dialog_tools_import_style">Import style</string>
     <string name="dialog_tools_result">Result</string>
     <string name="dialog_tools_changes">Show changes</string>
     <string name="dialog_tools_settings">Translation settings</string>
@@ -450,7 +452,11 @@
     <string name="dialog_tools_excluded_hint">Language exclusions use Android language detection when available</string>
     <string name="dialog_tools_unavailable">These tools are unavailable in the server configuration</string>
     <string name="dialog_tools_premium_chat">Chat translation requires Telegram Premium, except channels with automatic translation</string>
-    <string name="dialog_tools_peer_disabled">Disable translation for this chat</string>
+    <string name="dialog_tools_translating">Translating…</string>
+    <string name="dialog_tools_translated_language">Translated to %1$s</string>
+    <string name="dialog_tools_translation_language">Translation language</string>
+    <string name="dialog_tools_peer_enable">Enable for this chat</string>
+    <string name="dialog_tools_peer_disabled">Disable for this chat</string>
     <string name="dialog_tools_example">Example</string>
     <string name="dialog_tools_remove_tone">Remove</string>
     <string name="dialog_tools_create_tone">Create style</string>
@@ -466,6 +472,8 @@
     <string name="dialog_tools_offline">You are offline. Check your connection and retry</string>
     <string name="dialog_tools_error">Could not complete this request. Try again</string>
     <string name="dialog_tools_retry_after">Try again in %1$d seconds</string>
+    <string name="dialog_request_retrying">Retrying automatically…</string>
+    <string name="dialog_copy_error_details">Copy error details</string>
     <string name="dialog_tools_target_language">Translate to %1$s</string>
     <string name="dialog_tools_languages">Languages</string>
     <string name="dialog_tools_search_language">Search languages</string>

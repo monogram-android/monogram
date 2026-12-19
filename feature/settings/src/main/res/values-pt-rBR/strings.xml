@@ -274,6 +274,8 @@
     <string name="settings_input_bar_send_by_enter_sub">Enter envia a mensagem; Shift+Enter insere uma linha</string>
     <string name="settings_input_bar_fix_previews">Corrigir prévias de links</string>
     <string name="settings_input_bar_fix_previews_sub">Corrigir prévias de links para X, Bluesky, TikTok, Reddit e Pixiv</string>
+    <string name="settings_input_bar_ai_button">Mostrar botão Escrever com IA</string>
+    <string name="settings_input_bar_ai_button_sub">Mostrar o botão de escrita com IA quando o rascunho tiver texto</string>
     <string name="settings_about">Monogram</string>
     <string name="settings_api_layer">Camada de API %1$d</string>
     <string name="settings_update_beta">Atualizações beta</string>
@@ -465,6 +467,9 @@
     <string name="settings_text_tools_excluded">Não traduzir estes idiomas</string>
     <string name="settings_text_tools_search_language">Buscar idiomas</string>
     <string name="settings_text_tools_no_languages">Nenhum idioma correspondente</string>
+    <string name="settings_text_tools_provider">Provedor de IA</string>
+    <string name="settings_text_tools_show_api_key">Mostrar chave de API</string>
+    <string name="settings_text_tools_hide_api_key">Ocultar chave de API</string>
     <string name="settings_text_tools_sub">Escolha como a tradução e as ferramentas de escrita com IA processam o texto</string>
     <string name="settings_text_tools_telegram">Telegram</string>
     <string name="settings_text_tools_openai">Compatível com OpenAI</string>

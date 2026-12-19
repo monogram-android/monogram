@@ -6,10 +6,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
-import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -36,6 +35,7 @@ import org.monogram.core.models.TextToolsAvailability
 import org.monogram.core.ui.TextToolsSettings
 import org.monogram.core.ui.theme.MonogramTheme
 import org.monogram.network.bridge.MtprotoClient
+import org.monogram.network.bridge.message.HistoryPage
 import org.monogram.root.RootComponent
 import org.monogram.root.RootContent
 import java.lang.reflect.Proxy
@@ -97,9 +97,12 @@ class TextToolsUiTest {
             .onNodeWithText(context.getString(DialogR.string.dialog_tools_translate))
             .assertIsDisplayed()
             .performClick()
-        compose.onNodeWithText(context.getString(DialogR.string.dialog_tools_retry_after, 37))
+        compose.onNodeWithText(context.getString(org.monogram.core.ui.R.string.status_flood_wait, 37))
             .assertIsDisplayed()
-        compose.onNodeWithText(context.getString(DialogR.string.dialog_retry_load)).performClick()
+        val retry = compose.onNodeWithContentDescription(context.getString(DialogR.string.dialog_retry_load))
+        retry.assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(37_100)
+        retry.performClick()
         compose.onNodeWithText("Translated fixture").assertIsDisplayed()
         compose.runOnIdle {
             assertEquals(
@@ -142,7 +145,7 @@ class TextToolsUiTest {
         compose.onNodeWithText(context.getString(DialogR.string.dialog_tools_show_original))
             .performClick()
         compose.runOnIdle { failAvailability = false }
-        compose.onNodeWithText(context.getString(DialogR.string.dialog_retry_load)).performClick()
+        compose.onNodeWithContentDescription(context.getString(DialogR.string.dialog_retry_load)).performClick()
         compose.waitUntil(10_000) { dialog.state.value.textTools.chatAllowed }
         compose
             .onNodeWithText(
@@ -152,10 +155,8 @@ class TextToolsUiTest {
                         .languageDisplayName("es"),
                 ),
             ).performClick()
-        compose.waitUntil(10_000) {
-            dialog.state.value.textTools.translations
-                .isNotEmpty()
-        }
+        compose.waitUntil(10_000) { dialog.state.value.textTools.chatEnabled }
+        compose.onNodeWithText(context.getString(DialogR.string.dialog_tools_show_translation)).performClick()
         compose.onNodeWithText("Translated fixture").assertIsDisplayed()
         compose.runOnIdle {
             assertTrue(dialog.state.value.textTools.chatAllowed)
@@ -166,13 +167,17 @@ class TextToolsUiTest {
                 dialog.state.value.messages
                     .single(),
             )
-            assertEquals(2, translations)
+            assertEquals(1, translations)
         }
         compose
-            .onNode(
-                hasText(context.getString(DialogR.string.dialog_tools_show_original)) and
-                        hasAnySibling(hasContentDescription(context.getString(DialogR.string.dialog_tools_settings))),
+            .onNodeWithText(
+                context.getString(
+                    DialogR.string.dialog_tools_translated_language,
+                    org.monogram.core.ui.components.languageDisplayName("es"),
+                ),
             ).performClick()
+        compose.onNodeWithText("Translated fixture").assertIsDisplayed()
+        compose.onNodeWithText(context.getString(DialogR.string.dialog_tools_show_original)).performClick()
         compose.onNodeWithText(source).assertIsDisplayed()
         compose.runOnIdle { assertTrue(!TextToolsSettings.chatEnabled(account, peer)) }
     }
@@ -211,7 +216,7 @@ class TextToolsUiTest {
                     dialog.state.value.textTools.hasChatTranslationContent
         }
         compose.runOnIdle { selfProfileFails = false }
-        compose.onNodeWithText(context.getString(DialogR.string.dialog_retry_load)).performClick()
+        compose.onNodeWithContentDescription(context.getString(DialogR.string.dialog_retry_load)).performClick()
         compose.waitUntil(10_000) { dialog.state.value.textTools.chatAllowed }
         compose
             .onNodeWithText(
@@ -265,6 +270,26 @@ class TextToolsUiTest {
         )
 
     private var knownFree = false
+
+    @Test
+    fun failedPeerRefreshKeepsKnownTranslationAvailability() {
+        launch()
+        compose.waitUntil(10_000) { dialog.state.value.textTools.chatAllowed }
+        compose.runOnIdle {
+            failAvailability = true
+            dialog.onTextTools(org.monogram.feature.dialog.TextToolsAction.RetryAvailability)
+        }
+        compose.waitUntil(10_000) { dialog.state.value.textTools.peerLookupDiagnostic != null }
+        compose.runOnIdle {
+            val state = dialog.state.value.textTools
+            assertTrue(state.chatAllowed)
+            assertTrue(state.availability?.channelAutoTranslation == true)
+            assertEquals(
+                org.monogram.core.common.telegram.TelegramError.Stage.PeerLookup,
+                state.peerLookupDiagnostic?.diagnostic?.stage,
+            )
+        }
+    }
 
     @Test
     fun premiumUpdateEnablesTranslationInOrdinaryChannel() {
@@ -416,11 +441,16 @@ class TextToolsUiTest {
                     Outcome.Ok(listOf(original))
                 }
 
+                "getOlderHistoryPage" -> {
+                    val messages = if (args?.getOrNull(2) == 0) listOf(original) else emptyList()
+                    Outcome.Ok(HistoryPage(messages, messages.size, null))
+                }
+
                 "getPinnedMessages" -> {
                     Outcome.Ok(emptyList<Message>())
                 }
 
-                "getProfile" -> {
+                "getProfile", "getProfileInBackground" -> {
                     if (args?.firstOrNull() == PeerId(0)) {
                         if (selfProfileFails) {
                             Outcome.Err(

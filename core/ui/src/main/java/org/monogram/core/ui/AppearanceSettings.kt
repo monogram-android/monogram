@@ -1,11 +1,11 @@
 package org.monogram.core.ui
 
 import android.content.Context
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import androidx.core.content.edit
 
 enum class ThemePreference {
     System,
@@ -47,7 +47,7 @@ fun ComposerSlotAction.canSend(
     ComposerSlotAction.Stickers,
     ComposerSlotAction.Gifs,
     ComposerSlotAction.File,
-    -> canSendPlain || canSendPhotos
+        -> canSendPlain || canSendPhotos
 }
 
 internal fun restoreWallpaperMode(raw: String?, path: String?): WallpaperMode {
@@ -75,6 +75,7 @@ data class AppearanceState(
     val rightComposerAction: ComposerSlotAction = ComposerSlotAction.Emoji,
     val sendByEnter: Boolean = false,
     val fixLinkPreviews: Boolean = true,
+    val showAiWritingButton: Boolean = true,
     val ivFontSize: Int = AppearanceSettings.DEFAULT_IV_FONT_SIZE,
     val messageTextSize: Int = AppearanceSettings.DEFAULT_MESSAGE_TEXT_SIZE,
     val lineSpacing: Float = AppearanceSettings.DEFAULT_LINE_SPACING,
@@ -125,6 +126,7 @@ object AppearanceSettings {
     private const val KEY_RIGHT_SLOT = "composer_right_action"
     private const val KEY_SEND_BY_ENTER = "send_by_enter"
     private const val KEY_FIX_LINK_PREVIEWS = "fix_link_previews"
+    private const val KEY_SHOW_AI_WRITING_BUTTON = "show_ai_writing_button"
     private const val KEY_IV_FONT_SIZE = "iv_font_size"
     private const val KEY_LIST_PANE_WIDTH = "list_pane_width"
 
@@ -138,7 +140,8 @@ object AppearanceSettings {
         val app = context.applicationContext
         appContext = app
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val wallpaperPath = prefs.getString("wallpaper_path", null)?.takeIf { java.io.File(it).isFile }
+        val wallpaperPath =
+            prefs.getString("wallpaper_path", null)?.takeIf { java.io.File(it).isFile }
         mutable.value = AppearanceState(
             theme = parseTheme(prefs.getString(KEY_THEME, null)),
             dynamicColor = prefs.getBoolean(KEY_DYNAMIC, true),
@@ -146,12 +149,20 @@ object AppearanceSettings {
             showMutedCounter = prefs.getBoolean(KEY_MUTED_COUNTER, false),
             foldersAtBottom = prefs.getBoolean(KEY_FOLDERS_AT_BOTTOM, false),
             showAllChats = prefs.getBoolean(KEY_SHOW_ALL_CHATS, true),
-            previewLines = parsePreviewLines(prefs.getInt(KEY_PREVIEW_LINES, DEFAULT_PREVIEW_LINES)),
+            previewLines = parsePreviewLines(
+                prefs.getInt(
+                    KEY_PREVIEW_LINES,
+                    DEFAULT_PREVIEW_LINES
+                )
+            ),
             showChatAvatars = prefs.getBoolean(KEY_CHAT_AVATARS, true),
             openProfileOnAvatarTap = prefs.getBoolean(KEY_PROFILE_ON_AVATAR_TAP, true),
             showReadStatus = prefs.getBoolean(KEY_READ_STATUS, true),
             wallpaperPath = wallpaperPath,
-            wallpaperMode = restoreWallpaperMode(prefs.getString("wallpaper_mode", null), wallpaperPath),
+            wallpaperMode = restoreWallpaperMode(
+                prefs.getString("wallpaper_mode", null),
+                wallpaperPath
+            ),
             wallpaperDim = prefs.getFloat("wallpaper_dim", 0.15f).coerceIn(0f, 0.8f),
             composerStyle = parseComposerStyle(prefs.getString(KEY_COMPOSER_STYLE, null)),
             leftComposerAction = restoreComposerSlot(
@@ -164,6 +175,7 @@ object AppearanceSettings {
             ),
             sendByEnter = prefs.getBoolean(KEY_SEND_BY_ENTER, false),
             fixLinkPreviews = prefs.getBoolean(KEY_FIX_LINK_PREVIEWS, true),
+            showAiWritingButton = prefs.getBoolean(KEY_SHOW_AI_WRITING_BUTTON, true),
             ivFontSize = parseIvFontSize(prefs.getInt(KEY_IV_FONT_SIZE, DEFAULT_IV_FONT_SIZE)),
             messageTextSize = parseMessageTextSize(
                 prefs.getInt(KEY_MESSAGE_TEXT_SIZE, DEFAULT_MESSAGE_TEXT_SIZE),
@@ -174,7 +186,12 @@ object AppearanceSettings {
             letterSpacing = parseLetterSpacing(
                 prefs.getFloat(KEY_LETTER_SPACING, DEFAULT_LETTER_SPACING),
             ),
-            listPaneWidth = parseListPaneWidth(prefs.getInt(KEY_LIST_PANE_WIDTH, DEFAULT_LIST_PANE_WIDTH)),
+            listPaneWidth = parseListPaneWidth(
+                prefs.getInt(
+                    KEY_LIST_PANE_WIDTH,
+                    DEFAULT_LIST_PANE_WIDTH
+                )
+            ),
         )
     }
 
@@ -185,11 +202,13 @@ object AppearanceSettings {
 
     fun setWallpaper(path: String?, dim: Float, mode: WallpaperMode) {
         require(mode != WallpaperMode.Image || path != null)
-        mutable.update { it.copy(
-            wallpaperPath = if (mode == WallpaperMode.Image) path else null,
-            wallpaperDim = dim.coerceIn(0f, 0.8f),
-            wallpaperMode = mode,
-        ) }
+        mutable.update {
+            it.copy(
+                wallpaperPath = if (mode == WallpaperMode.Image) path else null,
+                wallpaperDim = dim.coerceIn(0f, 0.8f),
+                wallpaperMode = mode,
+            )
+        }
         persist()
     }
 
@@ -263,6 +282,11 @@ object AppearanceSettings {
         persist()
     }
 
+    fun setShowAiWritingButton(enabled: Boolean) {
+        mutable.update { it.copy(showAiWritingButton = enabled) }
+        persist()
+    }
+
     fun setListPaneWidth(width: Int) {
         mutable.update { it.copy(listPaneWidth = parseListPaneWidth(width)) }
         persist()
@@ -310,6 +334,7 @@ object AppearanceSettings {
                 .putString(KEY_RIGHT_SLOT, current.rightComposerAction.name)
                 .putBoolean(KEY_SEND_BY_ENTER, current.sendByEnter)
                 .putBoolean(KEY_FIX_LINK_PREVIEWS, current.fixLinkPreviews)
+                .putBoolean(KEY_SHOW_AI_WRITING_BUTTON, current.showAiWritingButton)
                 .putInt(KEY_IV_FONT_SIZE, current.ivFontSize)
                 .putInt(KEY_MESSAGE_TEXT_SIZE, current.messageTextSize)
                 .putFloat(KEY_LINE_SPACING, current.lineSpacing)
@@ -319,7 +344,10 @@ object AppearanceSettings {
     }
 
     internal fun parseListPaneWidth(raw: Int): Int =
-        if (raw <= 0) DEFAULT_LIST_PANE_WIDTH else raw.coerceIn(MIN_LIST_PANE_WIDTH, MAX_LIST_PANE_WIDTH)
+        if (raw <= 0) DEFAULT_LIST_PANE_WIDTH else raw.coerceIn(
+            MIN_LIST_PANE_WIDTH,
+            MAX_LIST_PANE_WIDTH
+        )
 
     internal fun parseTheme(raw: String?): ThemePreference =
         ThemePreference.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }

@@ -699,12 +699,23 @@ internal class SessionCore(
         fallback: String,
         degradeHome: Boolean = true,
     ): Outcome.Err {
-        val raw = failureText(e)
-        val telegram = TelegramError.parse(raw.ifBlank { fallback }, fallback)
-        // Perf-gated raw failure text; the summary alone cannot tell faults apart.
-        if (PerfLog.isEnabled()) {
-            AppLog.api("rpc raw", "op=$fallback exc=${e.javaClass.simpleName} text=$raw")
-        }
+        val nativeText = failureText(e)
+        val raw = connectErrorText(nativeText)
+        val bindingRejected = fallback == "connect failed" && raw == TEMP_BIND_REJECTION
+        val errorText = if (bindingRejected) raw.removePrefix("temp bind ") else raw
+        val parsed = TelegramError.parse(errorText.ifBlank { fallback }, fallback)
+        val diagnostic = TelegramError.Diagnostic(
+            stage = when {
+                fallback == "connect failed" -> TelegramError.Stage.Connection
+                parsed.isRpcError -> TelegramError.Stage.Rpc
+                parsed.kind == TelegramError.Kind.Network -> TelegramError.Stage.Transport
+                else -> TelegramError.Stage.Local
+            },
+            operation = if (bindingRejected) "auth.bindTempAuthKey" else diagnosticOperation(fallback),
+            occurredAtMillis = System.currentTimeMillis(),
+            nativeStage = nativeConnectStage(nativeText),
+        )
+        val telegram = parsed.copy(diagnostic = diagnostic)
         if (telegram.type == "FOLDER_ID_INVALID") {
             AppLog.api(fallback, nativeFailureLogLine(telegram, raw))
         } else {
@@ -718,7 +729,9 @@ internal class SessionCore(
             errorKind = telegram.kind.name,
         )
         if (degradeHome) {
-            if (telegram.kind == TelegramError.Kind.Network || telegram.kind == TelegramError.Kind.Internal) {
+            if (telegram.kind == TelegramError.Kind.Network ||
+                (telegram.kind == TelegramError.Kind.Internal && (!telegram.isRpcError || telegram.requiresAuthRestart))
+            ) {
                 connectedHandle = 0L
             }
             if (telegram.requiresReauth) {
@@ -1097,8 +1110,7 @@ internal class SessionCore(
                         }
                         throw e
                     } catch (e: Exception) {
-                        val raw = (e as? MtprotoException.Message)?.v1 ?: e.message
-                        if (raw == "temp bind RPC 400: ENCRYPTED_MESSAGE_INVALID") {
+                        if (connectErrorText(failureText(e)) == TEMP_BIND_REJECTION) {
                             rejectedBindingHandle = activeHandle
                         }
                         synchronized(handleLock) {
@@ -1141,10 +1153,10 @@ internal class SessionCore(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val raw = failureText(e)
+            val raw = connectErrorText(failureText(e))
             val kind = TelegramError.parse(raw.ifBlank { "connect failed" }, "connect failed").kind
             val shouldFallback =
-                raw != "temp bind RPC 400: ENCRYPTED_MESSAGE_INVALID" && (kind == TelegramError.Kind.Network || kind == TelegramError.Kind.Internal)
+                raw != TEMP_BIND_REJECTION && (kind == TelegramError.Kind.Network || kind == TelegramError.Kind.Internal)
             if (!shouldFallback) throw e
             val sidecarFile = java.io.File(java.io.File(sessionPath).parent ?: ".", "dc_txt.parts")
             val hadSidecar = sidecarFile.isFile

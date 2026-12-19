@@ -374,7 +374,7 @@
     <string name="dialog_editor_clear">Odstrániť formátovanie</string>
     <string name="dialog_editor_url">Adresa odkazu</string>
     <string name="dialog_editor_language">Jazyk (voliteľné)</string>
-    <string name="dialog_editor_open">Rozbaliť editor</string>
+    <string name="dialog_editor_open">Otvoriť editor na celú obrazovku</string>
     <string name="dialog_rich_date_at_time">%1$s o %2$s</string>
     <string name="dialog_media_progress_speed">%1$s · %2$s/s</string>
     <string name="dialog_media_giveaway">Žrebovanie</string>
@@ -462,6 +462,8 @@
     <string name="dialog_tools_emoji">Pridať emoji</string>
     <string name="dialog_tools_draft_changed">Koncept sa zmenil. Zavrite a znovu otvorte nástroje</string>
     <string name="dialog_tools_generate">Vytvoriť náhľad</string>
+    <string name="dialog_tools_regenerate">Vygenerovať znova</string>
+    <string name="dialog_tools_import_style">Importovať štýl</string>
     <string name="dialog_tools_result">Výsledok</string>
     <string name="dialog_tools_changes">Zobraziť zmeny</string>
     <string name="dialog_tools_settings">Nastavenia prekladu</string>
@@ -471,7 +473,11 @@
     <string name="dialog_tools_excluded_hint">Vylúčenie jazykov používa rozpoznávanie jazyka systému Android, ak je dostupné</string>
     <string name="dialog_tools_unavailable">Tieto nástroje nie sú dostupné v konfigurácii servera</string>
     <string name="dialog_tools_premium_chat">Preklad četu vyžaduje Telegram Premium okrem kanálov s automatickým prekladom</string>
-    <string name="dialog_tools_peer_disabled">Zakázať preklad v tomto čete</string>
+    <string name="dialog_tools_translating">Prekladá sa…</string>
+    <string name="dialog_tools_translated_language">Preložené do jazyka %1$s</string>
+    <string name="dialog_tools_translation_language">Jazyk prekladu</string>
+    <string name="dialog_tools_peer_enable">Povoliť v tomto chate</string>
+    <string name="dialog_tools_peer_disabled">Zakázať v tomto chate</string>
     <string name="dialog_tools_example">Príklad</string>
     <string name="dialog_tools_remove_tone">Odstrániť</string>
     <string name="dialog_tools_create_tone">Vytvoriť štýl</string>
@@ -487,6 +493,8 @@
     <string name="dialog_tools_offline">Ste offline. Skontrolujte pripojenie a skúste to znova</string>
     <string name="dialog_tools_error">Požiadavku sa nepodarilo dokončiť. Skúste to znova</string>
     <string name="dialog_tools_retry_after">Skúste to znova o %1$d sekúnd</string>
+    <string name="dialog_request_retrying">Skúšame to automaticky znova…</string>
+    <string name="dialog_copy_error_details">Skopírovať podrobnosti o chybe</string>
     <string name="dialog_tools_target_language">Preložiť do jazyka %1$s</string>
     <string name="dialog_tools_languages">Jazyky</string>
     <string name="dialog_tools_search_language">Hľadať jazyky</string>

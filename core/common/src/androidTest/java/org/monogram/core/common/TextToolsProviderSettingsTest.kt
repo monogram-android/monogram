@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -30,7 +31,7 @@ class TextToolsProviderSettingsTest {
     @Test
     fun encryptedSettingsRoundTripAndRemainAccountScoped() {
         val first =
-            TextToolsProviderConfig("openai-compatible", "https://one.example/v1", "one", "key-one")
+            TextToolsProviderConfig("openai-compatible", "https://one.example/v1", "gpt-6-luna", "key-one")
         val second =
             TextToolsProviderConfig("openai-compatible", "https://two.example/v1", "two", "key-two")
 
@@ -44,7 +45,9 @@ class TextToolsProviderSettingsTest {
         assertTrue(!first.toString().contains("key-one"))
 
         TextToolsProviderSettings.clear(accountOne)
-        assertEquals(TextToolsProviderConfig(), TextToolsProviderSettings.load(accountOne))
+        val fresh = TextToolsProviderSettings.load(accountOne)
+        assertEquals(TextToolsProviderConfig(), fresh)
+        assertNotEquals(first.model, fresh.model)
         assertEquals(second, TextToolsProviderSettings.load(accountTwo))
     }
 }

@@ -7,14 +7,94 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.monogram.core.common.Outcome
 import org.monogram.core.common.TelegramCredentials
+import org.monogram.core.common.telegram.TelegramError
 import org.monogram.core.models.PeerId
 import org.monogram.core.models.TextEntity
 import org.monogram.core.models.TextToolText
 import org.monogram.mtproto.MtprotoNative
+import org.monogram.network.bridge.session.MonotonicClock
 import org.monogram.network.bridge.session.SessionCore
+import uniffi.monogram_mtproto.MtprotoException
 import uniffi.monogram_mtproto.TextToolTextDto
+import uniffi.monogram_mtproto.TextToolsAvailabilityDto
 
 class TextToolsApiTest {
+    @Test
+    fun availabilityCacheExpiresAndIsInvalidatedWhenPeerPreferenceChanges() = runTest {
+        var now = 0L
+        var requests = 0
+        var peerDisabled = false
+        val native = object : MtprotoNative by MtprotoNative.Stub {
+            override fun connect(handle: Long) = Unit
+            override fun isAuthorized(handle: Long) = false
+
+            override fun getTextToolsAvailability(handle: Long, chatId: Long): TextToolsAvailabilityDto {
+                requests++
+                return TextToolsAvailabilityDto(true, true, peerDisabled, false, null)
+            }
+
+            override fun togglePeerTextTranslations(handle: Long, chatId: Long, disabled: Boolean) {
+                peerDisabled = disabled
+            }
+        }
+        val core = SessionCore(
+            TelegramCredentials(1, "hash"), "text-tools.session", native, 5_000,
+            StandardTestDispatcher(testScheduler), {}, clock = MonotonicClock { now },
+        )
+        try {
+            val api = TextToolsApi(core)
+            val peer = PeerId(42)
+            api.getTextToolsAvailability(peer)
+            api.getTextToolsAvailability(peer)
+            assertEquals(1, requests)
+
+            now = 120_000
+            api.getTextToolsAvailability(peer)
+            assertEquals(2, requests)
+
+            assertTrue(api.togglePeerTextTranslations(peer, true) is Outcome.Ok)
+            val updated = api.getTextToolsAvailability(peer) as Outcome.Ok
+            assertTrue(updated.value.peerTranslationsDisabled)
+            assertEquals(3, requests)
+        } finally {
+            core.close()
+        }
+    }
+
+    @Test
+    fun confirmedRpcErrorKeepsConnectionAndCarriesDiagnosticStage() = runTest {
+        var connections = 0
+        var requests = 0
+        val native = object : MtprotoNative by MtprotoNative.Stub {
+            override fun connect(handle: Long) {
+                connections++
+            }
+
+            override fun isAuthorized(handle: Long) = false
+
+            override fun getTextToolsAvailability(handle: Long, chatId: Long): TextToolsAvailabilityDto {
+                if (requests++ == 0) throw MtprotoException.Message("RPC 500: INTERNAL")
+                return TextToolsAvailabilityDto(true, true, false, false, null)
+            }
+        }
+        val core = SessionCore(
+            TelegramCredentials(1, "hash"), "text-tools.session", native, 5_000,
+            StandardTestDispatcher(testScheduler), {},
+        )
+        try {
+            val api = TextToolsApi(core)
+            val peer = PeerId(42)
+            val failure = (api.getTextToolsAvailability(peer) as Outcome.Err).telegramError
+            assertTrue(failure.isRetryableServerError)
+            assertEquals(TelegramError.Stage.Rpc, failure.diagnostic?.stage)
+            assertEquals("help.getAppConfig", failure.diagnostic?.operation)
+            assertTrue(api.getTextToolsAvailability(peer) is Outcome.Ok)
+            assertEquals(1, connections)
+        } finally {
+            core.close()
+        }
+    }
+
     @Test
     fun translationValidationRejectsOversizedOrAmbiguousBatchesBeforeConnecting() =
         runTest {

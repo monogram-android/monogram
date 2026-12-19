@@ -84,6 +84,7 @@ fun QrCodeScreen(
                     title,
                     modifier = Modifier.fillMaxWidth(),
                     style = MaterialTheme.typography.displaySmall,
+                    textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(24.dp))
                 Text(

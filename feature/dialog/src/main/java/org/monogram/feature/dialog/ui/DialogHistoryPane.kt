@@ -30,7 +30,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -124,7 +124,7 @@ import org.monogram.feature.dialog.albumSlice
 import org.monogram.feature.dialog.canSummarizeMessage
 import org.monogram.feature.dialog.followBottomFromScroll
 import org.monogram.feature.dialog.historyPagingAllowed
-import org.monogram.feature.dialog.historyRowKey
+import org.monogram.feature.dialog.historyRowKeys
 import org.monogram.feature.dialog.isAlbumHead
 import org.monogram.feature.dialog.messageRowIndex
 import org.monogram.feature.dialog.replyQuoteText
@@ -189,8 +189,10 @@ internal fun ColumnScope.DialogHistoryPane(
             if (isAlbumHead(state.messages, index)) index to message else null
         }
     }
-    val rowMessageIndicesByKey: Map<Any, Int> =
-        remember(messageHeads) { messageHeads.associate { (index, message) -> historyRowKey(message) to index } }
+    val rowKeys = remember(messageHeads) { historyRowKeys(messageHeads) }
+    val rowMessageIndicesByKey: Map<Any, Int> = remember(messageHeads, rowKeys) {
+        messageHeads.indices.associate { rowKeys[it] to messageHeads[it].first }
+    }
     val messageById = remember(state.messages, state.pinnedMessages) {
         (state.pinnedMessages + state.messages).associateBy { it.id.id }
     }
@@ -594,6 +596,7 @@ internal fun ColumnScope.DialogHistoryPane(
                         listState = listState,
                         topPadding = topPadding,
                         messageHeads = messageHeads,
+                        rowKeys = rowKeys,
                         messageById = messageById,
                         zone = zone,
                         selectedSet = selectedSet,
@@ -844,6 +847,7 @@ private fun HistoryMessagesLazyList(
     listState: androidx.compose.foundation.lazy.LazyListState,
     topPadding: Dp,
     messageHeads: List<Pair<Int, Message>>,
+    rowKeys: List<String>,
     messageById: Map<Int, Message>,
     zone: ZoneId,
     selectedSet: Set<Int>,
@@ -881,10 +885,10 @@ private fun HistoryMessagesLazyList(
         verticalArrangement = Arrangement.spacedBy(2.dp),
         reverseLayout = true,
     ) {
-        items(
+        itemsIndexed(
             items = messageHeads,
-            key = { (_, msg) -> historyRowKey(msg) },
-            contentType = { (index, msg) ->
+            key = { index, _ -> rowKeys[index] },
+            contentType = { _, (index, msg) ->
                 val next = slice.messages.getOrNull(index + 1)
                 if (msg.groupedId != null && msg.groupedId == next?.groupedId) {
                     "album"
@@ -892,7 +896,7 @@ private fun HistoryMessagesLazyList(
                     msg.mediaKind ?: "text"
                 }
             },
-        ) { (index, message) ->
+        ) { _, (index, message) ->
             val album = albumSlice(slice.messages, index)
             val olderMessage = slice.messages.getOrNull(index + album.size)
             val newerMessage = slice.messages.getOrNull(index - 1)

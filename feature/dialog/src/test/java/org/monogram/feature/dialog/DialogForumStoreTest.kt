@@ -6149,7 +6149,7 @@ class DialogForumStoreTest {
         }
 
     @Test
-    fun unmatchedUpdateMessageIdClearsTheOldestPendingSend() =
+    fun unmatchedUpdateMessageIdLeavesBothPendingSends() =
         runTest {
             val dispatcher = UnconfinedTestDispatcher(testScheduler)
             val gate = CompletableDeferred<Unit>()
@@ -6185,7 +6185,7 @@ class DialogForumStoreTest {
         }
 
     @Test
-    fun unmatchedUpdateMessageIdBindsTheOnlyPendingSend() =
+    fun unmatchedUpdateMessageIdDoesNotClaimTheOnlyPendingSend() =
         runTest {
             val dispatcher = UnconfinedTestDispatcher(testScheduler)
             val gate = CompletableDeferred<Unit>()
@@ -6204,14 +6204,19 @@ class DialogForumStoreTest {
             try {
                 store.accept(DialogStore.Intent.Send("solo"))
                 advanceUntilIdle()
-                assertTrue(store.state.messages.any { it.pending && it.text == "solo" })
-                client.events.emit(MtprotoUpdate.Ignored("UpdateMessageId:999:44"))
+                val pending = store.state.messages.single { it.pending && it.text == "solo" }
+                val randomId = checkNotNull(pending.randomId)
+                val sentId = client.nextSendId
+                val unrelatedRandomId = if (randomId == 999L) 1000L else 999L
+                client.events.emit(MtprotoUpdate.Ignored("UpdateMessageId:$unrelatedRandomId:44"))
                 advanceUntilIdle()
-                val bound = store.state.messages.single { it.text == "solo" }
-                assertFalse(bound.pending)
-                assertEquals(44, bound.id.id)
+                assertEquals(pending, store.state.messages.single { it.text == "solo" })
+                client.events.emit(MtprotoUpdate.Ignored("UpdateMessageId:$randomId:$sentId"))
                 gate.complete(Unit)
                 advanceUntilIdle()
+                val sent = store.state.messages.single { it.randomId == randomId }
+                assertFalse(sent.pending)
+                assertEquals(sentId, sent.id.id)
             } finally {
                 store.dispose()
             }

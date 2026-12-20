@@ -353,6 +353,21 @@ class DialogNavigationTest {
     }
 
     @Test
+    fun historyRowsWithTheSameRandomIdUseTheirMessageIds() {
+        val first = msg(44, outgoing = true).copy(randomId = -101L)
+        val second = msg(45, outgoing = true).copy(randomId = -101L)
+        val pending = msg(-1, outgoing = true).copy(randomId = -102L, pending = true)
+        val rows = listOf(0 to pending, 1 to first, 2 to second)
+
+        assertEquals(
+            listOf(historyRowKey(pending), historyRowKey(first, false), historyRowKey(second, false)),
+            historyRowKeys(rows),
+        )
+        val sent = pending.copy(id = second.id, pending = false)
+        assertEquals(historyRowKeys(listOf(0 to pending)), historyRowKeys(listOf(0 to sent)))
+    }
+
+    @Test
     fun visibleAlbumExpansionReadsOnlyIndexedVisibleMessages() {
         val backing =
             (10_000 downTo 1).map { id ->

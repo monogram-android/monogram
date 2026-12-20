@@ -665,10 +665,20 @@ fun messageRowIndex(
     return (0..index).count { isAlbumHead(messages, it) } - 1
 }
 
-internal fun historyRowKey(message: Message): String {
+internal fun historyRowKey(message: Message, useRandomId: Boolean = true): String {
     val identity =
-        message.randomId?.takeIf { it != 0L }?.let { "random:$it" } ?: "message:${message.id.id}"
+        message.randomId?.takeIf { useRandomId && it != 0L }?.let { "random:$it" } ?: "message:${message.id.id}"
     return "${message.id.chatId.value}:$identity"
+}
+
+internal fun historyRowKeys(rows: List<Pair<Int, Message>>): List<String> {
+    val keys = rows.map { (_, message) -> historyRowKey(message) }
+    val seen = HashSet<String>()
+    val duplicates = keys.filterNotTo(HashSet()) { seen.add(it) }
+    if (duplicates.isEmpty()) return keys
+    return keys.mapIndexed { index, key ->
+        if (key in duplicates) historyRowKey(rows[index].second, useRandomId = false) else key
+    }
 }
 
 internal fun visibleAlbumMessageIds(

@@ -22,12 +22,13 @@ fun argbFrameBitmap(rgba: ByteArray, width: Int, height: Int): Bitmap? {
     return bitmap
 }
 
-fun writeArgbFrame(target: Bitmap, rgba: ByteArray): Boolean {
+fun writeArgbFrame(target: Bitmap, rgba: ByteArray, scratch: IntArray? = null): Boolean {
     val width = target.width
     val height = target.height
     val pixels = width * height
     if (width <= 0 || height <= 0 || target.isRecycled || rgba.size < pixels * 4) return false
-    val argb = IntArray(pixels)
+    val argb = scratch ?: IntArray(pixels)
+    if (argb.size < pixels) return false
     var i = 0
     var p = 0
     while (p < pixels) {

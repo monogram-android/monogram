@@ -11,6 +11,27 @@ import java.io.File
 
 class PanelFrameCacheTest {
     @Test
+    fun cachedFramesCanSkipAndRewindWithoutAllocatingNewPixelBuffers() {
+        val file = File.createTempFile("monogram-frames", ".frames")
+        try {
+            val frames = List(3) { index -> ByteArray(16) { index.toByte() } }
+            PanelFrameCache.write(file, PanelFrameClip(2, 2, 33, frames, complete = true))
+            val poster = requireNotNull(PanelFrameCache.readPoster(file))
+            assertTrue(poster.frames.single().contentEquals(frames[0]))
+            requireNotNull(PanelFrameCache.open(file)).use { stream ->
+                val buffer = requireNotNull(stream.frameAt(0))
+                assertTrue(buffer.contentEquals(frames[0]))
+                assertTrue(buffer === stream.frameAt(2))
+                assertTrue(buffer.contentEquals(frames[2]))
+                assertTrue(buffer === stream.frameAt(0))
+                assertTrue(buffer.contentEquals(frames[0]))
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
     fun cacheAt96IsNotAHitFor216() {
         val dir = File(System.getProperty("java.io.tmpdir"), "panel-side-${System.nanoTime()}")
         dir.mkdirs()

@@ -97,6 +97,7 @@ import org.monogram.core.models.poll
 import org.monogram.core.models.MessageReaction
 import org.monogram.core.models.Profile
 import org.monogram.core.models.ReplyMarkupKind
+import org.monogram.core.models.TextToolText
 import org.monogram.core.models.peerAvatarCacheKey
 import org.monogram.core.ui.components.PeerAvatar
 import org.monogram.core.ui.loading.MonogramLoading
@@ -169,6 +170,7 @@ fun MessageBubble(
     selectAllNonce: Int = 0,
     onSelectedText: (String) -> Unit = {},
     inlineTranslation: InlineTranslation? = null,
+    translatedQuote: TextToolText? = null,
     onRetryTranslation: (() -> Unit)? = null,
     onSummarize: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -255,7 +257,8 @@ fun MessageBubble(
     val hasSpoiler = renderedBlocks.containsSpoilers()
     val senderTitle =
         sender?.title?.takeIf { it.isNotBlank() } ?: message.senderName?.takeIf { it.isNotBlank() }
-    val quote = if (quoted?.mediaKind == "service") {
+    val visibleQuoteTranslation = translatedQuote?.takeUnless { showTranslationOriginal || it.text.isBlank() }
+    val quote = visibleQuoteTranslation?.text ?: if (quoted?.mediaKind == "service") {
         // Service payloads are deliberately compact on the wire; never expose
         // their unit separators in a reply preview.
         localizedServiceMessage(
@@ -264,6 +267,7 @@ fun MessageBubble(
         )
     } else {
         message.replyQuote?.takeIf { it.isNotBlank() } ?: quoted?.text?.takeIf { it.isNotBlank() }
+            ?: quoted?.poll?.question
     }
     val showReplyQuote =
         !hideTopicRootReply && (message.replyToMsgId != null || !quote.isNullOrBlank())
@@ -542,7 +546,7 @@ fun MessageBubble(
                     if (showReplyQuote) {
                         MessageReplyQuote(
                             quote = quote,
-                            quoteEntities = message.replyQuoteEntities,
+                            quoteEntities = visibleQuoteTranslation?.entities ?: message.replyQuoteEntities,
                             quoteKind = quoted?.mediaKind,
                             quotedOutgoing = quoted?.outgoing,
                             quotedSender = quotedSender,

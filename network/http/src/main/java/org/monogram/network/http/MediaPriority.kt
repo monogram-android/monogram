@@ -11,6 +11,11 @@ object MediaPriority {
     const val DISPLAY = 25
     const val THUMB = 26
     const val USER = 30
+    const val GIF_FULLSCREEN = 32
+    const val GIF_CHAT = 28
+    const val GIF_GRID_CENTER = 22
+    const val GIF_GRID_EDGE = 16
+    const val GIF_GRID_PREFETCH = 8
 
     fun isBackground(priority: Int): Boolean = priority <= IDLE
 

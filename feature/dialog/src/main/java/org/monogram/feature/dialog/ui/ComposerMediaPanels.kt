@@ -1,8 +1,10 @@
 package org.monogram.feature.dialog.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,15 +16,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +55,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -66,9 +70,10 @@ import org.monogram.core.models.StickerPack
 import org.monogram.core.ui.components.AppModalSheet
 import org.monogram.core.ui.components.MonogramPlaceholder
 import org.monogram.core.ui.components.SheetPanelHost
+import org.monogram.core.ui.loading.MonogramLoading
 import org.monogram.feature.dialog.ComposerPanels
 import org.monogram.feature.dialog.EmojiPanelLayout
-import org.monogram.feature.dialog.GifItemContentType
+import org.monogram.feature.dialog.GifMosaicRow
 import org.monogram.feature.dialog.GridPlacement
 import org.monogram.feature.dialog.PanelBucket
 import org.monogram.feature.dialog.PickerDocumentCell
@@ -76,6 +81,7 @@ import org.monogram.feature.dialog.PickerExpandCell
 import org.monogram.feature.dialog.PickerGlyphCell
 import org.monogram.feature.dialog.PickerGridCell
 import org.monogram.feature.dialog.PickerHeaderCell
+import org.monogram.feature.dialog.PickerMediaPreload
 import org.monogram.feature.dialog.PickerPlaceholderCell
 import org.monogram.feature.dialog.R
 import org.monogram.feature.dialog.SystemEmojiCatalog
@@ -83,11 +89,13 @@ import org.monogram.feature.dialog.SystemEmojiCategory
 import org.monogram.feature.dialog.SystemEmojiCategoryKind
 import org.monogram.feature.dialog.activePickerSection
 import org.monogram.feature.dialog.emojiPanelLayout
+import org.monogram.feature.dialog.gifMosaic
 import org.monogram.feature.dialog.panelEpoch
 import org.monogram.feature.dialog.panelPlaybackBand
 import org.monogram.feature.dialog.pickerGridContentType
 import org.monogram.feature.dialog.pickerSectionMarks
 import org.monogram.feature.dialog.stickerPanelCells
+import org.monogram.network.http.MediaPriority
 import org.monogram.network.http.MediaRepository
 import java.io.File
 
@@ -116,14 +124,28 @@ internal fun EmojiStickerGifPanel(
     onInsertEmoji: (String) -> Unit,
     onInsertCustomEmoji: (Long) -> Unit,
     onOpenPack: (StickerPack) -> Unit,
-    onSendDocument: (Long) -> Unit,
+    onSendSticker: (StickerPack, Long) -> Unit,
+    onSendSavedGif: (Long) -> Unit,
     onDismiss: () -> Unit,
     onPickerDocumentsVisible: (List<Long>, Set<Long>, Boolean) -> Unit = { _, _, _ -> },
     onPickerGifsVisible: (List<SavedGif>, Set<Long>, Boolean) -> Unit = { _, _, _ -> },
     onPickerClosed: () -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val panelPool = remember(mediaRepository, context) {
+        PanelPlayerPool(
+            File(mediaRepository?.cacheRoot ?: context.cacheDir, "panel-frames"),
+            minIntervalMs = pickerFrameIntervalMs(context),
+        )
+    }
+    DisposableEffect(panelPool) {
+        onDispose { panelPool.close() }
+    }
     LaunchedEffect(visible) {
-        if (!visible) onPickerClosed()
+        if (!visible) {
+            panelPool.clear()
+            onPickerClosed()
+        }
     }
     SheetPanelHost(visible = visible) { sheetVisible, onExited ->
         val tabs = listOf(
@@ -150,20 +172,6 @@ internal fun EmojiStickerGifPanel(
             bottomGap = composerSheetBottomGap(),
             maxWidth = if (wide) 520.dp else Dp.Unspecified,
         ) {
-            val context = LocalContext.current
-            val panelPool = remember(mediaRepository) {
-                PanelPlayerPool(
-                    File(
-                        mediaRepository?.cacheRoot ?: context.cacheDir, "panel-frames"
-                    )
-                )
-            }
-            DisposableEffect(panelPool) {
-                onDispose { panelPool.close() }
-            }
-            LaunchedEffect(sheetVisible) {
-                if (!sheetVisible) panelPool.clear()
-            }
             val animations = panelAnimationsEnabled()
             val lifecycleStarted =
                 LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(
@@ -197,7 +205,7 @@ internal fun EmojiStickerGifPanel(
                                 error = stickerError,
                                 failedPackIds = failedPackIds,
                                 onOpenPack = onOpenPack,
-                                onSendDocument = onSendDocument,
+                                onSendSticker = onSendSticker,
                                 onRetry = { onTab(ComposerPanels.TAB_STICKERS) },
                                 onDocumentsVisible = onPickerDocumentsVisible,
                                 modifier = Modifier.fillMaxSize(),
@@ -212,7 +220,7 @@ internal fun EmojiStickerGifPanel(
                                 mediaRepository = mediaRepository,
                                 loaded = gifsLoaded,
                                 error = gifsError,
-                                onSendDocument = onSendDocument,
+                                onSendDocument = onSendSavedGif,
                                 onRetry = { onTab(ComposerPanels.TAB_GIFS) },
                                 onGifsVisible = onPickerGifsVisible,
                                 panelEpoch = epoch,
@@ -495,7 +503,8 @@ private fun EmojiPreviewRow(
                 items(packs, key = { "pack:${it.id}" }) { pack ->
                     val selected = selectedPackId == pack.id
                     PackPreviewButton(
-                        pack = loadedPacks[pack.id] ?: pack,
+                        pack = pack,
+                        loadedPack = loadedPacks[pack.id],
                         selected = selected,
                         playback = chipPlayback(
                             selected = selected,
@@ -535,11 +544,10 @@ private fun EmojiPanelGrid(
     modifier: Modifier = Modifier,
 ) {
     val cells = layout.cells
-    val documentIds = remember(cells) { cells.mapNotNull { it.documentId } }
     ReportPickerVisible(
-        itemsKey = documentIds, gridState = gridState, idle = ready
+        itemsKey = cells, gridState = gridState, idle = ready
     ) { min, max, idle ->
-        onDocumentsVisible(documentIds, visibleDocumentIds(cells, min, max), idle)
+        reportVisibleDocuments(cells, min, max, idle, onDocumentsVisible)
     }
     LazyVerticalGrid(
         columns = GridCells.Adaptive(PickerMetrics.EmojiCell.dp),
@@ -632,7 +640,7 @@ internal fun PackBrowser(
     error: Boolean,
     failedPackIds: Set<Long> = emptySet(),
     onOpenPack: (StickerPack) -> Unit,
-    onSendDocument: (Long) -> Unit,
+    onSendSticker: (StickerPack, Long) -> Unit,
     onRetry: () -> Unit,
     onDocumentsVisible: (List<Long>, Set<Long>, Boolean) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier,
@@ -719,13 +727,12 @@ internal fun PackBrowser(
     LaunchedEffect(visiblePacks, visibleChipPacks) {
         (visiblePacks + visibleChipPacks).distinctBy { it.id }.forEach(onOpenPack)
     }
-    val documentIds = remember(cells) { cells.mapNotNull { it.documentId } }
     ReportPickerVisible(
-        itemsKey = documentIds,
+        itemsKey = cells,
         gridState = gridState,
         idle = ready,
     ) { min, max, idle ->
-        onDocumentsVisible(documentIds, visibleDocumentIds(cells, min, max), idle)
+        reportVisibleDocuments(cells, min, max, idle, onDocumentsVisible)
     }
     Column(modifier = modifier) {
         LazyRow(
@@ -740,7 +747,8 @@ internal fun PackBrowser(
             items(packs, key = { it.id }) { pack ->
                 val selected = selectedId == pack.id
                 PackPreviewButton(
-                    pack = loadedPacks[pack.id] ?: pack,
+                    pack = pack,
+                    loadedPack = loadedPacks[pack.id],
                     selected = selected,
                     playback = chipPlayback(
                         selected,
@@ -784,7 +792,9 @@ internal fun PackBrowser(
                         documentId = cell.documentId,
                         cell = PickerMetrics.StickerCell,
                         playback = playback.cell(index, PanelBucket.KeyboardSticker),
-                        onClick = { onSendDocument(cell.documentId) },
+                        onClick = {
+                            onSendSticker(loadedPacks.getValue(cell.packId), cell.documentId)
+                        },
                     )
 
                     is PickerPlaceholderCell -> {
@@ -823,6 +833,7 @@ internal fun PackBrowser(
 @Composable
 private fun PackPreviewButton(
     pack: StickerPack,
+    loadedPack: StickerPack?,
     selected: Boolean,
     playback: PanelCellPlayback,
     onClick: () -> Unit,
@@ -830,7 +841,10 @@ private fun PackPreviewButton(
     val fallback = pack.title.trim().let { title ->
         if (title.isEmpty()) "•" else title.substring(0, title.offsetByCodePoints(0, 1))
     }
-    val previewId = pack.previewDocumentIds.firstOrNull()
+    val documents = loadedPack?.previewDocumentIds
+    val preferred = pack.previewDocumentIds.firstOrNull()
+    val previewId = preferred?.takeIf { documents == null || it in documents }
+        ?: documents?.firstOrNull()
     PreviewButton(
         selected = selected,
         description = pack.title.ifBlank { pack.shortName },
@@ -839,11 +853,13 @@ private fun PackPreviewButton(
         if (previewId != null) {
             CustomEmojiGlyph(
                 documentId = previewId,
-                fallback = fallback,
                 size = 36.dp,
                 compact = true,
                 playback = playback,
+                priority = MediaPriority.THUMB,
             )
+        } else if (loadedPack == null) {
+            MonogramLoading(size = 12.dp)
         } else {
             Text(text = fallback, style = MaterialTheme.typography.titleMedium)
         }
@@ -878,6 +894,7 @@ private fun PreviewButton(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SavedGifBrowser(
     gifs: List<SavedGif>,
@@ -909,46 +926,74 @@ internal fun SavedGifBrowser(
         }
         return
     }
-    val gridState = rememberLazyGridState()
+    val cacheWindow = remember {
+        object : LazyLayoutCacheWindow {
+            override fun Density.calculateAheadWindow(viewport: Int): Int = viewport / 2
+
+            override fun Density.calculateBehindWindow(viewport: Int): Int = 140.dp.roundToPx()
+        }
+    }
+    val listState = rememberLazyListState(cacheWindow = cacheWindow)
     val ready = rememberPanelReady(
         panelEpoch = panelEpoch,
         visible = sheetVisible,
         started = lifecycleStarted,
-        gridScrolling = gridState.isScrollInProgress,
+        gridScrolling = listState.isScrollInProgress,
         stripScrolling = false,
+        settleMs = 120L,
     )
-    val playback = rememberPanelGridPlayback(gridState, ready, animations)
-    ReportPickerVisible(
-        itemsKey = gifs.map { it.documentId },
-        gridState = gridState,
-        idle = ready,
-    ) { min, max, settled ->
-        val visible = gifs.subList(min.coerceAtLeast(0), (max + 1).coerceIn(0, gifs.size))
-            .map { it.documentId }.toSet()
-        onGifsVisible(gifs, visible, settled)
-    }
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(PickerMetrics.GifCell.dp),
-        state = gridState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PickerGridPadding(top = PickerMetrics.GridPadding.dp),
-        horizontalArrangement = Arrangement.spacedBy(PickerMetrics.GridSpacing.dp),
-        verticalArrangement = Arrangement.spacedBy(PickerMetrics.GridSpacing.dp),
-    ) {
-        itemsIndexed(
-            gifs,
-            key = { _, gif -> gif.documentId },
-            contentType = { _, _ -> GifItemContentType },
-        ) { index, gif ->
-            SavedGifCell(
-                gif = gif,
-                mediaRepository = mediaRepository,
-                onClick = { onSendDocument(gif.documentId) },
-                thumbOnly = false,
-                panelLoop = playback.plays(index),
-                posterReady = playback.admitsPoster(index),
-                animationsEnabled = animations,
-            )
+    val limit = gifPlaybackProfile().limit
+    val tablet = LocalConfiguration.current.smallestScreenWidthDp >= 600
+    val padding = PickerGridPadding(top = PickerMetrics.GridPadding.dp)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val width = (maxWidth - PickerMetrics.GridPadding.dp * 2).value
+        val rows by produceState(emptyList<GifMosaicRow>(), gifs, width, tablet) {
+            value = withContext(Dispatchers.Default) {
+                gifMosaic(gifs, width, if (tablet) 120f else 110f, 2f, if (tablet) 6 else 4)
+            }
+        }
+        val visibleRows by remember(listState, rows) {
+            derivedStateOf { listState.layoutInfo.visibleItemsInfo.map { it.index } }
+        }
+        val visible by remember(visibleRows, rows) {
+            derivedStateOf {
+                visibleRows.firstOrNull()?.let { first ->
+                    val start = rows.getOrNull(first)?.start ?: return@derivedStateOf IntRange.EMPTY
+                    val last = rows.getOrNull(visibleRows.last()) ?: return@derivedStateOf IntRange.EMPTY
+                    start until last.start + last.gifs.size
+                } ?: IntRange.EMPTY
+            }
+        }
+        LaunchedEffect(gifs, visible, ready) {
+            onGifsVisible(gifs, visible.mapNotNull { gifs.getOrNull(it)?.documentId }.toSet(), ready)
+        }
+        val activeCount = minOf(limit, visible.count())
+        val activeStart = visible.first + (visible.count() - activeCount) / 2
+        val active = activeStart until activeStart + activeCount
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = padding,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            items(rows, key = { it.id }, contentType = { "gif-row" }) { row ->
+                Row(Modifier.fillMaxWidth().height(row.height.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    row.gifs.forEachIndexed { offset, gif ->
+                        val index = row.start + offset
+                        androidx.compose.runtime.key(gif.documentId) {
+                            SavedGifCell(
+                                gif = gif,
+                                mediaRepository = mediaRepository,
+                                onClick = { onSendDocument(gif.documentId) },
+                                modifier = Modifier.width(row.widths[offset].dp).fillMaxHeight(),
+                                panelLoop = ready && index in active,
+                                posterReady = ready && index in visible,
+                                animationsEnabled = animations,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1002,10 +1047,9 @@ private data class PanelGridPlayback(
     @Composable
     fun cell(index: Int, bucket: PanelBucket): PanelCellPlayback {
         val inBand = index in band
-        val latched = rememberBandLatch(inBand && ready)
         return PanelCellPlayback(
             vpxLoop = ready && animations && inBand,
-            tgsLoop = ready && animations && latched,
+            tgsLoop = ready && animations && inBand,
             bucket = bucket,
             decode = ready && inBand,
             index = index,
@@ -1027,6 +1071,7 @@ private fun rememberPanelGridPlayback(
                     GridPlacement(item.index, item.row, item.column)
                 },
                 info.totalItemsCount,
+                extraRows = 0,
             )
         }
     }
@@ -1042,7 +1087,7 @@ private fun chipPlayback(
     vpxLoop = selected && ready && animations,
     tgsLoop = selected && ready && animations,
     bucket = bucket,
-    decode = selected && ready,
+    decode = ready,
 )
 
 @Composable
@@ -1083,11 +1128,26 @@ private fun PickerDocumentButton(
     }
 }
 
-private fun visibleDocumentIds(cells: List<PickerGridCell>, min: Int, max: Int): Set<Long> {
-    if (cells.isEmpty() || max < min) return emptySet()
+private fun reportVisibleDocuments(
+    cells: List<PickerGridCell>,
+    min: Int,
+    max: Int,
+    idle: Boolean,
+    report: (List<Long>, Set<Long>, Boolean) -> Unit,
+) {
+    if (cells.isEmpty() || max < min) {
+        report(emptyList(), emptySet(), idle)
+        return
+    }
     val start = min.coerceIn(0, cells.lastIndex)
     val end = max.coerceIn(0, cells.lastIndex)
-    return cells.subList(start, end + 1).mapNotNull { it.documentId }.toSet()
+    val radius = PickerMediaPreload.THUMB_RADIUS
+    report(
+        cells.subList((start - radius).coerceAtLeast(0), (end + radius + 1).coerceAtMost(cells.size))
+            .mapNotNull { it.documentId },
+        cells.subList(start, end + 1).mapNotNull { it.documentId }.toSet(),
+        idle,
+    )
 }
 
 @Composable

@@ -27,12 +27,12 @@ internal data class GridPlacement(
 )
 
 internal fun panelCacheName(documentId: Long, bucket: PanelBucket, tag: PanelTag): String =
-    "${documentId}_${bucket.name}_${tag.name}"
+    "${documentId}_${panelBucketSide(bucket)}_${tag.name}"
 
 internal fun panelBucketSide(bucket: PanelBucket): Int = when (bucket) {
-    PanelBucket.TabStrip -> 96
-    PanelBucket.KeyboardEmoji -> 168
-    PanelBucket.KeyboardSticker -> 216
+    PanelBucket.TabStrip -> 48
+    PanelBucket.KeyboardEmoji -> 64
+    PanelBucket.KeyboardSticker -> 160
 }
 
 internal fun routesToVpx(tag: PanelTag): Boolean =
@@ -46,7 +46,7 @@ internal fun vpxContextCost(tag: PanelTag): Int = when (tag) {
 
 internal fun panelNeedsNativeDecoder(frameCount: Int): Boolean = frameCount <= 0
 
-internal fun panelFrameLimit(looping: Boolean): Int = if (looping) 16 else 1
+internal fun panelFrameLimit(looping: Boolean): Int = if (looping) 90 else 1
 
 internal fun panelBucketForSide(side: Int): PanelBucket? =
     PanelBucket.entries.firstOrNull { panelBucketSide(it) == side }

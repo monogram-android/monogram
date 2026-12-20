@@ -19,6 +19,46 @@ internal data class PanelFrameClip(
     val sourceDurationMs: Long = 0L,
 )
 
+internal class CachedPanelFrames(
+    val width: Int,
+    val height: Int,
+    val delayMs: Int,
+    val count: Int,
+    val complete: Boolean,
+    val sourceDurationMs: Long,
+    private val packed: ByteArray,
+) : AutoCloseable {
+    private val inflater = Inflater()
+    private val pixels = ByteArray(width * height * 4)
+    private var current = -1
+
+    fun frameAt(index: Int): ByteArray? {
+        if (index !in 0 until count) return null
+        return runCatching {
+            if (current == -1 || index < current) {
+                inflater.reset()
+                inflater.setInput(packed)
+                current = -1
+            }
+            while (current < index) {
+                var offset = 0
+                while (offset < pixels.size) {
+                    val read = inflater.inflate(pixels, offset, pixels.size - offset)
+                    if (read <= 0) return null
+                    offset += read
+                }
+                current++
+            }
+            if (index == count - 1 && !inflater.finished()) {
+                if (inflater.inflate(ByteArray(1)) != 0 || !inflater.finished()) return null
+            }
+            pixels
+        }.getOrNull()
+    }
+
+    override fun close() = inflater.end()
+}
+
 internal object PanelFrameCache {
     internal const val PACKED_BYTE_CAP = 32 * 1024 * 1024
     internal const val INFLATED_BYTE_CAP = 512 * 512 * 4 * 90
@@ -28,7 +68,7 @@ internal object PanelFrameCache {
     private const val MAX_FRAMES = 90
     private const val MAX_SIDE = 512
     private const val HEADER_BYTES = 33L
-    private const val PANEL_FRAME_BYTE_CAP = 32L * 1024 * 1024
+    private const val PANEL_FRAME_BYTE_CAP = 150L * 1024 * 1024
 
     fun file(dir: File, documentId: Long, bucket: PanelBucket, tag: PanelTag): File =
         File(dir, panelCacheName(documentId, bucket, tag) + ".frames")
@@ -76,7 +116,20 @@ internal object PanelFrameCache {
         return readBounded(source, requestedSide)
     }
 
-    private fun readBounded(source: File, requestedSide: Int?): PanelFrameClip? {
+    fun readPoster(source: File): PanelFrameClip? = readBounded(source, requestedSide = null, posterOnly = true)
+
+    private fun readBounded(source: File, requestedSide: Int?, posterOnly: Boolean = false): PanelFrameClip? =
+        open(source, requestedSide)?.use { cached ->
+            val frames = List(if (posterOnly) 1 else cached.count) { index ->
+                cached.frameAt(index)?.copyOf() ?: return null
+            }
+            PanelFrameClip(
+                cached.width, cached.height, cached.delayMs, frames,
+                cached.complete && !posterOnly, cached.sourceDurationMs,
+            )
+        }
+
+    fun open(source: File, requestedSide: Int? = null): CachedPanelFrames? {
         if (!source.isFile || source.length() < HEADER_BYTES) return null
         return runCatching {
             source.inputStream().buffered().use { stream ->
@@ -94,35 +147,11 @@ internal object PanelFrameCache {
                 if (sourceDurationMs < 0L) return null
                 if (!validShape(width, height, count, packedSize)) return null
                 if (requestedSide != null && max(width, height) < requestedSide) return null
-                val inflated = width.toLong() * height.toLong() * 4L * count.toLong()
-                if (inflated <= 0L || inflated > INFLATED_BYTE_CAP) return null
                 if (packedSize.toLong() > source.length() - HEADER_BYTES) return null
                 val packed = ByteArray(packedSize)
                 data.readFully(packed)
-                val raw = ByteArray(inflated.toInt())
-                val inflater = Inflater()
-                try {
-                    inflater.setInput(packed)
-                    var offset = 0
-                    while (offset < raw.size) {
-                        val read = inflater.inflate(raw, offset, raw.size - offset)
-                        if (read <= 0) return null
-                        offset += read
-                    }
-                    if (!inflater.finished()) {
-                        val extra = inflater.inflate(ByteArray(1))
-                        if (extra != 0 || !inflater.finished()) return null
-                    }
-                } finally {
-                    inflater.end()
-                }
-                val frameBytes = (inflated / count).toInt()
-                val frames = ArrayList<ByteArray>(count)
-                for (index in 0 until count) {
-                    val start = index * frameBytes
-                    frames += raw.copyOfRange(start, start + frameBytes)
-                }
-                PanelFrameClip(width, height, delay, frames, complete, sourceDurationMs)
+                source.setLastModified(System.currentTimeMillis())
+                CachedPanelFrames(width, height, delay, count, complete, sourceDurationMs, packed)
             }
         }.getOrNull()
     }

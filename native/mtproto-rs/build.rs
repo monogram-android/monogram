@@ -6,6 +6,22 @@ fn main() {
     if !target.contains("android") {
         return;
     }
+    println!("cargo:rustc-link-arg-cdylib=-Wl,--pack-dyn-relocs=android");
+    println!("cargo:rerun-if-env-changed=CXXSTDLIB");
+    println!("cargo:rerun-if-env-changed=CARGO_NDK_SYSROOT_LIBS_PATH");
+    if std::env::var("CXXSTDLIB").as_deref() == Ok("c++_static") {
+        let sysroot_libs = std::path::PathBuf::from(
+            std::env::var_os("CARGO_NDK_SYSROOT_LIBS_PATH")
+                .expect("cargo-ndk must provide the Android sysroot library path"),
+        );
+        println!("cargo:rustc-link-arg-cdylib=-Wl,--exclude-libs,libc++_static.a:libc++abi.a");
+        // Keep the system C library dynamic by passing only the C++ archives by path.
+        for archive in ["libc++_static.a", "libc++abi.a"] {
+            let archive = sysroot_libs.join(archive);
+            println!("cargo:rerun-if-changed={}", archive.display());
+            println!("cargo:rustc-link-arg-cdylib={}", archive.display());
+        }
+    }
     let abi = if target.contains("x86_64") {
         "x86_64"
     } else if target.contains("aarch64") {

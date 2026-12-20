@@ -104,6 +104,7 @@ import org.monogram.core.models.Profile
 import org.monogram.core.models.ReactionChoice
 import org.monogram.core.ui.AppearanceSettings
 import org.monogram.core.ui.components.ChatWallpaper
+import org.monogram.core.ui.components.LocalMediaAnimationEnabled
 import org.monogram.core.ui.components.MediaScrollGate
 import org.monogram.core.ui.components.MessageListSkeleton
 import org.monogram.core.ui.components.UnreadBadge
@@ -112,6 +113,7 @@ import org.monogram.core.ui.loading.MonogramLoading
 import org.monogram.core.ui.loading.MonogramLoadingListSize
 import org.monogram.core.ui.menu.AppMenuPlacementState
 import org.monogram.core.ui.menu.AppMenuScrimPopup
+import org.monogram.feature.dialog.ComposerPanels
 import org.monogram.feature.dialog.DialogComponent
 import org.monogram.feature.dialog.DialogStore
 import org.monogram.feature.dialog.DialogTextToolsState
@@ -125,6 +127,7 @@ import org.monogram.feature.dialog.historyPagingAllowed
 import org.monogram.feature.dialog.historyRowKey
 import org.monogram.feature.dialog.isAlbumHead
 import org.monogram.feature.dialog.messageRowIndex
+import org.monogram.feature.dialog.replyQuoteText
 import org.monogram.feature.dialog.shouldFollowIncomingNewest
 import org.monogram.feature.dialog.shouldPageNewer
 import org.monogram.feature.dialog.shouldPageOlder
@@ -188,8 +191,8 @@ internal fun ColumnScope.DialogHistoryPane(
     }
     val rowMessageIndicesByKey: Map<Any, Int> =
         remember(messageHeads) { messageHeads.associate { (index, message) -> historyRowKey(message) to index } }
-    val messageById = remember(state.messages) {
-        state.messages.associateBy { it.id.id }
+    val messageById = remember(state.messages, state.pinnedMessages) {
+        (state.pinnedMessages + state.messages).associateBy { it.id.id }
     }
     var followBottom by rememberSaveable(state.chatId.value) { mutableStateOf(false) }
     var previousFromCache by rememberSaveable(state.chatId.value) { mutableStateOf(false) }
@@ -254,6 +257,11 @@ internal fun ColumnScope.DialogHistoryPane(
     val pinned =
         state.pinnedMessages.getOrNull(state.pinnedIndex) ?: state.pinnedMessages.firstOrNull()
     val showPinned = !state.isCommentThread && pinned != null
+    val pinPreviewId = pinned?.id?.id?.takeIf { showPinned }
+    val composerReplyId = state.replyTo?.id?.id
+    LaunchedEffect(component, pinPreviewId, composerReplyId) {
+        component.onTextTools(TextToolsAction.VisiblePreviews(setOfNotNull(pinPreviewId, composerReplyId)))
+    }
     // A bar we already had on the first frame must not slide in again on the next open.
     val pinWasReady = remember { showPinned }
     val topPadding by animateDpAsState(
@@ -301,6 +309,8 @@ internal fun ColumnScope.DialogHistoryPane(
             CompositionLocalProvider(
                 LocalDialogMedia provides component.mediaRepository,
                 LocalMessageTimeConfig provides timeConfig,
+                LocalMediaAnimationEnabled provides
+                    (LocalMediaAnimationEnabled.current && state.composerPanel != ComposerPanels.EMOJI),
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     val listScope = rememberCoroutineScope()
@@ -465,14 +475,12 @@ internal fun ColumnScope.DialogHistoryPane(
                     }
                     LaunchedEffect(listState, state.chatId) {
                         snapshotFlow {
-                            listState.layoutInfo.visibleItemsInfo.mapTo(HashSet()) { it.key }
-                        }.collect { keys ->
-                            component.onVisibleWindow(
-                                visibleAlbumMessageIds(
-                                    latestMessages.value, keys, latestRowIndices.value
-                                )
+                            visibleAlbumMessageIds(
+                                latestMessages.value,
+                                listState.layoutInfo.visibleItemsInfo.mapTo(HashSet()) { it.key },
+                                latestRowIndices.value,
                             )
-                        }
+                        }.collect(component::onVisibleWindow)
                     }
                     val scrollGate = remember { Any() }
                     DisposableEffect(scrollGate) {
@@ -675,6 +683,7 @@ internal fun ColumnScope.DialogHistoryPane(
                 if (pinned != null) {
                     PinnedMessageBar(
                         pinned = pinned,
+                        translation = state.textTools.translatedPreview(pinned)?.text,
                         total = state.pinnedMessages.size,
                         mediaRepository = component.mediaRepository,
                         onJump = component::onNextPinned,
@@ -976,6 +985,13 @@ private fun HistoryMessagesLazyList(
                         message
                     }
                     val quoted = message.replyToMsgId?.let(messageById::get)
+                    val explicitQuote = message.replyQuoteText()
+                    val translatedQuote = if (explicitQuote != null) {
+                        explicitQuote.takeIf { slice.textTools.chatEnabled && slice.textTools.showChatTranslation }
+                            ?.let(slice.textTools.replyTranslations::get)
+                    } else {
+                        quoted?.let(slice.textTools::translatedPreview)
+                    }
                     val caption = album.firstOrNull { !it.text.isNullOrBlank() }
                     val textToolsMessage = caption ?: message
                     val inlineTool =
@@ -1059,6 +1075,7 @@ private fun HistoryMessagesLazyList(
                                 },
                                 album = album,
                                 inlineTranslation = inlineTool,
+                                translatedQuote = translatedQuote,
                                 onRetryTranslation = {
                                     val isSummary = inlineTool?.summary == true
                                     component.onTextTools(

@@ -1,5 +1,6 @@
 -keep class com.sun.jna.** { *; }
 -keep class * implements com.sun.jna.** { *; }
--keep class uniffi.monogram_mtproto.** { *; }
+-keep class uniffi.monogram_mtproto.** extends com.sun.jna.Structure { *; }
+-keepclassmembers class uniffi.monogram_mtproto.** { native <methods>; }
 -keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }
 -dontwarn java.awt.**

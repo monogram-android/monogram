@@ -19,6 +19,7 @@ object PickerMediaPreload {
         val thumbCacheKey: String? = null,
         val gif: Boolean = false,
         val kind: DocKind = if (gif) DocKind.Gif else DocKind.Unknown,
+        val progressive: Boolean = false,
     )
 
     data class Task(
@@ -56,7 +57,10 @@ object PickerMediaPreload {
     }
 
     fun documents(ids: List<Long>): List<Item> =
-        ids.map { id -> Item(documentId = id, cacheKey = "emoji:$id") }
+        ids.map { id ->
+            val key = "emoji:$id"
+            Item(documentId = id, cacheKey = key, thumbCacheKey = mediaThumbCacheKey(key))
+        }
 
     fun gifs(gifs: List<SavedGif>): List<Item> =
         gifs.map { gif ->
@@ -65,6 +69,7 @@ object PickerMediaPreload {
                 cacheKey = gif.cacheKey,
                 thumbCacheKey = gif.thumbCacheKey ?: mediaThumbCacheKey(gif.cacheKey),
                 gif = true,
+                progressive = gif.size != null,
             )
         }
 
@@ -119,15 +124,15 @@ object PickerMediaPreload {
                     tasks += Task(
                         item = item,
                         fetch = Fetch.Thumb,
-                        priority = if (visible) MediaPriority.DEFAULT else MediaPriority.IDLE,
+                        priority = if (visible) MediaPriority.THUMB else MediaPriority.GIF_GRID_PREFETCH,
                         cacheKey = thumbKey,
                     )
                 }
-                if (idle && visible) {
+                if (idle && visible && !item.progressive) {
                     tasks += Task(
                         item = item,
                         fetch = Fetch.Document,
-                        priority = MediaPriority.DEFAULT,
+                        priority = MediaPriority.GIF_GRID_EDGE,
                         cacheKey = item.cacheKey,
                     )
                 }
@@ -136,7 +141,7 @@ object PickerMediaPreload {
                     tasks += Task(
                         item = item,
                         fetch = Fetch.Thumb,
-                        priority = MediaPriority.DEFAULT,
+                        priority = MediaPriority.THUMB,
                         cacheKey = item.thumbCacheKey,
                     )
                 }

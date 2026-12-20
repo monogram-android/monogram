@@ -23,12 +23,19 @@ fn decoder_threads_stay_one() {
 
 #[test]
 fn output_stays_inside_one_megabyte() {
-    assert_eq!(fitted_output(512, 512), (512, 512));
+    assert_eq!(fitted_output(512, 512, VPX_MAX_OUTPUT), (512, 512));
     assert_eq!(
-        fitted_output(2048, 1024),
+        fitted_output(2048, 1024, VPX_MAX_OUTPUT),
         (VPX_MAX_OUTPUT, VPX_MAX_OUTPUT / 2)
     );
-    let (w, h) = fitted_output(2048, 2048);
+    let (w, h) = fitted_output(2048, 2048, VPX_MAX_OUTPUT);
     assert!(w <= VPX_MAX_OUTPUT && h <= VPX_MAX_OUTPUT);
     assert!(w as usize * h as usize * 4 <= 1024 * 1024);
+}
+
+#[test]
+fn picker_output_fits_the_target_without_upsizing() {
+    assert_eq!(fitted_output(512, 256, 160), (160, 80));
+    assert_eq!(fitted_output(128, 256, 64), (32, 64));
+    assert_eq!(fitted_output(80, 40, 160), (80, 40));
 }

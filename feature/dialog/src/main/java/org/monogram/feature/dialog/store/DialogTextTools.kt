@@ -27,8 +27,10 @@ import org.monogram.feature.dialog.canUseTextTools
 import org.monogram.feature.dialog.pollTexts
 import org.monogram.feature.dialog.pollTranslation
 import org.monogram.feature.dialog.replaceTextToolSelection
+import org.monogram.feature.dialog.replyQuoteText
 import org.monogram.feature.dialog.textToolsText
 import org.monogram.feature.dialog.translationBatches
+import org.monogram.feature.dialog.withSourceEnding
 
 internal class DialogTextTools(
     private val executor: DialogExecutor,
@@ -50,6 +52,8 @@ internal class DialogTextTools(
     private var toneJob: Job? = null
     private var peerJob: Job? = null
     private var visible = emptySet<Int>()
+    private var visiblePreviews = emptySet<Int>()
+    private var visiblePins = emptySet<Int>()
     private var eligibilityJob: Job? = null
     private val dismissedTranslations = mutableSetOf<Int>()
 
@@ -59,7 +63,22 @@ internal class DialogTextTools(
     private fun current(token: Long) =
         token == generation && (executor.warmup?.outgoingAccountIsCurrent(epoch) != false)
 
-    private fun source(id: Int) = executor.snapshot().messages.firstOrNull { it.id.id == id }
+    private fun source(id: Int): Message? = executor.snapshot().let { dialog ->
+        dialog.messages.firstOrNull { it.id.id == id }
+            ?: dialog.pinnedMessages.firstOrNull { it.id.id == id }
+            ?: dialog.replyTo?.takeIf { it.id.id == id }
+    }
+
+    private fun visibleMessages(): List<Message> {
+        val dialog = executor.snapshot()
+        val ids = visible + visiblePreviews + visiblePins + dialog.messages.mapNotNull {
+            it.replyToMsgId?.takeIf { parent ->
+                it.id.id in visible && it.replyQuote.isNullOrBlank() && (!dialog.inForumTopic || parent != dialog.threadTopId)
+            }
+        }
+        return (dialog.messages + dialog.pinnedMessages + listOfNotNull(dialog.replyTo))
+            .filter { it.id.id in ids }.distinctBy { it.id }
+    }
 
     private fun unchanged(message: Message) = source(message.id.id)?.let {
         it.text == message.text && it.entities == message.entities && it.fileName == message.fileName && it.editDate == message.editDate && it.canUseTextTools()
@@ -120,6 +139,7 @@ internal class DialogTextTools(
                         chatAllowed = false,
                         chatEnabled = false,
                         translations = emptyMap(),
+                        replyTranslations = emptyMap(),
                         messageResult = null,
                         composer = null,
                         undo = null,
@@ -213,6 +233,7 @@ internal class DialogTextTools(
                     it.copy(
                         targetLanguage = action.code,
                         translations = emptyMap(),
+                        replyTranslations = emptyMap(),
                     )
                 }
                 persist()
@@ -255,6 +276,11 @@ internal class DialogTextTools(
                     visible = action.ids
                     translateVisible()
                 }
+            }
+
+            is TextToolsAction.VisiblePreviews -> {
+                if (action.pinnedList) visiblePins = action.ids else visiblePreviews = action.ids
+                translateVisible()
             }
 
             is TextToolsAction.DismissTranslation -> {
@@ -400,6 +426,7 @@ internal class DialogTextTools(
                     chatEnabledPreference = chat,
                     excludedLanguages = excluded,
                     translations = it.translations.filterValues { result -> result.summary },
+                    replyTranslations = emptyMap(),
                 )
             }
             dismissedTranslations.clear()
@@ -637,7 +664,7 @@ internal class DialogTextTools(
                 if (!current(token) || messageRequests[id] != requestId || !unchanged(message)) return@launch
                 val next = when (translated) {
                     is Outcome.Ok -> {
-                        pollTranslation(poll, translated.value)?.let {
+                        pollTranslation(poll, normalizeTranslations(pollTexts(poll), translated.value))?.let {
                             TextToolMessageResult(
                                 source = message,
                                 summary = false,
@@ -713,7 +740,7 @@ internal class DialogTextTools(
                         language,
                     )) {
                         is Outcome.Ok -> {
-                            translated.value.firstOrNull()?.let { Outcome.Ok(it) }
+                            translated.value.firstOrNull()?.let { Outcome.Ok(it.withSourceEnding(sourceText.text)) }
                                 ?: Outcome.Err("Empty translation")
                         }
 
@@ -801,12 +828,11 @@ internal class DialogTextTools(
     private fun translateVisible(retry: Boolean = false) {
         eligibilityJob?.cancel()
         if (!state.hasChatTranslationContent && !state.chatEnabled && state.chatEnabledPreference && state.providerConfigured) {
-            val ids = visible
             val excluded = state.excludedLanguages
-            val messages = executor.snapshot().messages
+            val messages = visibleMessages()
             eligibilityJob = executor.work.launch {
                 val eligible = messages.any {
-                    it.id.id in ids && it.canUseTextTools() && !DialogTextLanguage.isExcluded(
+                    it.canUseTextTools() && !DialogTextLanguage.isExcluded(
                         it.textToolsText(), excluded
                     )
                 }
@@ -824,8 +850,9 @@ internal class DialogTextTools(
             delay(200)
             update { it.copy(chatLoading = true, chatError = null) }
             while (current(token)) {
-                val pending = executor.snapshot().messages.filter {
-                    it.poll == null && it.id.id in visible && it.id.id !in dismissedTranslations && it.canUseTextTools() && state.translations[it.id.id]?.source?.let { old ->
+                val messages = visibleMessages()
+                val pending = messages.filter {
+                    it.poll == null && it.id.id !in dismissedTranslations && it.canUseTextTools() && state.translations[it.id.id]?.source?.let { old ->
                         old.text == it.text && old.entities == it.entities
                     } != true && !DialogTextLanguage.isExcluded(
                         it.text.orEmpty(),
@@ -834,7 +861,9 @@ internal class DialogTextTools(
                 }
                 val batch = translationBatches(pending).firstOrNull()
                 if (batch == null) {
-                    if (!translateVisiblePolls(token, language)) break
+                    if (!translateVisiblePolls(messages, token, language) &&
+                        (state.chatError != null || !translateVisibleQuotes(messages, token, language))
+                    ) break
                     continue
                 }
                 val customProvider = state.customProvider
@@ -867,7 +896,7 @@ internal class DialogTextTools(
                         }.associate {
                             it.first.id.id to InlineTranslation(
                                 it.first,
-                                result = it.second,
+                                result = if (customProvider) it.second else it.second.withSourceEnding(it.first.text.orEmpty()),
                             )
                         }
                         update {
@@ -897,11 +926,12 @@ internal class DialogTextTools(
 
     /** Polls carry their question/answers in the media payload, so they translate through the text API. */
     private suspend fun translateVisiblePolls(
+        messages: List<Message>,
         token: Long,
         language: String,
     ): Boolean {
-        val pending = executor.snapshot().messages.firstOrNull {
-            it.poll != null && it.id.id in visible && it.id.id !in dismissedTranslations && it.canUseTextTools() && state.translations[it.id.id]?.poll == null && !DialogTextLanguage.isExcluded(
+        val pending = messages.firstOrNull {
+            it.poll != null && it.id.id !in dismissedTranslations && it.canUseTextTools() && state.translations[it.id.id]?.poll == null && !DialogTextLanguage.isExcluded(
                 it.textToolsText(),
                 state.excludedLanguages,
             )
@@ -944,7 +974,7 @@ internal class DialogTextTools(
             }
         }
         if (!current(token) || translated.size != strings.size || pending.id.id in dismissedTranslations) return false
-        val translatedPoll = pollTranslation(poll, translated) ?: return false
+        val translatedPoll = pollTranslation(poll, normalizeTranslations(strings, translated)) ?: return false
         update {
             it.copy(
                 translations = it.translations.filterKeys { id -> id !in dismissedTranslations } + (pending.id.id to InlineTranslation(
@@ -954,6 +984,43 @@ internal class DialogTextTools(
             )
         }
         return true
+    }
+
+    private fun normalizeTranslations(source: List<TextToolText>, translated: List<TextToolText>): List<TextToolText> =
+        if (state.customProvider || source.size != translated.size) translated
+        else source.zip(translated) { original, result -> result.withSourceEnding(original.text) }
+
+    private suspend fun translateVisibleQuotes(messages: List<Message>, token: Long, language: String): Boolean {
+        val dialog = executor.snapshot()
+        val protectedIds = (dialog.messages + dialog.pinnedMessages).filter { it.noforwards }.mapTo(hashSetOf()) { it.id.id }
+        val quotes = linkedSetOf<TextToolText>()
+        var length = 0
+        for (message in messages) {
+            if (message.id.id !in visible || message.id.id <= 0 || message.pending || message.noforwards ||
+                message.replyToMsgId in protectedIds || (dialog.inForumTopic && message.replyToMsgId == dialog.threadTopId)
+            ) continue
+            val quote = message.replyQuoteText() ?: continue
+            if (quote in quotes || quote in state.replyTranslations || quote.text.length > 25_000 ||
+                DialogTextLanguage.isExcluded(quote.text, state.excludedLanguages)
+            ) continue
+            if (quotes.size == 20 || length + quote.text.length > 25_000) break
+            quotes += quote
+            length += quote.text.length
+        }
+        if (quotes.isEmpty()) return false
+        val batch = quotes.toList()
+        return when (val result = retryChatTranslation(token) { executor.client.translateTexts(batch, language) }) {
+            is Outcome.Ok -> {
+                if (!current(token) || result.value.size != batch.size) return false
+                val translated = batch.zip(normalizeTranslations(batch, result.value)).toMap()
+                update { it.copy(replyTranslations = it.replyTranslations + translated) }
+                true
+            }
+            is Outcome.Err -> {
+                if (current(token)) update { it.copy(chatError = result.telegramError) }
+                false
+            }
+        }
     }
 
     private fun togglePeer(disabled: Boolean) {

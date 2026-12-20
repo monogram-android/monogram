@@ -748,7 +748,11 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_monogram_mtproto_checksum_func_decode_vpx_alpha_packet(
     ): Int
+    external fun uniffi_monogram_mtproto_checksum_func_decode_vpx_alpha_packet_sized(
+    ): Int
     external fun uniffi_monogram_mtproto_checksum_func_decode_vpx_packet(
+    ): Int
+    external fun uniffi_monogram_mtproto_checksum_func_decode_vpx_packet_sized(
     ): Int
     external fun uniffi_monogram_mtproto_checksum_func_decrypt_push_payload(
     ): Int
@@ -1018,6 +1022,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_monogram_mtproto_checksum_func_send_scheduled_messages(
     ): Int
+    external fun uniffi_monogram_mtproto_checksum_func_send_sticker(
+    ): Int
     external fun uniffi_monogram_mtproto_checksum_func_send_text_message(
     ): Int
     external fun uniffi_monogram_mtproto_checksum_func_send_text_message_with_options(
@@ -1176,7 +1182,11 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_monogram_mtproto_fn_func_decode_vpx_alpha_packet(`handle`: Long,`data`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
     ): RustBuffer.ByValue
+    external fun uniffi_monogram_mtproto_fn_func_decode_vpx_alpha_packet_sized(`handle`: Long,`data`: RustBuffer.ByValue,`maxSide`: Int,uniffi_out_err: UniffiRustCallStatus,
+    ): RustBuffer.ByValue
     external fun uniffi_monogram_mtproto_fn_func_decode_vpx_packet(`handle`: Long,`data`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+    ): RustBuffer.ByValue
+    external fun uniffi_monogram_mtproto_fn_func_decode_vpx_packet_sized(`handle`: Long,`data`: RustBuffer.ByValue,`maxSide`: Int,uniffi_out_err: UniffiRustCallStatus,
     ): RustBuffer.ByValue
     external fun uniffi_monogram_mtproto_fn_func_decrypt_push_payload(`secret`: RustBuffer.ByValue,`payload`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
     ): RustBuffer.ByValue
@@ -1446,6 +1456,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_monogram_mtproto_fn_func_send_scheduled_messages(`handle`: Long,`chatId`: Long,`ids`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
     ): Unit
+    external fun uniffi_monogram_mtproto_fn_func_send_sticker(`handle`: Long,`chatId`: Long,`setId`: Long,`accessHash`: Long,`documentId`: Long,`replyToMsgId`: Int,`topMsgId`: Int,`randomId`: Long,uniffi_out_err: UniffiRustCallStatus,
+    ): RustBuffer.ByValue
     external fun uniffi_monogram_mtproto_fn_func_send_text_message(`handle`: Long,`chatId`: Long,`text`: RustBuffer.ByValue,`replyToMsgId`: Int,`entitiesJson`: RustBuffer.ByValue,`topMsgId`: Int,`webpageUrl`: RustBuffer.ByValue,`clientRandomId`: Long,uniffi_out_err: UniffiRustCallStatus,
     ): RustBuffer.ByValue
     external fun uniffi_monogram_mtproto_fn_func_send_text_message_with_options(`handle`: Long,`chatId`: Long,`text`: RustBuffer.ByValue,`replyToMsgId`: Int,`entitiesJson`: RustBuffer.ByValue,`topMsgId`: Int,`webpageUrl`: RustBuffer.ByValue,`clientRandomId`: Long,`options`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
@@ -1729,7 +1741,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_monogram_mtproto_checksum_func_decode_vpx_alpha_packet() and 0xFFFF) != 29097) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_monogram_mtproto_checksum_func_decode_vpx_alpha_packet_sized() and 0xFFFF) != 8543) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_monogram_mtproto_checksum_func_decode_vpx_packet() and 0xFFFF) != 27223) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_monogram_mtproto_checksum_func_decode_vpx_packet_sized() and 0xFFFF) != 17293) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_monogram_mtproto_checksum_func_decrypt_push_payload() and 0xFFFF) != 44009) {
@@ -2132,6 +2150,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_monogram_mtproto_checksum_func_send_scheduled_messages() and 0xFFFF) != 52533) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_monogram_mtproto_checksum_func_send_sticker() and 0xFFFF) != 42996) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_monogram_mtproto_checksum_func_send_text_message() and 0xFFFF) != 30448) {
@@ -6064,6 +6085,8 @@ data class SavedGifDto (
     var `width`: kotlin.Int?
     ,
     var `height`: kotlin.Int?
+    ,
+    var `size`: kotlin.Long?
 
 ){
 
@@ -6085,6 +6108,7 @@ public object FfiConverterTypeSavedGifDto: FfiConverterRustBuffer<SavedGifDto> {
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalInt.read(buf),
             FfiConverterOptionalInt.read(buf),
+            FfiConverterOptionalLong.read(buf),
         )
     }
 
@@ -6093,7 +6117,8 @@ public object FfiConverterTypeSavedGifDto: FfiConverterRustBuffer<SavedGifDto> {
             FfiConverterString.allocationSize(value.`cacheKey`) +
             FfiConverterOptionalString.allocationSize(value.`thumbCacheKey`) +
             FfiConverterOptionalInt.allocationSize(value.`width`) +
-            FfiConverterOptionalInt.allocationSize(value.`height`)
+            FfiConverterOptionalInt.allocationSize(value.`height`) +
+            FfiConverterOptionalLong.allocationSize(value.`size`)
     )
 
     override fun write(value: SavedGifDto, buf: ByteBuffer) {
@@ -6102,6 +6127,7 @@ public object FfiConverterTypeSavedGifDto: FfiConverterRustBuffer<SavedGifDto> {
             FfiConverterOptionalString.write(value.`thumbCacheKey`, buf)
             FfiConverterOptionalInt.write(value.`width`, buf)
             FfiConverterOptionalInt.write(value.`height`, buf)
+            FfiConverterOptionalLong.write(value.`size`, buf)
     }
 }
 
@@ -10339,6 +10365,20 @@ public object FfiConverterSequenceTypeUpdateEventDto: FfiConverterRustBuffer<Lis
     }
 
 
+    @Throws(MtprotoException::class) fun `decodeVpxAlphaPacketSized`(`handle`: kotlin.ULong, `data`: kotlin.ByteArray, `maxSide`: kotlin.UInt): VpxAlphaFrame? {
+            return FfiConverterOptionalTypeVpxAlphaFrame.lift(
+    uniffiRustCallWithError(MtprotoException) { _status ->
+    UniffiLib.uniffi_monogram_mtproto_fn_func_decode_vpx_alpha_packet_sized(
+
+
+        FfiConverterULong.lower(`handle`),
+        FfiConverterByteArray.lower(`data`),
+        FfiConverterUInt.lower(`maxSide`),_status)
+}
+    )
+    }
+
+
     @Throws(MtprotoException::class) fun `decodeVpxPacket`(`handle`: kotlin.ULong, `data`: kotlin.ByteArray): VpxFrame? {
             return FfiConverterOptionalTypeVpxFrame.lift(
     uniffiRustCallWithError(MtprotoException) { _status ->
@@ -10347,6 +10387,20 @@ public object FfiConverterSequenceTypeUpdateEventDto: FfiConverterRustBuffer<Lis
 
         FfiConverterULong.lower(`handle`),
         FfiConverterByteArray.lower(`data`),_status)
+}
+    )
+    }
+
+
+    @Throws(MtprotoException::class) fun `decodeVpxPacketSized`(`handle`: kotlin.ULong, `data`: kotlin.ByteArray, `maxSide`: kotlin.UInt): VpxFrame? {
+            return FfiConverterOptionalTypeVpxFrame.lift(
+    uniffiRustCallWithError(MtprotoException) { _status ->
+    UniffiLib.uniffi_monogram_mtproto_fn_func_decode_vpx_packet_sized(
+
+
+        FfiConverterULong.lower(`handle`),
+        FfiConverterByteArray.lower(`data`),
+        FfiConverterUInt.lower(`maxSide`),_status)
 }
     )
     }
@@ -12238,6 +12292,25 @@ public object FfiConverterSequenceTypeUpdateEventDto: FfiConverterRustBuffer<Lis
         FfiConverterSequenceInt.lower(`ids`),_status)
 }
 
+
+
+    @Throws(MtprotoException::class) fun `sendSticker`(`handle`: kotlin.ULong, `chatId`: kotlin.Long, `setId`: kotlin.Long, `accessHash`: kotlin.Long, `documentId`: kotlin.Long, `replyToMsgId`: kotlin.Int, `topMsgId`: kotlin.Int, `randomId`: kotlin.Long): MessageDto {
+            return FfiConverterTypeMessageDto.lift(
+    uniffiRustCallWithError(MtprotoException) { _status ->
+    UniffiLib.uniffi_monogram_mtproto_fn_func_send_sticker(
+
+
+        FfiConverterULong.lower(`handle`),
+        FfiConverterLong.lower(`chatId`),
+        FfiConverterLong.lower(`setId`),
+        FfiConverterLong.lower(`accessHash`),
+        FfiConverterLong.lower(`documentId`),
+        FfiConverterInt.lower(`replyToMsgId`),
+        FfiConverterInt.lower(`topMsgId`),
+        FfiConverterLong.lower(`randomId`),_status)
+}
+    )
+    }
 
 
     @Throws(MtprotoException::class) fun `sendTextMessage`(`handle`: kotlin.ULong, `chatId`: kotlin.Long, `text`: kotlin.String, `replyToMsgId`: kotlin.Int, `entitiesJson`: kotlin.String?, `topMsgId`: kotlin.Int, `webpageUrl`: kotlin.String?, `clientRandomId`: kotlin.Long): MessageDto {

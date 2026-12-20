@@ -13,7 +13,36 @@ import org.monogram.core.models.Poll
 import org.monogram.core.models.PollAnswer
 import org.monogram.core.models.TextEntity
 import org.monogram.core.models.TextToolText
+import org.monogram.core.models.TextToolsAvailability
 import org.monogram.feature.dialog.store.isExcludedLanguage
+
+class TranslationPreviewTest {
+    @Test
+    fun dropsAddedPeriodAndClipsEntitiesAtTheNewEnd() {
+        val entity = TextEntity("bold", 0, "👋 Hello.".length)
+        val translated = TextToolText("👋 Hello.  ", listOf(entity))
+
+        assertEquals(TextToolText("👋 Hello", listOf(entity.copy(length = entity.length - 1))), translated.withSourceEnding("👋 Hola"))
+        assertEquals(translated, translated.withSourceEnding("«👋 Hola.»"))
+        assertEquals(TextToolText("Hello..."), TextToolText("Hello...").withSourceEnding("Hola"))
+        assertEquals(TextToolText("Hello?"), TextToolText("Hello?").withSourceEnding("Hola"))
+    }
+
+    @Test
+    fun previewFollowsChatModeAndRejectsStaleTranslations() {
+        val source = Message(MessageId(PeerId(7), 11), null, "Hola", 100, outgoing = false)
+        val result = TextToolText("Hello")
+        val tools = DialogTextToolsState(
+            availability = TextToolsAvailability(),
+            chatEnabled = true,
+            translations = mapOf(11 to InlineTranslation(source, result)),
+        )
+
+        assertEquals(result, tools.translatedPreview(source))
+        assertNull(tools.translatedPreview(source.copy(text = "Adiós")))
+        assertNull(tools.copy(chatEnabled = false).translatedPreview(source))
+    }
+}
 
 class TextToolsEligibilityTest {
     private fun message(

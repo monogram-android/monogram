@@ -1,14 +1,23 @@
 package org.monogram.core.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,13 +38,18 @@ import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import org.monogram.core.ui.ComposerSlotAction
 import org.monogram.core.ui.ComposerStyle
@@ -74,7 +88,9 @@ fun ChatComposerLayout(
     onSendLongClick: (() -> Unit)? = null,
     sendMenu: (@Composable () -> Unit)? = null,
     sendOptionsDescription: String? = null,
-    topTrailing: (@Composable BoxScope.() -> Unit)? = null,
+    draftText: String = "",
+    trailingAction: (@Composable () -> Unit)? = null,
+    topTrailing: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
     field: @Composable () -> Unit,
 ) {
@@ -84,86 +100,130 @@ fun ChatComposerLayout(
         if (sendEnabled) scheme.primary else scheme.surfaceContainerHighest,
         tween(180), label = "composerSendColor",
     )
-    val corner by animateDpAsState(if (ios) 26.dp else 16.dp, tween(220), label = "composerCorner")
-    val shape = RoundedCornerShape(corner)
+    val actionSize = 48.dp
+    val actionGap = 8.dp
+    val iconSize = 40.dp
+    val iconInset = 4.dp
     val showLeft = leftAction != ComposerSlotAction.None
     val showRight = rightAction != ComposerSlotAction.None
+    val showTrailingAction = trailingAction != null && draftText.isNotBlank() && !sending
+    val toolGap = if (showRight) 2.dp else 0.dp
+    val fieldStart = if (showLeft) 2.dp else 14.dp
+    val fieldEnd = 4.dp
+    val slotColors = IconButtonDefaults.iconButtonColors(contentColor = scheme.onSurfaceVariant)
     val leftButton: @Composable () -> Unit = {
-        IconButton(onClick = onLeft, enabled = leftEnabled, modifier = Modifier.size(48.dp)) {
+        IconButton(onClick = onLeft, enabled = leftEnabled, colors = slotColors, modifier = Modifier.size(iconSize).clip(CircleShape)) {
             Icon(composerSlotIcon(leftAction, style), leftDescription)
         }
     }
     val rightButton: @Composable () -> Unit = {
-        IconButton(onClick = onRight, enabled = rightEnabled, modifier = Modifier.size(48.dp)) {
+        IconButton(onClick = onRight, enabled = rightEnabled, colors = slotColors, modifier = Modifier.size(iconSize).clip(CircleShape)) {
             Icon(composerSlotIcon(rightAction, style), rightDescription)
         }
     }
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .animateContentSize(tween(220)),
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        if (ios && showLeft) leftButton()
-        Surface(
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = 48.dp),
-            shape = shape,
-            color = animateColorAsState(
-                if (ios) scheme.surface.copy(alpha = 0.58f) else scheme.surfaceContainerHighest,
-                tween(220), label = "composerSurface",
-            ).value,
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val textWidth = with(LocalDensity.current) {
+            val leftWidth = if (showLeft) actionSize else 0.dp
+            val rightWidth = if (showRight) iconSize else 0.dp
+            val toolWidth = if (showTrailingAction) iconSize + toolGap else 0.dp
+            val occupied = actionSize + actionGap + leftWidth + rightWidth + toolWidth + fieldStart + fieldEnd + iconInset
+            (constraints.maxWidth - occupied.roundToPx()).coerceAtLeast(1)
+        }
+        val measurer = rememberTextMeasurer()
+        // At the default text size, three lines leave room for the overlay above the bottom buttons.
+        val showEditor = topTrailing != null && draftText.isNotEmpty() && measurer.measure(
+            text = draftText,
+            style = MaterialTheme.typography.bodyLarge,
+            maxLines = 3,
+            constraints = Constraints(maxWidth = textWidth),
+        ).lineCount >= 3
+        Row(
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(actionGap),
         ) {
-            Box {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    if (!ios && showLeft) leftButton()
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .padding(
-                                start = if (ios || !showLeft) 14.dp else 0.dp,
-                                end = if (showRight) 0.dp else 12.dp,
-                            ),
-                        contentAlignment = Alignment.CenterStart,
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .animateContentSize(
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        alignment = Alignment.BottomStart,
+                    )
+                    .heightIn(min = actionSize),
+                shape = RoundedCornerShape(24.dp),
+                color = scheme.surfaceContainerHigh,
+            ) {
+                Box {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(end = iconInset),
+                        verticalAlignment = Alignment.Bottom,
                     ) {
-                        field()
-                        topTrailing?.invoke(this)
+                        if (showLeft) {
+                            Box(Modifier.size(actionSize), contentAlignment = Alignment.Center) { leftButton() }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = actionSize)
+                                .padding(
+                                    start = fieldStart,
+                                    end = fieldEnd + if (showEditor && !showRight && !showTrailingAction) iconSize else 0.dp,
+                                ),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            field()
+                        }
+                        Row(Modifier.height(actionSize), verticalAlignment = Alignment.CenterVertically) {
+                            AnimatedVisibility(
+                                visible = showTrailingAction,
+                                enter = fadeIn() + expandHorizontally(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+                                exit = fadeOut() + shrinkHorizontally(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+                            ) {
+                                Box(Modifier.padding(end = toolGap)) { trailingAction?.invoke() }
+                            }
+                            if (showRight) rightButton()
+                        }
                     }
-                    if (showRight) rightButton()
+                    Box(Modifier.matchParentSize()) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = showEditor,
+                            modifier = Modifier.align(Alignment.TopEnd).padding(top = iconInset, end = iconInset),
+                            enter = fadeIn() + scaleIn(initialScale = 0.85f),
+                            exit = fadeOut() + scaleOut(targetScale = 0.85f),
+                        ) {
+                            topTrailing?.invoke()
+                        }
+                    }
                 }
             }
-        }
-        Box {
-            MonogramBusyIconButton(
-                onClick = onSend,
-                onLongClick = onSendLongClick,
-                onLongClickLabel = sendOptionsDescription,
-                busy = sending,
-                enabled = sendEnabled,
-                modifier = Modifier.size(48.dp),
-                shape = if (style == ComposerStyle.Material) RoundedCornerShape(16.dp) else CircleShape,
-                colors = androidx.compose.material3.IconButtonDefaults.filledIconButtonColors(
-                    containerColor = sendColor,
-                    contentColor = if (sendEnabled) scheme.onPrimary else scheme.onSurfaceVariant,
-                    disabledContainerColor = sendColor,
-                    disabledContentColor = if (sending) scheme.onPrimary else scheme.onSurfaceVariant,
-                ),
-                status = sendDescription,
-                icon = {
-                    Icon(
-                        when {
-                            editing -> Icons.Outlined.Check
-                            ios -> Icons.Outlined.ArrowUpward
-                            else -> Icons.AutoMirrored.Outlined.Send
-                        },
-                        sendDescription,
-                    )
-                },
-            )
-            sendMenu?.invoke()
+            Box {
+                MonogramBusyIconButton(
+                    onClick = onSend,
+                    onLongClick = onSendLongClick,
+                    onLongClickLabel = sendOptionsDescription,
+                    busy = sending,
+                    enabled = sendEnabled,
+                    modifier = Modifier.size(actionSize),
+                    shape = if (style == ComposerStyle.Material) RoundedCornerShape(16.dp) else CircleShape,
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = sendColor,
+                        contentColor = if (sendEnabled) scheme.onPrimary else scheme.onSurfaceVariant,
+                        disabledContainerColor = sendColor,
+                        disabledContentColor = if (sending) scheme.onPrimary else scheme.onSurfaceVariant,
+                    ),
+                    status = sendDescription,
+                    icon = {
+                        Icon(
+                            when {
+                                editing -> Icons.Outlined.Check
+                                ios -> Icons.Outlined.ArrowUpward
+                                else -> Icons.AutoMirrored.Outlined.Send
+                            },
+                            sendDescription,
+                        )
+                    },
+                )
+                sendMenu?.invoke()
+            }
         }
     }
 }

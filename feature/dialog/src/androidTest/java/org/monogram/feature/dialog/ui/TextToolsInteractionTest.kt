@@ -205,7 +205,8 @@ class TextToolsInteractionTest {
     @Test
     fun translationSwapsInPlaceAndUnchangedTextHasNoToggle() {
         val original = "Bonjour"
-        val quote = "102.5"
+        val quote = "Bonne nuit"
+        val translatedQuote = "Good night"
         val message = Message(MessageId(PeerId(5), 11), null, original, 10, outgoing = false, replyQuote = quote)
         var translated by mutableStateOf("Hello")
         lateinit var timestamp: String
@@ -220,6 +221,7 @@ class TextToolsInteractionTest {
                     joinsMessageBelow = false,
                     mediaRepository = null,
                     inlineTranslation = InlineTranslation(message, TextToolText(translated)),
+                    translatedQuote = TextToolText(translatedQuote),
                 )
             }
         }
@@ -227,15 +229,17 @@ class TextToolsInteractionTest {
         val showTranslation = compose.activity.getString(R.string.dialog_tools_show_translation)
         compose.onNodeWithText("Hello").assertIsDisplayed()
         compose.onNodeWithText(original).assertDoesNotExist()
-        val quoteBounds = compose.onNodeWithText(quote).fetchSemanticsNode().boundsInRoot
+        val quoteBounds = compose.onNodeWithText(translatedQuote).fetchSemanticsNode().boundsInRoot
         val bodyBounds = compose.onNodeWithText("Hello").fetchSemanticsNode().boundsInRoot
         val timeBounds = compose.onNodeWithText(timestamp).fetchSemanticsNode().boundsInRoot
         org.junit.Assert.assertTrue(quoteBounds.bottom <= bodyBounds.top && bodyBounds.bottom <= timeBounds.top)
         compose.onNodeWithText(showOriginal).performClick()
         compose.onNodeWithText(original).assertIsDisplayed()
+        compose.onNodeWithText(quote).assertIsDisplayed()
         compose.onNodeWithText("Hello").assertDoesNotExist()
         compose.onNodeWithText(showTranslation).performClick()
         compose.onNodeWithText("Hello").assertIsDisplayed()
+        compose.onNodeWithText(translatedQuote).assertIsDisplayed()
         compose.runOnIdle { translated = " BONJOUR " }
         compose.onNodeWithText(original).assertIsDisplayed()
         compose.onNodeWithText(showOriginal).assertDoesNotExist()

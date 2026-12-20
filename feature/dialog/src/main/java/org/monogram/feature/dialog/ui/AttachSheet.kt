@@ -126,7 +126,6 @@ internal fun AttachSheet(
     canSendLocation: Boolean = true,
     onCreatePoll: (() -> Unit)? = null,
     onCreateChecklist: (() -> Unit)? = null,
-    onSendDocument: (Long) -> Unit,
     onDismiss: () -> Unit,
     requestHide: androidx.compose.runtime.MutableState<(() -> Unit)?>,
 ) {

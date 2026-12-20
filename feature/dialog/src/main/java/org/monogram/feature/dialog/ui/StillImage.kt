@@ -45,6 +45,12 @@ internal fun stillImageFile(file: File?): Boolean {
     return stillImageMagic(header)
 }
 
+internal fun gifImageFile(file: File?): Boolean =
+    fileHeader(file, 6)?.let { header ->
+        header.size == 6 &&
+            (header.decodeToString() == "GIF87a" || header.decodeToString() == "GIF89a")
+    } ?: false
+
 private fun fileHeader(file: File?, n: Int): ByteArray? = cachedFileHeader(file, n)
 
 internal enum class GlyphFileKind { Gzip, Webm, Still }

@@ -252,7 +252,7 @@ internal object PickerDisk {
     }
 
     internal fun encodeGifs(gifs: List<SavedGif>): String = Json.encodeToString(
-        StoredGifs(gifs.map { StoredGif(it.documentId, it.cacheKey, it.thumbCacheKey) }),
+        StoredGifs(gifs.map { StoredGif(it.documentId, it.cacheKey, it.thumbCacheKey, it.width, it.height, it.size) }),
     )
 
     internal fun decodeGifs(raw: String): List<SavedGif> {
@@ -264,6 +264,9 @@ internal object PickerDisk {
                 documentId = map.long("documentId"),
                 cacheKey = map.string("cacheKey"),
                 thumbCacheKey = map.string("thumbCacheKey").takeIf { it.isNotBlank() },
+                width = map.long("width").takeIf { it in 1..Int.MAX_VALUE.toLong() }?.toInt(),
+                height = map.long("height").takeIf { it in 1..Int.MAX_VALUE.toLong() }?.toInt(),
+                size = map.long("size").takeIf { it > 0 },
             )
         }
     }
@@ -305,6 +308,9 @@ internal object PickerDisk {
         val documentId: Long,
         val cacheKey: String,
         val thumbCacheKey: String? = null,
+        val width: Int? = null,
+        val height: Int? = null,
+        val size: Long? = null,
     )
 
     private fun Map<*, *>.toPack(): StickerPack {

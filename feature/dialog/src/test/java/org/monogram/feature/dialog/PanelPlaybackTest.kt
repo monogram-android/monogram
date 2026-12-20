@@ -133,7 +133,7 @@ class PanelPlaybackTest {
         assertFalse(panelNeedsNativeDecoder(3))
         assertTrue(panelNeedsNativeDecoder(0))
         assertEquals(1, panelFrameLimit(looping = false))
-        assertEquals(16, panelFrameLimit(looping = true))
+        assertEquals(90, panelFrameLimit(looping = true))
     }
 
     @Test

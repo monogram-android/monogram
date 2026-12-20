@@ -21,7 +21,9 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.VideoSize
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
@@ -306,6 +308,7 @@ class MediaPlaybackSession(
     private val playerDelegate = lazy {
         check(Looper.myLooper() == Looper.getMainLooper() && !released)
         ExoPlayer.Builder(context).setMediaSourceFactory(DefaultMediaSourceFactory(context))
+            .setLoadControl(ViewerLoadControl())
             .setAudioAttributes(AudioAttributes.DEFAULT, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true).build().also { player ->
                 player.addListener(listener)
@@ -681,7 +684,12 @@ class MediaPlaybackSession(
             is MediaSource.Stream -> source.uri
         }
         val metadata = MediaMetadata.Builder().setTitle(item.fileName ?: item.caption)
-            .setArtist(item.senderName).build()
+            .setArtist(item.senderName)
+            .apply {
+                if (item.forceLoop && item.kind == MediaViewerKind.VIDEO) {
+                    setExtras(android.os.Bundle().apply { putBoolean("monogram.gif", true) })
+                }
+            }.build()
         return MediaItem.Builder().setUri(uri).setMediaId(item.id).setTag(item.contentRevision)
             .setMediaMetadata(metadata).build()
     }
@@ -702,6 +710,43 @@ class MediaPlaybackSession(
         latch.await(2, TimeUnit.SECONDS)
         @Suppress("UNCHECKED_CAST") return result as T
     }
+}
+
+private class ViewerLoadControl : DefaultLoadControl() {
+    private val period = Timeline.Period()
+    private val window = Timeline.Window()
+    private var gifPeriod: Any? = null
+    private var loadingGif = false
+
+    private fun isGif(parameters: LoadControl.Parameters): Boolean {
+        val timeline = parameters.timeline
+        val index = timeline.getIndexOfPeriod(parameters.mediaPeriodId.periodUid)
+        if (index == C.INDEX_UNSET) return false
+        val windowIndex = timeline.getPeriod(index, period).windowIndex
+        return timeline.getWindow(windowIndex, window).mediaItem.mediaMetadata
+            .extras?.getBoolean("monogram.gif") == true
+    }
+
+    override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
+        if (!isGif(parameters)) {
+            gifPeriod = null
+            return super.shouldContinueLoading(parameters)
+        }
+        val id = parameters.mediaPeriodId
+        if (gifPeriod != id) {
+            gifPeriod = id
+            loadingGif = true
+        }
+        val bufferedUs = parameters.bufferedDurationUs / parameters.playbackSpeed
+        if (bufferedUs < 2_000_000) loadingGif = true
+        if (bufferedUs >= 10_000_000) loadingGif = false
+        return loadingGif
+    }
+
+    override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean =
+        if (isGif(parameters)) parameters.bufferedDurationUs / parameters.playbackSpeed >=
+            (if (parameters.rebuffering) 1_000_000 else 500_000)
+        else super.shouldStartPlayback(parameters)
 }
 
 /**

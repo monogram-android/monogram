@@ -954,6 +954,10 @@ internal class DialogExecutor(
                 sendSavedGif(intent.documentId)
             }
 
+            is DialogStore.Intent.SendSticker -> {
+                sendSticker(intent.pack, intent.documentId)
+            }
+
             is DialogStore.Intent.React -> {
                 scope.launch {
                     val current = state().messages.firstOrNull { it.id.id == intent.messageId }

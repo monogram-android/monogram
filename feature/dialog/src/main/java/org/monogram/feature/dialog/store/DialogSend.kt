@@ -14,6 +14,7 @@ import org.monogram.core.models.ForumIo
 import org.monogram.core.models.Message
 import org.monogram.core.models.MessageId
 import org.monogram.core.models.MessageSendOptions
+import org.monogram.core.models.StickerPack
 import org.monogram.core.models.StyledText
 import org.monogram.core.models.TextEntities
 import org.monogram.core.models.TextEntity
@@ -445,6 +446,52 @@ internal fun DialogExecutor.sendSavedGif(documentId: Long) {
             is Outcome.Err -> handleError(result.telegramError, false)
         }
         emit(Msg.Sending(false))
+    }
+}
+
+internal fun DialogExecutor.sendSticker(pack: StickerPack, documentId: Long) {
+    val current = snapshot()
+    if (!current.canSendComposerContent || current.sending) return
+    val randomId = pendingRandomId()
+    val (replyId, topId) = ForumIo.sendReplyIds(threadTopMsgId, current.composerReplyId)
+    val pending = Message(
+        id = MessageId(chatId, pendingMessageId()),
+        senderId = null,
+        text = null,
+        date = System.currentTimeMillis() / 1000,
+        outgoing = true,
+        mediaCacheKey = "doc:$documentId",
+        mediaKind = "sticker",
+        pending = true,
+        randomId = randomId,
+        replyQuote = current.replyTo?.text,
+        replyToMsgId = replyId.takeIf { it > 0 },
+        replyToTopId = topId.takeIf { it > 0 },
+        forumTopic = ForumIo.historyThreadId(threadTopMsgId) > 0,
+    )
+    emit(Msg.Sending(true))
+    emit(Msg.ComposerPanel(null))
+    emit(Msg.Append(pending))
+    work.launch {
+        try {
+            warmup?.upsertMessages(listOf(pending))
+            when (val result = client.sendSticker(chatId, pack.id, pack.accessHash, documentId, replyId, topId, randomId)) {
+                is Outcome.Ok -> {
+                    replaceOutgoing(pending.id.id, result.value, randomId)
+                    if (snapshot().composerReplyId == current.composerReplyId) setComposerReply(null)
+                }
+
+                is Outcome.Err -> {
+                    if (!isTransientSendFailure(result.telegramError)) {
+                        warmup?.deleteMessages(chatId, listOf(pending.id.id))
+                        emit(Msg.Drop(pending.id.id))
+                    }
+                    handleError(result.telegramError, false)
+                }
+            }
+        } finally {
+            emit(Msg.Sending(false))
+        }
     }
 }
 

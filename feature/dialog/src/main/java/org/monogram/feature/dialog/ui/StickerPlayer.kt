@@ -137,11 +137,11 @@ internal suspend fun decodePanelTgs(
         size?.second ?: maxSide,
         maxSide,
     )
-    val step = if (fps > 30f) 2 else 1
-    val delayMs = if (fps > 30f) 33 else (1000f / fps).toLong().coerceAtLeast(24L)
-    val frames = ArrayList<ByteArray>(frameCount)
+    val limit = maxFrames.coerceIn(1, 60)
+    val step = maxOf(if (fps > 30f) 2 else 1, if (limit > 1) (frameCount + limit - 1) / limit else 1)
+    val delayMs = (1000f * step / fps).toInt().coerceAtLeast(33)
+    val frames = ArrayList<ByteArray>(minOf(limit, frameCount))
     var index = 0
-    val limit = maxFrames.coerceIn(1, 16)
     while (index < frameCount && frames.size < limit) {
         currentCoroutineContext().ensureActive()
         val rgba = try {
@@ -163,7 +163,7 @@ internal suspend fun decodePanelTgs(
         PanelFrameClip(
             width,
             height,
-            delayMs.toInt(),
+            delayMs,
             frames,
             complete = index >= frameCount,
             sourceDurationMs = sourceDurationMs,

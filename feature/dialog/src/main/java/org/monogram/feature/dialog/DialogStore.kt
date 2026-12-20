@@ -297,6 +297,11 @@ interface DialogStore : Store<DialogStore.Intent, DialogStore.State, Nothing> {
             val documentId: Long,
         ) : Intent
 
+        data class SendSticker(
+            val pack: StickerPack,
+            val documentId: Long,
+        ) : Intent
+
         data class React(
             val messageId: Int,
             val emoticon: String = "",

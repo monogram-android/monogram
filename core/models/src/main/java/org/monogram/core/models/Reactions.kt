@@ -28,6 +28,9 @@ data class SavedGif(
     val documentId: Long,
     val cacheKey: String,
     val thumbCacheKey: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val size: Long? = null,
 )
 
 data class DiscussionRef(

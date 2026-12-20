@@ -602,7 +602,6 @@ internal fun DialogScreen(
                                 onPickFile = {
                                     filePicker.launch(arrayOf("*/*"))
                                 },
-                                onSendDocument = component::onSendSavedGif,
                                 onSendLocation = sendLocation,
                                 canSendLocation = state.canView && state.canSendPlain,
                                 onCreatePoll = if (state.canCreatePoll && !state.sending && state.editing == null && state.pendingAttach.isEmpty() && state.forwardMessage == null) {
@@ -735,7 +734,8 @@ internal fun DialogScreen(
                                     pack.accessHash,
                                 )
                             },
-                            onSendDocument = component::onSendSavedGif,
+                            onSendSticker = component::onSendSticker,
+                            onSendSavedGif = component::onSendSavedGif,
                             onDismiss = component::onToggleEmojiPanel,
                             onPickerDocumentsVisible = component::onPickerDocumentsVisible,
                             onPickerGifsVisible = component::onPickerGifsVisible,
@@ -748,6 +748,8 @@ internal fun DialogScreen(
                             pinnedIndex = state.pinnedIndex,
                             senders = state.senders,
                             mediaRepository = component.mediaRepository,
+                            textTools = state.textTools,
+                            onVisible = { component.onTextTools(TextToolsAction.VisiblePreviews(it, pinnedList = true)) },
                             onJump = component::onJumpToPinned,
                             onDismiss = component::onClosePinnedList,
                         )

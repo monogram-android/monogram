@@ -47,10 +47,12 @@ import org.monogram.core.models.WebpagePreview
 import org.monogram.core.ui.DownloadSettings
 import org.monogram.core.ui.components.LocalMediaAnimationEnabled
 import org.monogram.core.ui.components.MediaPlaceholder
+import org.monogram.core.ui.mp4File
 import org.monogram.core.ui.perf.RecompositionProbe
 import org.monogram.core.ui.rememberStrippedPreview
 import org.monogram.feature.dialog.R
 import org.monogram.feature.dialog.localOutgoingFile
+import org.monogram.network.http.GifMediaSource
 import org.monogram.network.http.MediaFetchKind
 import org.monogram.network.http.MediaPriority
 import org.monogram.network.http.MediaRepository
@@ -230,6 +232,13 @@ fun MessageMedia(
     val pendingPlayback =
         LocalAudioMessagePlayback.current?.pendingId == "audio:" + message.id.chatId.value + ":" + message.id.id
     val requestFull = wantFull || userOwned || pendingPlayback
+    var gifStreamFailed by remember(mediaRepository, fullKey) { mutableStateOf(false) }
+    val gifStream: (() -> GifMediaSource?)? = remember(
+        kind, mediaRepository, fullKey, message.id, message.fileSize, gifStreamFailed,
+    ) {
+        if (kind != "gif" || gifStreamFailed || mediaRepository == null || message.fileSize == null) null
+        else ({ mediaRepository.openGifSource(message, MediaPriority.GIF_CHAT) })
+    }
     var previewFetchDone by remember(fullKey) { mutableStateOf(false) }
     var cacheInvalidation by remember(mediaRepository, fullKey) { mutableStateOf(0) }
     LaunchedEffect(
@@ -291,6 +300,7 @@ fun MessageMedia(
         preset,
         downloadState.autoplayVideos,
         downloadState.autoplayGifs,
+        gifStream,
     ) {
         PerfLog.event("media_effect", "start kind=$kind visible=$mediaVisible")
         val repo = mediaRepository ?: run {
@@ -369,7 +379,7 @@ fun MessageMedia(
         }
 
         val userRequested = requestFull || (playing && kind != "gif")
-        val needFull = shouldAutoFetchFullMedia(
+        val needFull = (gifStream == null || requestFull) && shouldAutoFetchFullMedia(
             kind,
             userRequested,
             message.fileSize,
@@ -517,16 +527,49 @@ fun MessageMedia(
             )
         }
 
-        kind == "gif" && playing && fullFile != null -> {
-            Box(modifier = mediaModifier) {
-                VideoPlayer(
-                    file = fullFile!!,
-                    isGif = true,
-                    durationSeconds = message.mediaDuration,
-                    active = animationEnabled,
-                    caption = message.text,
+        kind == "gif" && (fullFile != null || (playing && gifStream != null)) -> {
+            val local = fullFile
+            var inlinePositionMs by remember(fullKey) { mutableStateOf<Long?>(null) }
+            Box(
+                modifier = mediaModifier.then(
+                    MediaTapModifier(
+                        onTap = { openMedia(message, albumMessages, inlinePositionMs) },
+                        onLongPress = onLongPress,
+                    ),
+                ),
+            ) {
+                ProgressiveStill(
+                    thumb = thumbFile?.takeIf(::stillImageFile),
+                    image = (displayFile ?: local)?.takeIf(::stillImageFile),
+                    stripped = strippedJpeg,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    failed = false,
+                    failedText = "",
                     modifier = Modifier.fillMaxSize(),
                 )
+                if (local == null || mp4File(local) || gifImageFile(local)) {
+                    PickerVideo(
+                        mediaKey = fullKey,
+                        file = local,
+                        play = mediaAnimationEnabled && playing,
+                        extractPoster = mediaVisible,
+                        modifier = Modifier.fillMaxSize(),
+                        posterCache = mediaRepository?.gifPosters,
+                        stream = gifStream,
+                        onStreamUnavailable = { gifStreamFailed = true },
+                        chat = true,
+                        onFramePresented = { inlinePositionMs = it },
+                    )
+                } else if (webmFile(local)) {
+                    VpxStickerPlayer(
+                        file = local,
+                        active = mediaAnimationEnabled && playing,
+                        decodeStill = mediaVisible,
+                        extractFallback = false,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
 
@@ -622,7 +665,7 @@ fun MessageMedia(
                 kind = kind,
                 supportsStreaming = message.supportsStreaming,
                 sizeBytes = message.fileSize,
-                visible = mediaVisible,
+                visible = mediaAnimationEnabled,
                 autoplayVideos = downloadState.autoplayVideos,
                 preset = preset,
             )
@@ -645,7 +688,7 @@ fun MessageMedia(
                     autoplay = true,
                     poster = sharpStill ?: stillThumb,
                     durationSeconds = message.mediaDuration,
-                    onOpen = { openMedia(message, albumMessages) },
+                    onOpen = { openMedia(message, albumMessages, null) },
                     onLongPress = onLongPress,
                     compact = fillBounds,
                     durationAtStart = durationAtStart,
@@ -668,11 +711,13 @@ fun MessageMedia(
                     fileSize = message.fileSize,
                     onPlay = {
                         if (kind == "video") {
-                            openMedia(message, albumMessages)
+                            openMedia(message, albumMessages, null)
                         } else if (loadingFull) {
                             playing = false
                             wantFull = false
                             mediaRepository?.cancel(fullKey)
+                        } else if (gifStream != null) {
+                            playing = true
                         } else {
                             fullFailed = false
                             wantFull = true
@@ -706,7 +751,7 @@ fun MessageMedia(
                 ).then(
                     if (kind == "photo") {
                         MediaTapModifier(
-                            onTap = { openMedia(message, albumMessages) },
+                            onTap = { openMedia(message, albumMessages, null) },
                             onLongPress = onLongPress,
                         )
                     } else {

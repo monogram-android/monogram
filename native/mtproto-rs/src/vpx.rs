@@ -171,9 +171,17 @@ pub fn decode_vpx_packet(
     handle: u64,
     data: Vec<u8>,
 ) -> Result<Option<crate::VpxFrame>, MtprotoError> {
+    decode_vpx_packet_sized(handle, data, VPX_MAX_OUTPUT)
+}
+
+pub fn decode_vpx_packet_sized(
+    handle: u64,
+    data: Vec<u8>,
+    max_side: u32,
+) -> Result<Option<crate::VpxFrame>, MtprotoError> {
     #[cfg(not(has_libvpx))]
     {
-        let _ = (handle, data);
+        let _ = (handle, data, max_side);
         Err(MtprotoError::Message("libvpx not linked".into()))
     }
     #[cfg(has_libvpx)]
@@ -193,7 +201,7 @@ pub fn decode_vpx_packet(
         if image.is_null() {
             return Ok(None);
         }
-        Ok(Some(image_to_rgba(&*image)?))
+        Ok(Some(image_to_rgba(&*image, max_side)?))
     })
 }
 
@@ -201,9 +209,17 @@ pub fn decode_vpx_alpha_packet(
     handle: u64,
     data: Vec<u8>,
 ) -> Result<Option<crate::VpxAlphaFrame>, MtprotoError> {
+    decode_vpx_alpha_packet_sized(handle, data, VPX_MAX_OUTPUT)
+}
+
+pub fn decode_vpx_alpha_packet_sized(
+    handle: u64,
+    data: Vec<u8>,
+    max_side: u32,
+) -> Result<Option<crate::VpxAlphaFrame>, MtprotoError> {
     #[cfg(not(has_libvpx))]
     {
-        let _ = (handle, data);
+        let _ = (handle, data, max_side);
         Err(MtprotoError::Message("libvpx not linked".into()))
     }
     #[cfg(has_libvpx)]
@@ -241,7 +257,7 @@ pub fn decode_vpx_alpha_packet(
         {
             return Err(MtprotoError::Message("invalid vpx alpha dimensions".into()));
         }
-        let (out_w, out_h) = fitted_output(width, height);
+        let (out_w, out_h) = fitted_output(width, height, max_side);
         let w = width as usize;
         let h = height as usize;
         let stride = usize::try_from(image.stride[0])
@@ -272,14 +288,14 @@ pub fn decode_vpx_alpha_packet(
         }))
     })
 }
-fn image_to_rgba(image: &VpxImage) -> Result<crate::VpxFrame, MtprotoError> {
+fn image_to_rgba(image: &VpxImage, max_side: u32) -> Result<crate::VpxFrame, MtprotoError> {
     const MAX_DIMENSION: u32 = 2048;
     let width = image.d_w;
     let height = image.d_h;
     if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
         return Err(MtprotoError::Message("invalid vpx frame dimensions".into()));
     }
-    let (out_w, out_h) = fitted_output(width, height);
+    let (out_w, out_h) = fitted_output(width, height, max_side);
     let w = width as usize;
     let h = height as usize;
     let rgba_len = (out_w as usize)
@@ -366,13 +382,14 @@ fn image_to_rgba(image: &VpxImage) -> Result<crate::VpxFrame, MtprotoError> {
 
 const VPX_MAX_OUTPUT: u32 = 512;
 
-fn fitted_output(width: u32, height: u32) -> (u32, u32) {
+fn fitted_output(width: u32, height: u32, max_side: u32) -> (u32, u32) {
+    let max_side = max_side.clamp(1, VPX_MAX_OUTPUT);
     let long_side = width.max(height).max(1);
-    if long_side <= VPX_MAX_OUTPUT {
+    if long_side <= max_side {
         return (width.max(1), height.max(1));
     }
-    let w = (width as u64 * VPX_MAX_OUTPUT as u64 / long_side as u64).max(1) as u32;
-    let h = (height as u64 * VPX_MAX_OUTPUT as u64 / long_side as u64).max(1) as u32;
+    let w = (width as u64 * max_side as u64 / long_side as u64).max(1) as u32;
+    let h = (height as u64 * max_side as u64 / long_side as u64).max(1) as u32;
     (w, h)
 }
 

@@ -44,12 +44,15 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.remember
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -88,6 +91,7 @@ import org.monogram.core.ui.localizedServiceMessage
 import org.monogram.core.ui.rememberCacheGeneration
 import org.monogram.core.ui.rememberEnsuredFile
 import org.monogram.core.ui.rememberStrippedPreview
+import org.monogram.feature.dialog.DialogTextToolsState
 import org.monogram.feature.dialog.DialogTime
 import org.monogram.feature.dialog.R
 import org.monogram.network.http.MediaPriority
@@ -111,6 +115,7 @@ internal fun PinnedMessageBar(
     onJump: () -> Unit,
     onOpenList: () -> Unit,
     modifier: Modifier = Modifier,
+    translation: String? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     Surface(
@@ -161,7 +166,7 @@ internal fun PinnedMessageBar(
                         }
                     }
                 }
-                AnimatedPinnedPreview(message = pinned)
+                AnimatedPinnedPreview(pinned.id.id, pinnedPreviewText(pinned, translation))
             }
             if (total > 1) {
                 IconButton(onClick = onOpenList) {
@@ -184,10 +189,20 @@ internal fun PinnedMessagesSheet(
     pinnedIndex: Int,
     senders: Map<PeerId, Profile>,
     mediaRepository: MediaRepository?,
+    textTools: DialogTextToolsState,
+    onVisible: (Set<Int>) -> Unit,
     onJump: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val listState = rememberLazyListState()
+    val visibleCallback = rememberUpdatedState(onVisible)
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Int }.toSet() }
+            .collect { visibleCallback.value(it) }
+    }
+    DisposableEffect(Unit) {
+        onDispose { visibleCallback.value(emptySet()) }
+    }
     // Open on the current pin: with a long pin list the thread's pin must not need scrolling to.
     LaunchedEffect(pinnedIndex, messages.size) {
         if (pinnedIndex in messages.indices) listState.scrollToItem(pinnedIndex)
@@ -223,6 +238,7 @@ internal fun PinnedMessagesSheet(
             ) { index, message ->
                 PinnedRow(
                     message = message,
+                    translation = textTools.translatedPreview(message)?.text,
                     index = index,
                     total = messages.size,
                     senderTitle = message.senderId?.let { senders[it]?.title },
@@ -238,6 +254,7 @@ internal fun PinnedMessagesSheet(
 @Composable
 private fun PinnedRow(
     message: Message,
+    translation: String?,
     index: Int,
     total: Int,
     senderTitle: String?,
@@ -306,7 +323,7 @@ private fun PinnedRow(
                     }
                     withStyle(SpanStyle(color = scheme.onSurfaceVariant)) {
                         append(" · ")
-                        append(pinnedPreviewText(message))
+                        append(pinnedPreviewText(message, translation))
                     }
                 },
                 style = MaterialTheme.typography.bodyMedium,
@@ -443,11 +460,12 @@ private fun pinnedRowHeadline(senderTitle: String?, outgoing: Boolean): String =
 
 /** Banner preview: a pin change slides the preview in from the direction of travel (standard spec). */
 @Composable
-private fun AnimatedPinnedPreview(message: Message) {
+private fun AnimatedPinnedPreview(messageId: Int, preview: String) {
     AnimatedContent(
-        targetState = message.id.id,
+        targetState = messageId to preview,
+        contentKey = { it.first },
         transitionSpec = {
-            if (targetState >= initialState) {
+            if (targetState.first >= initialState.first) {
                 (slideInVertically { it / 2 } + fadeIn()) togetherWith
                         (slideOutVertically { -it / 2 } + fadeOut())
             } else {
@@ -456,9 +474,9 @@ private fun AnimatedPinnedPreview(message: Message) {
             }
         },
         label = "pinnedPreview",
-    ) {
+    ) { (_, text) ->
         Text(
-            text = pinnedPreviewText(message),
+            text = text,
             style = MaterialTheme.typography.bodyMedium,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -503,13 +521,13 @@ internal fun structuredPinnedPreview(message: Message): String? = when (message.
 }?.takeIf { it.isNotBlank() }
 
 @Composable
-internal fun pinnedPreviewText(message: Message): String {
+internal fun pinnedPreviewText(message: Message, translation: String? = null): String {
     if (message.mediaKind == "service") {
         return localizedServiceMessage(message.text.orEmpty(), message.outgoing)
     }
-    val body = message.text?.trim().orEmpty()
+    val body = (translation?.takeUnless { message.mediaKind == "poll" } ?: message.text)?.trim().orEmpty()
     if (message.mediaKind in structuredPinKinds) {
-        val decoded = structuredPinnedPreview(message)
+        val decoded = translation?.takeIf { message.mediaKind == "poll" } ?: structuredPinnedPreview(message)
         return when {
             decoded == null && body.isNotEmpty() -> body
             decoded == null -> pinnedMediaLabel(message.mediaKind)
@@ -519,7 +537,7 @@ internal fun pinnedPreviewText(message: Message): String {
         }
     }
     return formatPinnedPreview(
-        text = message.text,
+        text = translation ?: message.text,
         fileName = message.fileName,
         mediaKind = message.mediaKind,
         mediaLabel = pinnedMediaLabel(message.mediaKind),

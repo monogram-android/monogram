@@ -150,6 +150,7 @@ import uniffi.monogram_mtproto.sendPhotoMessage as nativeSendPhotoMessage
 import uniffi.monogram_mtproto.sendPollVote as nativeSendPollVote
 import uniffi.monogram_mtproto.sendReaction as nativeSendReaction
 import uniffi.monogram_mtproto.sendSavedGif as nativeSendSavedGif
+import uniffi.monogram_mtproto.sendSticker as nativeSendSticker
 import uniffi.monogram_mtproto.sendTextMessage as nativeSendTextMessage
 import uniffi.monogram_mtproto.sendUploadedAlbum as nativeSendUploadedAlbum
 import uniffi.monogram_mtproto.sendUploadedAlbumWithOptions as nativeSendUploadedAlbumWithOptions
@@ -1438,6 +1439,19 @@ object MtprotoNativeUniFfi : MtprotoNative {
         replyToMsgId: Int,
         topMsgId: Int,
     ): MessageDto = nativeSendSavedGif(handle.toULong(), chatId, documentId, replyToMsgId, topMsgId)
+
+    override fun sendSticker(
+        handle: Long,
+        chatId: Long,
+        setId: Long,
+        accessHash: Long,
+        documentId: Long,
+        replyToMsgId: Int,
+        topMsgId: Int,
+        randomId: Long,
+    ): MessageDto = nativeSendSticker(
+        handle.toULong(), chatId, setId, accessHash, documentId, replyToMsgId, topMsgId, randomId,
+    )
 
     override fun sendReaction(
         handle: Long,

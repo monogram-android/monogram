@@ -1209,6 +1209,9 @@ internal class MessageApi(
                     documentId = it.documentId,
                     cacheKey = it.cacheKey,
                     thumbCacheKey = it.thumbCacheKey,
+                    width = it.width,
+                    height = it.height,
+                    size = it.size,
                 )
             }
         }
@@ -1227,6 +1230,26 @@ internal class MessageApi(
         return core.rpcWrite("sendSavedGif failed") { activeHandle ->
             core.native
                 .sendSavedGif(activeHandle, chatId.value, documentId, replyToMsgId, topMsgId)
+                .toModel()
+        }
+    }
+
+    override suspend fun sendSticker(
+        chatId: PeerId,
+        setId: Long,
+        accessHash: Long,
+        documentId: Long,
+        replyToMsgId: Int,
+        topMsgId: Int,
+        randomId: Long,
+    ): Outcome<Message> {
+        when (val connected = core.ensureConnected()) {
+            is Outcome.Err -> return connected
+            is Outcome.Ok -> Unit
+        }
+        return core.rpcWrite("sendSticker failed") { activeHandle ->
+            core.native
+                .sendSticker(activeHandle, chatId.value, setId, accessHash, documentId, replyToMsgId, topMsgId, randomId)
                 .toModel()
         }
     }

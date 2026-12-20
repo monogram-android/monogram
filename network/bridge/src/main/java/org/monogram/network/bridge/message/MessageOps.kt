@@ -368,6 +368,16 @@ interface MessageOps {
         topMsgId: Int = 0,
     ): Outcome<Message> = Outcome.Err("unsupported")
 
+    suspend fun sendSticker(
+        chatId: PeerId,
+        setId: Long,
+        accessHash: Long,
+        documentId: Long,
+        replyToMsgId: Int,
+        topMsgId: Int,
+        randomId: Long,
+    ): Outcome<Message> = Outcome.Err("unsupported")
+
     suspend fun sendReaction(
         chatId: PeerId,
         messageId: Int,

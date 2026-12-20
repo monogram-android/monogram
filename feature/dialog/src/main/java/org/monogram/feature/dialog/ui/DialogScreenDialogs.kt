@@ -114,7 +114,7 @@ internal fun DialogScreenDialogs(
                 ?: message.checklist?.title ?: message.text
         }.orEmpty(),
         replyBody = state.replyTo?.let {
-            it.text ?: replyMediaFallbackLabel(it.mediaKind)
+            state.textTools.translatedPreview(it)?.text ?: it.text ?: replyMediaFallbackLabel(it.mediaKind)
         } ?: if (state.draftReplyId > 0) replyMediaFallbackLabel(null) else null,
         pendingAttach = state.pendingAttach,
         hasFailed = remember(state.messages) { state.messages.any { it.failed } },

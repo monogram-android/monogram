@@ -68,8 +68,8 @@ internal val LocalChatTitleHolder = staticCompositionLocalOf<ChatTitleHolder?> {
 /** The album the tapped cell belongs to, published by the mosaic. */
 internal val LocalAlbumMessages = staticCompositionLocalOf<List<Message>> { emptyList() }
 
-internal val LocalOpenMessageMedia = staticCompositionLocalOf<(Message, List<Message>) -> Unit> {
-    { _, _ -> error("Message media must be hosted by MessageMediaViewerScope") }
+internal val LocalOpenMessageMedia = staticCompositionLocalOf<(Message, List<Message>, Long?) -> Unit> {
+    { _, _, _ -> error("Message media must be hosted by MessageMediaViewerScope") }
 }
 
 internal class ReadReceiptHolder {
@@ -240,7 +240,8 @@ internal fun MessageMediaViewerScope(
             false
         }
     }
-    val open: (Message, List<Message>) -> Unit = { message, albumMessages ->
+    val open: (Message, List<Message>, Long?) -> Unit = { message, albumMessages, positionMs ->
+        if (positionMs != null) session.rememberPosition(messageKey(message), positionMs)
         album = (albumMessages + message).distinctBy { it.id }
         selected = message
     }
@@ -505,7 +506,9 @@ private fun MessageMediaViewer(
                 request.third?.let { repository?.cancelRunning(it) }
             }
         }
-        resolve(album[currentIndex], priority = MediaPriority.USER)
+        val current = album[currentIndex]
+        val priority = if (current.mediaKind == "gif") MediaPriority.GIF_FULLSCREEN else MediaPriority.USER
+        resolve(current, priority = priority)
         window.filter { messageKey(it) != activeId }.forEach {
             resolve(it, priority = MediaPriority.IDLE)
         }

@@ -9,7 +9,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -22,9 +21,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.monogram.core.common.Outcome
 import org.monogram.core.models.PeerId
@@ -35,15 +34,9 @@ import org.monogram.core.ui.loading.MonogramLoading
 import org.monogram.core.ui.loading.MonogramLoadingInlineSize
 import org.monogram.core.ui.mp4File
 import org.monogram.core.ui.webmFile
-import org.monogram.feature.dialog.GifCellPlayer
 import org.monogram.feature.dialog.PanelBucket
-import org.monogram.feature.dialog.PanelTag
-import org.monogram.feature.dialog.PickerPoster
 import org.monogram.feature.dialog.R
-import org.monogram.feature.dialog.gifCellPlayer
-import org.monogram.feature.dialog.panelBucketSide
-import org.monogram.feature.dialog.posterRequestKey
-import org.monogram.feature.dialog.savedGifPoster
+import org.monogram.network.http.GifMediaSource
 import org.monogram.network.http.MediaPriority
 import org.monogram.network.http.MediaRepository
 import org.monogram.network.http.mediaThumbCacheKey
@@ -54,207 +47,139 @@ internal fun SavedGifCell(
     gif: SavedGif,
     mediaRepository: MediaRepository?,
     onClick: () -> Unit,
-    thumbOnly: Boolean = false,
+    modifier: Modifier = Modifier.size(PickerMetrics.GifCell.dp),
     panelLoop: Boolean? = null,
     posterReady: Boolean? = null,
     animationsEnabled: Boolean? = null,
 ) {
     val animationEnabled = animationsEnabled ?: LocalMediaAnimationEnabled.current
-    val (visible, visibilityModifier) = if (panelLoop == null) {
-        rememberViewportVisible("gif:${gif.documentId}")
+    val (viewportVisible, visibilityModifier) = if (posterReady == null) {
+        rememberViewportVisible(gif.cacheKey)
     } else {
-        panelLoop to Modifier
+        posterReady to Modifier
     }
-    val thumbKey = gif.thumbCacheKey ?: mediaThumbCacheKey(gif.cacheKey)
-    val cacheChanges = remember(mediaRepository, gif.cacheKey, thumbKey) {
-        mediaRepository?.cacheGeneration(listOf(gif.cacheKey, thumbKey))
+    val admitPoster = posterReady ?: viewportVisible
+    val play = animationEnabled && (panelLoop ?: viewportVisible)
+    val key = gif.cacheKey
+    val thumbKey = gif.thumbCacheKey ?: mediaThumbCacheKey(key)
+    val cacheChanges = remember(mediaRepository, key, thumbKey) {
+        mediaRepository?.cacheGeneration(listOf(key, thumbKey))
     }
-    val cacheGeneration = cacheChanges?.collectAsState(initial = 0L)?.value ?: 0L
-    var file by remember(gif.documentId) { mutableStateOf<File?>(null) }
-    var fullLoaded by remember(gif.documentId) { mutableStateOf(false) }
-    var failed by remember(gif.documentId) { mutableStateOf(false) }
-    var unavailable by remember(gif.documentId) { mutableStateOf(false) }
-    var retry by remember(gif.documentId) { mutableIntStateOf(0) }
-    var poster by remember(gif.documentId) { mutableStateOf<File?>(null) }
-    val animate = animationEnabled && visible && !thumbOnly
-    val lease = panelLoop ?: animate
-    val admitPoster = posterReady ?: (visible && !thumbOnly)
-
-    LaunchedEffect(cacheGeneration, animate, admitPoster) {
-        val repo = mediaRepository ?: return@LaunchedEffect
-        val full = repo.cachedFile(gif.cacheKey)?.takeIf { it.exists() && it.length() > 0L }
-        if (full != null) {
-            file = full
-            fullLoaded = true
-        } else if (file == null) {
-            repo.cachedFile(thumbKey)?.takeIf { it.exists() && it.length() > 0L }?.let { file = it }
-        }
-        repo.cachedFile(thumbKey)?.takeIf {
-            it.exists() && it.length() > 0L && stillImageFile(it) && !gzipFile(it)
-        }?.let { poster = it }
+    val generation = cacheChanges?.collectAsStateWithLifecycle(initialValue = 0L)?.value ?: 0L
+    var full by remember(mediaRepository, key) { mutableStateOf<File?>(null) }
+    var poster by remember(mediaRepository, thumbKey) { mutableStateOf<File?>(null) }
+    var failed by remember(mediaRepository, key) { mutableStateOf(false) }
+    var streamFailed by remember(mediaRepository, key, gif.size) { mutableStateOf(false) }
+    var retry by remember(mediaRepository, key) { mutableIntStateOf(0) }
+    val priority = if (play) MediaPriority.GIF_GRID_CENTER else MediaPriority.GIF_GRID_EDGE
+    val stream: (() -> GifMediaSource?)? = remember(mediaRepository, gif, streamFailed, priority) {
+        if (gif.size == null || streamFailed || mediaRepository == null) null
+        else ({ mediaRepository.openGifSource(gif, priority) })
     }
-
-    LaunchedEffect(mediaRepository, gif.cacheKey, thumbKey, visible, retry) {
-        val repo = mediaRepository ?: return@LaunchedEffect
-        if (file != null || !visible) return@LaunchedEffect
-        when (val thumb = repo.ensureIndexedMedia(
-            PeerId(gif.documentId), 0, thumbKey,
-            thumb = true, priority = MediaPriority.DEFAULT, mediaKind = "gif",
-        )) {
-            is Outcome.Ok -> if (!fullLoaded) file = thumb.value
-            is Outcome.Err -> if (thumbOnly) failed = true
-        }
-    }
-
-    // Full loading must not wait for an absent or slow Telegram thumbnail.
-    LaunchedEffect(mediaRepository, gif.cacheKey, animate, retry) {
-        val repo = mediaRepository ?: return@LaunchedEffect
-        if (!animate) return@LaunchedEffect
-        failed = false
-        unavailable = false
-        val cached = repo.cachedFile(gif.cacheKey)
-        if (cached != null) {
-            file = cached
-            fullLoaded = true
-            return@LaunchedEffect
-        }
-        repeat(3) { attempt ->
-            when (val result = repo.ensureIndexedMedia(
-                PeerId(gif.documentId), 0, gif.cacheKey,
-                thumb = false, priority = MediaPriority.VISIBLE, mediaKind = "gif",
-            )) {
-                is Outcome.Ok -> {
-                    file = result.value
-                    fullLoaded = true
-                    failed = false
-                    return@LaunchedEffect
-                }
-
-                is Outcome.Err -> {
-                    if (attempt < 2) delay(400L * (attempt + 1))
-                    else failed = true
-                }
+    val format by produceState<GifFileKind?>(null, full) {
+        val file = full
+        value = withContext(Dispatchers.IO) {
+            when {
+                file == null -> null
+                mp4File(file) || gifImageFile(file) -> GifFileKind.Software
+                webmFile(file) -> GifFileKind.Webm
+                gzipFile(file) -> GifFileKind.Tgs
+                stillImageFile(file) -> GifFileKind.Image
+                else -> null
             }
+        }
+    }
+
+    LaunchedEffect(mediaRepository, key, thumbKey, generation) {
+        val repo = mediaRepository ?: return@LaunchedEffect
+        val files = withContext(Dispatchers.IO) { repo.cachedFile(key) to repo.cachedFile(thumbKey) }
+        full = files.first
+        poster = withContext(Dispatchers.IO) { files.second?.takeIf(::stillImageFile) }
+    }
+    LaunchedEffect(mediaRepository, thumbKey, viewportVisible, retry) {
+        if (posterReady != null || !viewportVisible || poster != null) return@LaunchedEffect
+        val repo = mediaRepository ?: return@LaunchedEffect
+        val thumb = repo.ensureIndexedMedia(
+            PeerId(gif.documentId), 0, thumbKey,
+            thumb = gif.thumbCacheKey != key, priority = MediaPriority.THUMB, mediaKind = "gif",
+        )
+        if (thumb is Outcome.Ok) {
+            if (key == thumbKey) full = thumb.value
+            else poster = withContext(Dispatchers.IO) { thumb.value.takeIf(::stillImageFile) }
+        }
+    }
+    LaunchedEffect(mediaRepository, key, admitPoster, stream, retry) {
+        if (!admitPoster || full != null || stream != null || key == thumbKey) return@LaunchedEffect
+        val repo = mediaRepository ?: return@LaunchedEffect
+        failed = false
+        when (val result = repo.ensureIndexedMedia(
+            PeerId(gif.documentId), 0, key,
+            thumb = false, priority = priority, mediaKind = "gif",
+        )) {
+            is Outcome.Ok -> full = result.value
+            is Outcome.Err -> failed = poster == null
         }
     }
 
     Box(
-        modifier = Modifier
-            .size(PickerMetrics.GifCell.dp)
+        modifier = modifier
             .clip(MaterialTheme.shapes.small)
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .then(visibilityModifier)
             .clickable {
-                if (failed) retry++ else onClick()
+                if (failed) {
+                    streamFailed = false
+                    retry++
+                } else onClick()
             },
         contentAlignment = Alignment.Center,
     ) {
-        when {
-            file == null && !unavailable && !failed -> MonogramLoading(size = MonogramLoadingInlineSize)
-
-            failed -> Text(
+        val local = full
+        val image = local?.takeIf { format == GifFileKind.Image } ?: poster
+        if (image != null) {
+            AsyncImage(
+                model = image,
+                contentDescription = stringResource(R.string.dialog_saved_gifs),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else if (failed) {
+            Text(
                 text = stringResource(R.string.dialog_retry_thumb),
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.labelSmall,
             )
+        } else if (local == null) {
+            MonogramLoading(size = MonogramLoadingInlineSize)
         }
-        file?.let { local ->
-            val playableFile =
-                fullLoaded && mediaRepository?.cachedFile(gif.cacheKey)?.let { cached ->
-                    cached.exists() && cached.absolutePath == local.absolutePath
-                } == true
-            val webm = webmFile(local)
-            val gzip = gzipFile(local)
-            var knownAlpha by remember(local.absolutePath) { mutableStateOf<Boolean?>(null) }
-            LaunchedEffect(local.absolutePath, admitPoster, webm) {
-                if (!webm) {
-                    knownAlpha = false
-                    return@LaunchedEffect
-                }
-                if (!admitPoster) return@LaunchedEffect
-                knownAlpha = withContext(Dispatchers.IO) {
-                    sniffStickerTag(local) == PanelTag.WebmAlpha
-                }
-            }
-            val alphaVideo = webm && knownAlpha == true
-            val choice = savedGifPoster(
-                tgs = gzip,
-                webm = webm,
-                knownAlpha = knownAlpha,
-                hasCachedPoster = poster != null,
-                posterIsPng = alphaVideo && pngFile(poster),
-                admitPoster = admitPoster,
+
+        when {
+            format == GifFileKind.Software || (local == null && stream != null) -> PickerVideo(
+                mediaKey = key,
+                file = local,
+                play = play,
+                extractPoster = admitPoster,
+                modifier = Modifier.fillMaxSize(),
+                posterCache = mediaRepository?.gifPosters,
+                stream = stream,
+                onStreamUnavailable = { streamFailed = true },
             )
-            when (gifCellPlayer(webm, mp4File(local), gzip, playableFile, lease)) {
-                GifCellPlayer.Video -> VideoPlayer(
-                    file = local,
-                    isGif = true,
-                    durationSeconds = null,
-                    compact = true,
-                    active = true,
-                    onClick = onClick,
-                    modifier = Modifier.fillMaxSize(),
-                )
 
-                GifCellPlayer.Tgs -> {
-                    val bytes by produceState<ByteArray?>(initialValue = null, local) {
-                        value = withContext(Dispatchers.IO) {
-                            runCatching { local.readBytes() }.getOrNull()
-                        }
-                    }
-                    if (bytes != null) {
-                        StickerPlayer(
-                            lottieBytes = bytes!!,
-                            modifier = Modifier.fillMaxSize(),
-                            displaySize = PickerMetrics.GifCell.dp,
-                            active = true,
-                        )
-                    }
-                }
-
-                GifCellPlayer.Still -> {
-                    val posterSide = panelBucketSide(PanelBucket.KeyboardSticker)
-                    if ((choice == PickerPoster.CachedTransparent || choice == PickerPoster.CachedStill) && poster != null) {
-                        AsyncImage(
-                            model = poster,
-                            contentDescription = stringResource(R.string.dialog_saved_gifs),
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Fit,
-                        )
-                    }
-                    if (!gzip && !alphaVideo) {
-                        VideoStill(
-                            file = local,
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Fit,
-                            maxSizePx = posterSide,
-                            extract = choice == PickerPoster.ColdStill,
-                            requestKey = posterRequestKey("gif:${gif.documentId}", posterSide),
-                        )
-                    }
-                }
-
-                GifCellPlayer.Image -> if (stillImageFile(local) && !gzip) {
-                    AsyncImage(
-                        model = local,
-                        contentDescription = stringResource(R.string.dialog_saved_gifs),
+            local != null && (format == GifFileKind.Webm || format == GifFileKind.Tgs) -> {
+                val webm = format == GifFileKind.Webm
+                if (LocalPanelPool.current != null) {
+                    PanelPooledGlyph(
+                        documentId = gif.documentId,
+                        file = local,
+                        playback = PanelCellPlayback(webm && play, !webm && play, PanelBucket.KeyboardSticker, admitPoster),
                         modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Fit,
                     )
+                } else if (webm && play) {
+                    VpxStickerPlayer(local, active = true, modifier = Modifier.fillMaxSize(), extractFallback = false)
                 }
             }
         }
     }
 }
 
-private fun missingThumb(message: String): Boolean {
-    val text = message.lowercase()
-    return text.contains("no downloadable thumb") || text.contains("file_id_invalid") || text.contains(
-        "provided file id is invalid"
-    )
-}
-
-private fun deferredThumb(message: String): Boolean {
-    val text = message.lowercase()
-    return text == "media deferred" || text.contains("file_migrate") || text.contains("stored in dc")
-}
+private enum class GifFileKind { Software, Webm, Tgs, Image }

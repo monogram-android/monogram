@@ -28,6 +28,7 @@ import org.monogram.core.ui.components.LocalMediaAnimationEnabled
 import org.monogram.core.ui.components.argbFrameBitmap
 import org.monogram.feature.dialog.PanelFrameClip
 import org.monogram.feature.dialog.PanelTag
+import org.monogram.feature.dialog.panelFrameLimit
 import org.monogram.feature.dialog.scaleRgba
 import org.monogram.feature.dialog.scaledSize
 import org.monogram.feature.dialog.webmHasAlpha
@@ -54,6 +55,10 @@ internal interface VpxHandleOwner {
     fun destroy(handle: Long)
     fun decode(handle: Long, packet: ByteArray): VpxDecodedFrame?
     fun decodeAlpha(handle: Long, packet: ByteArray): VpxDecodedAlpha?
+    fun decode(handle: Long, packet: ByteArray, maxSide: Int): VpxDecodedFrame? =
+        decode(handle, packet)
+    fun decodeAlpha(handle: Long, packet: ByteArray, maxSide: Int): VpxDecodedAlpha? =
+        decodeAlpha(handle, packet)
 }
 
 internal object NativeVpxHandleOwner : VpxHandleOwner {
@@ -61,13 +66,19 @@ internal object NativeVpxHandleOwner : VpxHandleOwner {
 
     override fun destroy(handle: Long) = VpxNative.destroy(handle)
 
-    override fun decode(handle: Long, packet: ByteArray): VpxDecodedFrame? {
-        val frame = VpxNative.decode(handle, packet) ?: return null
+    override fun decode(handle: Long, packet: ByteArray): VpxDecodedFrame? =
+        decode(handle, packet, 512)
+
+    override fun decode(handle: Long, packet: ByteArray, maxSide: Int): VpxDecodedFrame? {
+        val frame = VpxNative.decode(handle, packet, maxSide) ?: return null
         return VpxDecodedFrame(frame.width.toInt(), frame.height.toInt(), frame.rgba)
     }
 
-    override fun decodeAlpha(handle: Long, packet: ByteArray): VpxDecodedAlpha? {
-        val mask = VpxNative.decodeAlpha(handle, packet) ?: return null
+    override fun decodeAlpha(handle: Long, packet: ByteArray): VpxDecodedAlpha? =
+        decodeAlpha(handle, packet, 512)
+
+    override fun decodeAlpha(handle: Long, packet: ByteArray, maxSide: Int): VpxDecodedAlpha? {
+        val mask = VpxNative.decodeAlpha(handle, packet, maxSide) ?: return null
         return VpxDecodedAlpha(mask.width.toInt(), mask.height.toInt(), mask.alpha)
     }
 }
@@ -152,6 +163,7 @@ internal fun VpxStickerPlayer(
     active: Boolean = true,
     fallback: (@Composable () -> Unit)? = null,
     decodeStill: Boolean = false,
+    extractFallback: Boolean = true,
 ) {
     val animationEnabled = LocalMediaAnimationEnabled.current
     val playable = active && animationEnabled
@@ -175,6 +187,7 @@ internal fun VpxStickerPlayer(
                 file = file,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Fit,
+                extract = extractFallback,
                 fallback = fallback,
             )
         }
@@ -211,7 +224,7 @@ internal suspend fun decodePanelVpx(
     maxFrames: Int = 1,
     owner: VpxHandleOwner = NativeVpxHandleOwner,
 ): PanelFrameClip? {
-    val limit = maxFrames.coerceIn(1, 16)
+    val limit = maxFrames.coerceIn(1, panelFrameLimit(looping = true))
     return if (alpha) decodeAlphaPanel(file, maxSide, limit, owner) else decodeColorPanel(
         file,
         maxSide,
@@ -242,9 +255,9 @@ private suspend fun decodeAlphaPanel(
                     sourceEnded = false
                     break
                 }
-                val color = decodeColorFrame(owner, colorHandle, sample.color) ?: continue
+                val color = decodeColorFrame(owner, colorHandle, sample.color, maxSide) ?: continue
                 if (color.rgba.isEmpty() || color.width == 0 || color.height == 0) continue
-                val mask = sample.alpha?.let { decodeAlphaFrame(owner, alphaHandle, it) }
+                val mask = sample.alpha?.let { decodeAlphaFrame(owner, alphaHandle, it, maxSide) }
                 val pixels = color.width * color.height
                 if (mask != null && (mask.width != color.width || mask.height != color.height || mask.alpha.size != pixels)) {
                     continue
@@ -319,7 +332,7 @@ private suspend fun decodeColorPanel(
                         val bytes = ByteArray(size)
                         packet.position(0)
                         packet.get(bytes)
-                        val frame = decodeColorFrame(owner, handle, bytes)
+                        val frame = decodeColorFrame(owner, handle, bytes, maxSide)
                         if (frame == null || frame.rgba.isEmpty() || frame.width == 0 || frame.height == 0) {
                             badPackets++
                             if (badPackets >= 120) break
@@ -495,8 +508,9 @@ private fun decodeColorFrame(
     owner: VpxHandleOwner,
     handle: Long,
     packet: ByteArray,
+    maxSide: Int? = null,
 ): VpxDecodedFrame? = try {
-    owner.decode(handle, packet)
+    if (maxSide == null) owner.decode(handle, packet) else owner.decode(handle, packet, maxSide)
 } catch (cancelled: CancellationException) {
     throw cancelled
 } catch (_: Exception) {
@@ -507,8 +521,9 @@ private fun decodeAlphaFrame(
     owner: VpxHandleOwner,
     handle: Long,
     packet: ByteArray,
+    maxSide: Int? = null,
 ): VpxDecodedAlpha? = try {
-    owner.decodeAlpha(handle, packet)
+    if (maxSide == null) owner.decodeAlpha(handle, packet) else owner.decodeAlpha(handle, packet, maxSide)
 } catch (cancelled: CancellationException) {
     throw cancelled
 } catch (_: Exception) {

@@ -1155,6 +1155,18 @@ interface MtprotoNative {
     ): MessageDto = throw MtprotoException.Message("saved gifs requires native rebuild")
 
     @Throws(MtprotoException::class)
+    fun sendSticker(
+        handle: Long,
+        chatId: Long,
+        setId: Long,
+        accessHash: Long,
+        documentId: Long,
+        replyToMsgId: Int,
+        topMsgId: Int,
+        randomId: Long,
+    ): MessageDto = throw MtprotoException.Message("sending stickers requires native rebuild")
+
+    @Throws(MtprotoException::class)
     fun sendReaction(
         handle: Long,
         chatId: Long,

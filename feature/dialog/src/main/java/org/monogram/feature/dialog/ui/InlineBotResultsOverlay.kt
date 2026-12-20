@@ -294,12 +294,11 @@ private fun InlineResultThumb(
         lookupId != null && !cacheKey.isNullOrBlank() -> SavedGifCell(
             gif = SavedGif(
                 documentId = lookupId,
-                cacheKey = cacheKey,
+                cacheKey = if (item.kind == "gif" && item.documentId != null) "doc:$lookupId" else cacheKey,
                 thumbCacheKey = cacheKey,
             ),
             mediaRepository = mediaRepository,
             onClick = onClick,
-            thumbOnly = false,
         )
         else -> Box(
             modifier = Modifier

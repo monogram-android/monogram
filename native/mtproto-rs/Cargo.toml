@@ -41,6 +41,7 @@ uniffi = { version = "0.32", features = ["build"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { version = "0.22", default-features = false }
+openh264 = "0.9.10"
 rustls-platform-verifier = "0.7"
 
 [[bin]]

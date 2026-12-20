@@ -63,6 +63,11 @@ sealed interface TextToolsAction {
         val ids: Set<Int>,
     ) : TextToolsAction
 
+    data class VisiblePreviews(
+        val ids: Set<Int>,
+        val pinnedList: Boolean = false,
+    ) : TextToolsAction
+
     data class DismissTranslation(
         val id: Int,
     ) : TextToolsAction
@@ -195,6 +200,7 @@ data class DialogTextToolsState(
     val peerSaving: Boolean = false,
     val peerError: TelegramError? = null,
     val translations: Map<Int, InlineTranslation> = emptyMap(),
+    val replyTranslations: Map<TextToolText, TextToolText> = emptyMap(),
     val messageResult: TextToolMessageResult? = null,
     val composer: AiComposerState? = null,
     val undo: AiComposerUndo? = null,
@@ -209,6 +215,30 @@ data class DialogTextToolsState(
     val canTranslateManually get() = providerConfigured && manualEnabled && availability?.manualTranslation == true
     val showChatTranslation
         get() = chatEnabledPreference && availability?.chatTranslation == true && availability.peerLookupError == null && availability.peerTranslationsDisabled.not()
+
+    internal fun translatedPreview(message: Message): TextToolText? {
+        val translation = translations[message.id.id] ?: return null
+        val source = translation.source
+        if (translation.summary || translation.loading || translation.error != null ||
+            (!translation.manual && (!chatEnabled || !showChatTranslation)) ||
+            source.id != message.id || source.text != message.text || source.entities != message.entities ||
+            source.fileName != message.fileName
+        ) return null
+        return (translation.poll?.question ?: translation.result)?.takeIf { it.text.isNotBlank() }
+    }
+}
+
+internal fun Message.replyQuoteText(): TextToolText? =
+    replyQuote?.takeIf { it.isNotBlank() }?.let { TextToolText(it, replyQuoteEntities) }
+
+private val terminalPunctuation = Regex("[.!?…。！？｡؟۔।॥][\\p{Pe}\\p{Pf}\"']*$")
+
+internal fun TextToolText.withSourceEnding(source: String): TextToolText {
+    val end = text.trimEnd().length
+    if (end <= 1 || text[end - 1] !in ".。｡" || text[end - 2] in ".。｡…" ||
+        terminalPunctuation.containsMatchIn(source.trimEnd())
+    ) return this
+    return slice(0, end - 1)
 }
 
 internal fun DialogTextToolsState.manualTranslationError(message: Message): TelegramError? =

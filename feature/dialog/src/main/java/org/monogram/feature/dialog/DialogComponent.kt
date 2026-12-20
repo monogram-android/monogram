@@ -41,14 +41,13 @@ import org.monogram.core.models.Message
 import org.monogram.core.models.MessageId
 import org.monogram.core.models.MessageSendOptions
 import org.monogram.core.models.PeerId
+import org.monogram.core.models.StickerPack
 import org.monogram.core.models.TextEntity
 import org.monogram.core.models.UploadItem
 import org.monogram.core.models.canForwardFrom
 import org.monogram.core.models.prepareComposerText
 import org.monogram.core.models.remapTextEntities
 import org.monogram.core.ui.DownloadSettings
-import org.monogram.core.ui.gzipFile
-import org.monogram.core.ui.webmFile
 import org.monogram.feature.dialog.DialogStore.Intent.ImportContact
 import org.monogram.feature.dialog.DialogStore.Intent.LoadContactImport
 import org.monogram.feature.dialog.store.filterComposerPayload
@@ -371,12 +370,9 @@ class DialogComponent(
         visibleIds: Set<Long>,
         idle: Boolean,
     ) {
-        preloadScope.launch {
-            val items = PickerMediaPreload.documents(documentIds).map { item ->
-                item.copy(kind = pickerDocKind(mediaRepository?.cachedFile(item.cacheKey)))
-            }
-            pickerPreloader.onPlan(PickerMediaPreload.plan(items, visibleIds, idle = idle))
-        }
+        pickerPreloader.onPlan(
+            PickerMediaPreload.plan(PickerMediaPreload.documents(documentIds), visibleIds, idle = idle),
+        )
     }
 
     fun onPickerGifsVisible(
@@ -390,15 +386,6 @@ class DialogComponent(
     }
 
     fun onPickerClosed() = pickerPreloader.close()
-
-    private fun pickerDocKind(file: java.io.File?): PickerMediaPreload.DocKind {
-        if (file == null || !file.isFile || file.length() <= 0L) return PickerMediaPreload.DocKind.Unknown
-        return when {
-            webmFile(file) -> PickerMediaPreload.DocKind.Webm
-            gzipFile(file) -> PickerMediaPreload.DocKind.Tgs
-            else -> PickerMediaPreload.DocKind.Webp
-        }
-    }
 
     fun onRefresh() = store.accept(DialogStore.Intent.Refresh)
 
@@ -587,6 +574,9 @@ class DialogComponent(
     fun onToggleGifPicker() = store.accept(DialogStore.Intent.ToggleGifPicker)
 
     fun onSendSavedGif(documentId: Long) = store.accept(DialogStore.Intent.SendSavedGif(documentId))
+
+    fun onSendSticker(pack: StickerPack, documentId: Long) =
+        store.accept(DialogStore.Intent.SendSticker(pack, documentId))
 
     fun onReact(
         messageId: Int,

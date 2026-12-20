@@ -1728,6 +1728,28 @@ pub fn send_saved_gif(
 }
 
 #[uniffi::export]
+pub fn send_sticker(
+    handle: u64,
+    chat_id: i64,
+    set_id: i64,
+    access_hash: i64,
+    document_id: i64,
+    reply_to_msg_id: i32,
+    top_msg_id: i32,
+    random_id: i64,
+) -> Result<MessageDto, MtprotoError> {
+    mono_proto_client::extras::send_sticker_with_random_id(
+        handle,
+        chat_id,
+        (set_id, access_hash),
+        document_id,
+        reply_to_msg_id,
+        top_msg_id,
+        random_id,
+    )
+}
+
+#[uniffi::export]
 pub fn send_reaction(
     handle: u64,
     chat_id: i64,
@@ -1801,6 +1823,24 @@ pub fn destroy_vpx_decoder(handle: u64) {
 #[uniffi::export]
 pub fn decode_vpx_packet(handle: u64, data: Vec<u8>) -> Result<Option<VpxFrame>, MtprotoError> {
     vpx::decode_vpx_packet(handle, data)
+}
+
+#[uniffi::export]
+pub fn decode_vpx_packet_sized(
+    handle: u64,
+    data: Vec<u8>,
+    max_side: u32,
+) -> Result<Option<VpxFrame>, MtprotoError> {
+    vpx::decode_vpx_packet_sized(handle, data, max_side)
+}
+
+#[uniffi::export]
+pub fn decode_vpx_alpha_packet_sized(
+    handle: u64,
+    data: Vec<u8>,
+    max_side: u32,
+) -> Result<Option<VpxAlphaFrame>, MtprotoError> {
+    vpx::decode_vpx_alpha_packet_sized(handle, data, max_side)
 }
 
 #[uniffi::export]

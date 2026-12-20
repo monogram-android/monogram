@@ -10,6 +10,9 @@ mod dto;
 mod error;
 mod ffi;
 mod lottie;
+#[cfg(target_os = "android")]
+#[allow(unsafe_code)]
+mod picker_video;
 mod qr;
 mod text_tools;
 #[allow(unsafe_code)]

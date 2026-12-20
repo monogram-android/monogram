@@ -1,4 +1,5 @@
 -keep class com.sun.jna.** { *; }
 -keep class * implements com.sun.jna.** { *; }
--keep class uniffi.monogram_markup.** { *; }
+-keep class uniffi.monogram_markup.** extends com.sun.jna.Structure { *; }
+-keepclassmembers class uniffi.monogram_markup.** { native <methods>; }
 -dontwarn java.awt.**

@@ -27,7 +27,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,6 +37,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuDropdownProvider
@@ -94,14 +94,19 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ScrollAxisRange
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.verticalScrollAxisRange
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -126,6 +131,7 @@ import org.monogram.feature.dialog.readOnlyBarAction
 import java.io.File
 import java.net.URI
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @OptIn(
     ExperimentalMaterial3Api::class,
@@ -355,6 +361,7 @@ internal fun DialogWriteBar(
             }
             val leftAction = appearance.leftComposerAction
             val rightAction = appearance.rightComposerAction
+            val writingTools = onWritingTools?.takeIf { appearance.showAiWritingButton }
             ChatComposerLayout(
                 style = appearance.composerStyle,
                 leftAction = leftAction,
@@ -395,51 +402,89 @@ internal fun DialogWriteBar(
                 sendMenu = sendMenu,
                 onSendLongClick = onSendLongClick,
                 sendOptionsDescription = stringResource(R.string.dialog_send_options),
+                draftText = composer.text,
+                trailingAction = if (writingTools == null) null else {
+                    {
+                        IconButton(
+                            onClick = writingTools,
+                            enabled = !sending,
+                            colors = IconButtonDefaults.iconButtonColors(contentColor = scheme.primary),
+                            modifier = Modifier.size(40.dp).clip(CircleShape),
+                        ) {
+                            Icon(
+                                Icons.Outlined.AutoAwesome,
+                                stringResource(R.string.dialog_tools_ai),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                },
+                topTrailing = if (onOpenEditor == null) null else {
+                    {
+                        IconButton(
+                            onClick = onOpenEditor,
+                            colors = IconButtonDefaults.iconButtonColors(contentColor = scheme.onSurfaceVariant),
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.OpenInFull,
+                                stringResource(R.string.dialog_editor_open),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                },
             ) {
-                BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
-                    val writingTools = onWritingTools?.takeIf {
-                        appearance.showAiWritingButton && composer.text.isNotBlank() && !sending
-                    }
+                val fieldStyle = MaterialTheme.typography.bodyLarge.copy(
+                    color = scheme.onSurface,
+                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    lineHeightStyle = LineHeightStyle(
+                        alignment = LineHeightStyle.Alignment.Center,
+                        trim = LineHeightStyle.Trim.None,
+                    ),
+                )
+                val lineHeight = with(LocalDensity.current) { fieldStyle.lineHeight.toDp() }
+                val verticalPadding = ((48.dp - lineHeight) / 2).coerceIn(8.dp, 14.dp)
+                Box(
+                    Modifier.fillMaxWidth().padding(vertical = verticalPadding),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
                     val measurer = rememberTextMeasurer()
-                    val fieldStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface)
-                    val writingToolsWidth = if (writingTools == null) 0.dp else 48.dp
-                    val widthWithoutExpand = with(LocalDensity.current) {
-                        (constraints.maxWidth - writingToolsWidth.roundToPx() - 2.dp.roundToPx() - 12.dp.roundToPx())
-                            .coerceAtLeast(1)
-                    }
-                    // Measure without Expand so its own width cannot keep it visible after text is deleted.
-                    val draftWraps = onOpenEditor != null && composer.text.isNotBlank() && measurer.measure(
-                        text = composer.text,
-                        style = fieldStyle,
-                        maxLines = 2,
-                        constraints = Constraints(maxWidth = widthWithoutExpand),
-                    ).lineCount > 1
-                    val expandEditor = onOpenEditor?.takeIf {
-                        draftWraps || (composer.text.isNotBlank() && (
-                            draftHasEntities || (markdownAvailable && (draftHasMarkdown || draftFormatting))
-                        ))
-                    }
-                    val dockActions = draftWraps && writingTools != null && maxWidth < 320.dp
-                    val trailingWidth = if (dockActions) 0.dp else {
-                        writingToolsWidth + if (expandEditor == null) 0.dp else 48.dp
-                    }
                     if (composer.text.isEmpty()) {
                         Text(
                             text = hint ?: stringResource(R.string.dialog_message_hint),
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = fieldStyle,
                             color = scheme.onSurfaceVariant,
-                            modifier = Modifier.padding(
-                                start = 2.dp,
-                                end = 12.dp,
-                                top = 12.dp,
-                                bottom = 12.dp,
-                            ),
                         )
                     }
                     val textFieldState = rememberTextFieldState(
                         initialText = composer.text,
                         initialSelection = composer.selection,
                     )
+                    val textScroll = rememberScrollState()
+                    var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+                    LaunchedEffect(textScroll, textFieldState) {
+                        snapshotFlow {
+                            val scroll = textScroll.value
+                            val layout = textLayout
+                            if (layout == null || textScroll.isScrollInProgress || scroll == 0 || scroll == textScroll.maxValue) {
+                                scroll
+                            } else {
+                                // Keep the viewport on a whole line after scrolling without losing the visible caret.
+                                val topLine = layout.getLineForVerticalPosition(scroll.toFloat())
+                                val lineStart = layout.getLineTop(topLine).roundToInt()
+                                val lineEnd = layout.getLineBottom(topLine).roundToInt().coerceAtMost(textScroll.maxValue)
+                                val cursor = layout.getCursorRect(textFieldState.selection.end.coerceIn(0, layout.layoutInput.text.length))
+                                val viewport = textScroll.viewportSize
+                                val cursorVisible = cursor.bottom > scroll && cursor.top < scroll + viewport
+                                listOf(lineStart, lineEnd)
+                                    .filter { !cursorVisible || (cursor.bottom > it && cursor.top < it + viewport) }
+                                    .minByOrNull { abs(it - scroll) } ?: scroll
+                            }
+                        }.collect { target ->
+                            if (!textScroll.isScrollInProgress && textScroll.value != target) textScroll.scrollTo(target)
+                        }
+                    }
                     val latestComposer by rememberUpdatedState(composer)
                     val publishedEdits = remember { mutableListOf<TextFieldValue>() }
                     val latestComposerChange by rememberUpdatedState(onComposerChange)
@@ -530,20 +575,17 @@ internal fun DialogWriteBar(
                         LocalTextContextMenuToolbarProvider provides textContextMenu,
                         LocalTextContextMenuDropdownProvider provides textContextMenu,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(
-                                    start = 2.dp,
-                                    end = 12.dp + trailingWidth,
-                                    top = if (dockActions) 8.dp else 12.dp,
-                                    bottom = if (dockActions) 48.dp else 12.dp,
-                                ),
-                        ) {
+                        Box(Modifier.fillMaxWidth()) {
                             BasicTextField(
                                 state = textFieldState,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .semantics {
+                                        verticalScrollAxisRange = ScrollAxisRange(
+                                            value = { textScroll.value.toFloat() },
+                                            maxValue = { textScroll.maxValue.toFloat() },
+                                        )
+                                    }
                                     .focusRequester(composerFocus)
                                     .closePanelOnTap(panelOpen) {
                                         closePanel.value()
@@ -567,8 +609,12 @@ internal fun DialogWriteBar(
                                 outputTransformation = null,
                                 textStyle = fieldStyle,
                                 cursorBrush = SolidColor(scheme.primary),
-                                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
-                                onTextLayout = { layout -> layout()?.let { onLineCount(it.lineCount) } },
+                                scrollState = textScroll,
+                                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
+                                onTextLayout = { layout ->
+                                    textLayout = layout()
+                                    textLayout?.let { onLineCount(it.lineCount) }
+                                },
                                 keyboardOptions = KeyboardOptions(
                                     capitalization = KeyboardCapitalization.Sentences,
                                     keyboardType = KeyboardType.Text,
@@ -602,30 +648,6 @@ internal fun DialogWriteBar(
                                             fallback = "🙂",
                                             size = 20.dp,
                                             compact = true,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (expandEditor != null || writingTools != null) {
-                        Row(Modifier.align(Alignment.BottomEnd)) {
-                            if (expandEditor != null) {
-                                IconButton(onClick = expandEditor, modifier = Modifier.size(48.dp)) {
-                                    Icon(
-                                        Icons.Outlined.OpenInFull,
-                                        stringResource(R.string.dialog_editor_open),
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
-                            if (writingTools != null) {
-                                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                                    FilledTonalIconButton(onClick = writingTools, modifier = Modifier.size(40.dp)) {
-                                        Icon(
-                                            Icons.Outlined.AutoAwesome,
-                                            stringResource(R.string.dialog_tools_ai),
-                                            modifier = Modifier.size(20.dp),
                                         )
                                     }
                                 }

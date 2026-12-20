@@ -1,5 +1,8 @@
 package org.monogram.mtproto
 
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.util.Base64
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -11,8 +14,58 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.monogram_mtproto.CloudDraft
 import uniffi.monogram_mtproto.MtprotoException
+import java.nio.ByteBuffer
 
 class NativeApiContractTest {
+    @Test
+    fun pickerVpxScalesColorAndAlphaBeforeCopyingThemToKotlin() {
+        val packet = Base64.decode(
+            "gkmDQgAB8AH2ADgkHBhKAAAwYAAAJ7///iIj/////MNX/////qOwAA==",
+            Base64.DEFAULT,
+        )
+        val colorHandle = VpxNative.create()
+        val alphaHandle = VpxNative.create()
+        try {
+            val color = requireNotNull(VpxNative.decode(colorHandle, packet, 16))
+            val alpha = requireNotNull(VpxNative.decodeAlpha(alphaHandle, packet, 16))
+            assertEquals(16u, color.width)
+            assertEquals(16u, color.height)
+            assertEquals(16 * 16 * 4, color.rgba.size)
+            assertEquals(color.width, alpha.width)
+            assertEquals(color.height, alpha.height)
+            assertEquals(16 * 16, alpha.alpha.size)
+        } finally {
+            VpxNative.destroy(colorHandle)
+            VpxNative.destroy(alphaHandle)
+        }
+    }
+
+    @Test
+    fun pickerH264DecodesAndScalesIntoTheSuppliedBitmap() {
+        val redFrame = Base64.decode(
+            "AAAAAWdCwArclsBEAAADAAQAAAMACjxIngAAAAFozg8sgAAAAWWIhAS8RigACovHAAEo2OAAL60nXXg=",
+            Base64.DEFAULT,
+        )
+        val packet = ByteBuffer.allocateDirect(redFrame.size).apply { put(redFrame) }
+        for (config in listOf(Bitmap.Config.ARGB_8888, Bitmap.Config.RGB_565)) {
+            val bitmap = Bitmap.createBitmap(16, 16, config)
+            val handle = PickerH264.open()
+            assertTrue(handle != 0L)
+            try {
+                assertEquals(1, PickerH264.decode(handle, packet, redFrame.size, bitmap))
+                val pixel = bitmap.getPixel(8, 8)
+                assertTrue(Color.red(pixel) > 220)
+                assertTrue(Color.green(pixel) < 30)
+                assertTrue(Color.blue(pixel) < 30)
+                assertEquals(255, Color.alpha(pixel))
+                assertEquals(1, PickerH264.decode(handle, packet, redFrame.size, null))
+            } finally {
+                PickerH264.destroy(handle)
+                bitmap.recycle()
+            }
+        }
+    }
+
     @Test
     fun rebuiltLibrarySmokeTestCoversGeneratedBindingAndLifecycle() {
         val native = MtprotoNativeLoader.loadOrStub()
@@ -93,6 +146,7 @@ class NativeApiContractTest {
                 { native.replaceUploadedMedia(0L, 7L, 37, "fixture", upload.copy(caption = "")) },
                 { native.sendUploadedMedia(0L, 7L, upload) },
                 { native.sendUploadedAlbum(0L, 7L, listOf(upload)) },
+                { native.sendSticker(0L, 7L, 27L, 82L, 19L, 37, 11, 123L) },
                 {
                     native.sendUploadedMediaWithOptions(
                         0L,

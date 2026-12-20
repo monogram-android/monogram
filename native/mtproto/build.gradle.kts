@@ -1,3 +1,4 @@
+import java.nio.file.Files
 import java.util.Properties
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
@@ -140,9 +141,8 @@ val buildNativeMtproto =
         inputs.dir(rustCrate.dir("src"))
         fingerprintCargoConfigAndRuntime()
         inputs.property("abis", abis)
-        outputs.files(
-            abis.map { jniLibs.file("$it/libmonogram_mtproto.so") },
-        )
+        inputs.file(File(ndk, "source.properties"))
+        outputs.files(abis.map { jniLibs.file("$it/libmonogram_mtproto.so") })
         enabled = !skipNativeBuild.get()
         doLast {
             val pool = Executors.newFixedThreadPool(abis.size)
@@ -151,7 +151,10 @@ val buildNativeMtproto =
             abis.forEach { abi ->
                 pool.execute {
                     try {
-                        val args = mutableListOf("cargo", "ndk", "-t", abi, "-o", outDir.absolutePath, "build", "--release")
+                        val args = listOf(
+                            "cargo", "ndk", "--platform", "24", "-t", abi,
+                            "-o", outDir.absolutePath, "build", "--release",
+                        )
                         val cmd = if (win) listOf("cmd", "/c") + args else args
                         val pb = ProcessBuilder(cmd)
                         pb.directory(crateDir)
@@ -160,12 +163,17 @@ val buildNativeMtproto =
                         pb.environment()["ANDROID_SDK_ROOT"] = sdk
                         pb.environment()["PATH"] = pathEnv
                         pb.environment()["CARGO_BUILD_JOBS"] = jobs.toString()
+                        pb.environment()["CXXSTDLIB"] = "c++_static"
                         val proc = pb.start()
                         proc.inputStream.bufferedReader().forEachLine { line ->
                             logger.lifecycle("[$abi] $line")
                         }
                         val code = proc.waitFor()
-                        if (code != 0) errors.add("$abi failed with $code")
+                        if (code == 0) {
+                            Files.deleteIfExists(outDir.resolve("$abi/libc++_shared.so").toPath())
+                        } else {
+                            errors.add("$abi failed with $code")
+                        }
                     } catch (e: Exception) {
                         errors.add("$abi: ${e.message}")
                     } finally {

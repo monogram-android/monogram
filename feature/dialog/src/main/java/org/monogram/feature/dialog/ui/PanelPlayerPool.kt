@@ -1,5 +1,9 @@
 package org.monogram.feature.dialog.ui
 
+import android.app.ActivityManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.os.Process
 import android.provider.Settings
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
@@ -7,24 +11,31 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
+import coil.compose.AsyncImage
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.Executors
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -35,6 +46,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.monogram.core.ui.components.LocalMediaAnimationEnabled
 import org.monogram.core.ui.components.argbFrameBitmap
+import org.monogram.core.ui.components.writeArgbFrame
+import org.monogram.feature.dialog.CachedPanelFrames
 import org.monogram.feature.dialog.PanelBucket
 import org.monogram.feature.dialog.PanelBudgetLedger
 import org.monogram.feature.dialog.PanelFrameCache
@@ -45,22 +58,30 @@ import org.monogram.feature.dialog.animationScaleAllowsPlayback
 import org.monogram.feature.dialog.panelAdmitsWork
 import org.monogram.feature.dialog.panelBucketForSide
 import org.monogram.feature.dialog.panelBucketSide
-import org.monogram.feature.dialog.panelClipMayLoop
 import org.monogram.feature.dialog.panelFrameLimit
-import org.monogram.feature.dialog.panelNeedsNativeDecoder
 import org.monogram.feature.dialog.scaleRgba
 import org.monogram.feature.dialog.scaledSize
-import java.io.File
-import java.util.UUID
-import kotlin.coroutines.coroutineContext
-import kotlin.math.roundToInt
 
 internal val PanelDecodeDispatcher: CoroutineDispatcher =
-    Dispatchers.Default.limitedParallelism(1)
+    Executors.newFixedThreadPool((Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)) { task ->
+        Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            task.run()
+        }, "monogram-picker-decoder").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+
+internal fun pickerFrameIntervalMs(context: Context): Long =
+    if (context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true) 42L else 33L
+
+internal interface PanelFrameBuffer {
+    val image: ImageBitmap
+    fun write(rgba: ByteArray): Boolean
+}
 
 internal interface PanelFrameBitmaps {
     fun decode(rgba: ByteArray, width: Int, height: Int): ImageBitmap?
     fun recycle(image: ImageBitmap)
+    fun buffer(width: Int, height: Int): PanelFrameBuffer? = null
 }
 
 internal object AndroidPanelFrameBitmaps : PanelFrameBitmaps {
@@ -70,6 +91,13 @@ internal object AndroidPanelFrameBitmaps : PanelFrameBitmaps {
     override fun recycle(image: ImageBitmap) {
         val bitmap = image.asAndroidBitmap()
         if (!bitmap.isRecycled) bitmap.recycle()
+    }
+
+    override fun buffer(width: Int, height: Int): PanelFrameBuffer = object : PanelFrameBuffer {
+        private val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        private val scratch = IntArray(width * height)
+        override val image = bitmap.asImageBitmap()
+        override fun write(rgba: ByteArray): Boolean = writeArgbFrame(bitmap, rgba, scratch)
     }
 }
 
@@ -85,7 +113,8 @@ internal val LocalPanelPool = staticCompositionLocalOf<PanelPlayerPool?> { null 
 
 internal class PanelPlayerPool(
     private val cacheDir: File,
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    private val minIntervalMs: Long = 33L,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + AndroidUiDispatcher.Main),
     private val ledger: PanelBudgetLedger = PanelBudgetLedger(),
     private val decodeDispatcher: CoroutineDispatcher = PanelDecodeDispatcher,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -107,20 +136,19 @@ internal class PanelPlayerPool(
 
     private class Doc {
         val shown = mutableStateOf<ImageBitmap?>(null)
-        val hasFrame = mutableStateOf(false)
         var tag: PanelTag = PanelTag.Webp
         var job: Job? = null
         var generation: Long = 0
-        var delayMs: Int = 33
         var posterOnly: Boolean = false
         var reservedTicket: Int? = null
         var reservedGeneration: Long = -1
-        val gate = Mutex()
     }
 
     private val views = HashMap<String, View>()
     private val docs = HashMap<Long, Doc>()
     private val decodeGate = Mutex()
+    private val posters = LinkedHashMap<String, ImageBitmap>(16, 0.75f, true)
+    private var posterBytes = 0L
 
     fun bind(
         viewId: String,
@@ -164,13 +192,12 @@ internal class PanelPlayerPool(
         sync(view.documentId)
     }
 
-    fun hasFrame(documentId: Long): State<Boolean> =
-        docs.getOrPut(documentId) { Doc() }.hasFrame
-
     fun frame(documentId: Long): ImageBitmap? = docs[documentId]?.shown?.value
 
     fun close() {
         clear()
+        posters.clear()
+        posterBytes = 0
         scope.cancel()
     }
 
@@ -201,7 +228,8 @@ internal class PanelPlayerPool(
         val admitNative = wanted(related, doc.tag)
         if (!admitNative) {
             if (doc.job?.isActive == true && !doc.posterOnly) cancelDoc(documentId, doc)
-            if (doc.shown.value != null || (doc.job?.isActive == true && doc.posterOnly)) return
+            if (doc.job?.isActive == true && doc.posterOnly) return
+            if (doc.shown.value != null) return
             start(documentId, doc, related, allowNative = false)
             return
         }
@@ -251,14 +279,12 @@ internal class PanelPlayerPool(
         else -> related.any { it.vpxLoop || it.tgsLoop || it.decode }
     }
 
-    private fun looping(documentId: Long, tag: PanelTag): Boolean {
-        val related = views.values.filter { it.documentId == documentId }
-        return when (tag) {
-            PanelTag.Tgs -> related.any { it.tgsLoop }
-            PanelTag.Webm, PanelTag.WebmAlpha -> related.any { it.vpxLoop }
+    private fun looping(documentId: Long, tag: PanelTag): Boolean =
+        when (tag) {
+            PanelTag.Tgs -> views.values.any { it.documentId == documentId && it.tgsLoop }
+            PanelTag.Webm, PanelTag.WebmAlpha -> views.values.any { it.documentId == documentId && it.vpxLoop }
             else -> false
         }
-    }
 
     private suspend fun runDoc(
         documentId: Long,
@@ -277,35 +303,26 @@ internal class PanelPlayerPool(
         doc.tag = tag
         if (tag == PanelTag.Gif || tag == PanelTag.Webp) return
         var animateTicket: Int? = null
-        val unpublished = ArrayList<ImageBitmap>()
+        var stream: CachedPanelFrames? = null
         try {
-            var clip = withContext(ioDispatcher) {
-                coroutineContext.ensureActive()
-                readCached(documentId, tag, side)
-            }
-            val poster = if (clip != null) {
-                clip
-            } else {
-                withContext(ioDispatcher) {
-                    coroutineContext.ensureActive()
-                    readBucket(documentId, tag, side)
+            val cacheKey = "$documentId:$side:$tag"
+            val cached = posters[cacheKey] ?: withContext(ioDispatcher) {
+                val bucket = panelBucketForSide(side) ?: return@withContext null
+                PanelFrameCache.readPoster(PanelFrameCache.file(cacheDir, documentId, bucket, tag))
+            }?.let { poster ->
+                takeBitmap(poster.frames.first(), poster.width, poster.height)?.also { bitmap ->
+                    rememberPoster(cacheKey, bitmap)
                 }
             }
             if (!isCurrent(documentId, doc, generation)) return
-            if (poster != null && poster.frames.isNotEmpty()) {
-                val cached =
-                    takeBitmap(poster.frames.first(), poster.width, poster.height) ?: return
-                unpublished += cached
-                if (!publish(documentId, doc, generation, cached)) return
-                unpublished.removeAll { it === cached }
-                doc.delayMs = poster.delayMs
-            }
+            if (cached != null) publish(documentId, doc, generation, cached)
             val admitNative = allowNative && wanted(
                 views.values.filter { it.documentId == documentId },
                 tag,
             )
             if (!admitNative) return
-            if (panelNeedsNativeDecoder(clip?.frames?.size ?: 0)) {
+            var clip: PanelFrameClip? = null
+            if (cached == null) {
                 clip = decodeStill(file, tag, side)
                 if (clip != null && isCurrent(documentId, doc, generation)) {
                     val saved = clip
@@ -316,15 +333,12 @@ internal class PanelPlayerPool(
                 }
             }
             if (!isCurrent(documentId, doc, generation)) return
-            val ready = clip ?: return
-            if (ready.frames.isEmpty()) return
-            if (doc.shown.value == null) {
+            if (cached == null) {
+                val ready = clip ?: return
                 val first = takeBitmap(ready.frames.first(), ready.width, ready.height) ?: return
-                unpublished += first
+                rememberPoster(cacheKey, first)
                 if (!publish(documentId, doc, generation, first)) return
-                unpublished.removeAll { it === first }
             }
-            doc.delayMs = ready.delayMs
             if (!looping(documentId, tag)) return
             animateTicket = claimReserved(doc, generation)
             if (animateTicket == null) {
@@ -337,52 +351,66 @@ internal class PanelPlayerPool(
             }
             ledger.unwatchAnimate(documentId)
             if (!isCurrent(documentId, doc, generation)) return
-            val full = if (ready.frames.size > 1) {
-                ready
-            } else {
-                decodeStill(file, tag, side, panelFrameLimit(looping = true)) ?: ready
-            }
-            if (!isCurrent(documentId, doc, generation)) return
-            if (full.frames.size <= 1) return
-            if (full !== ready) {
+            withContext(ioDispatcher) { stream = openCachedAnimation(documentId, tag, side) }
+            val cold = if (stream == null) {
+                val full = decodeStill(file, tag, side, panelFrameLimit(looping = true)) ?: return
+                if (!isCurrent(documentId, doc, generation) || full.frames.size <= 1) return
                 withContext(ioDispatcher) {
                     coroutineContext.ensureActive()
                     writeRequestedBucket(documentId, tag, side, full)
+                    stream = openCachedAnimation(documentId, tag, side)
                 }
-            }
+                full.takeIf { stream == null }
+            } else null
+            val disk = stream
+            val width = disk?.width ?: cold?.width ?: return
+            val height = disk?.height ?: cold?.height ?: return
+            val frameCount = disk?.count ?: cold?.frames?.size ?: return
+            val delayMs = disk?.delayMs ?: cold?.delayMs ?: return
+            val mayLoop = disk?.complete ?: (cold?.complete == true)
             if (!isCurrent(documentId, doc, generation)) return
-            val frames = ArrayList<ImageBitmap>(full.frames.size)
-            for (rgba in full.frames) {
-                coroutineContext.ensureActive()
-                val bitmap = takeBitmap(rgba, full.width, full.height) ?: continue
-                unpublished += bitmap
-                frames += bitmap
-            }
-            if (frames.size <= 1 || !isCurrent(documentId, doc, generation)) return
-            val delayMs = full.delayMs.toLong().coerceAtLeast(16L)
-            val mayLoop = panelClipMayLoop(full)
+            val buffers = withContext(bitmapDispatcher) {
+                val first = frameBitmaps.buffer(width, height) ?: return@withContext null
+                val second = frameBitmaps.buffer(width, height) ?: return@withContext null
+                arrayOf(first, second)
+            } ?: return
+            val sourceInterval = delayMs.toLong() * 1_000_000
+            val drawInterval = minIntervalMs * 1_000_000
+            val started = withFrameNanos { it }
+            var last = -1L
+            var lastPresented = started - drawInterval
+            var back = 0
             while (coroutineContext.isActive && looping(documentId, tag) && isCurrent(
                     documentId,
                     doc,
                     generation
                 )
             ) {
-                for (frame in frames) {
-                    if (!looping(documentId, tag) || !isCurrent(documentId, doc, generation)) return
-                    if (!publish(documentId, doc, generation, frame)) return
-                    unpublished.removeAll { it === frame }
-                    delay(delayMs)
+                val now = withFrameNanos { it }
+                if (now - lastPresented < drawInterval) continue
+                val next = (now - started) / sourceInterval.coerceAtLeast(1_000_000L)
+                if (next == last) continue
+                val index = if (mayLoop) (next % frameCount).toInt()
+                else next.coerceAtMost((frameCount - 1).toLong()).toInt()
+                val buffer = buffers[back]
+                val written = withContext(bitmapDispatcher) {
+                    val pixels = disk?.frameAt(index) ?: cold?.frames?.get(index) ?: return@withContext false
+                    buffer.write(pixels)
                 }
-                if (!mayLoop) return
+                if (!written || !publish(documentId, doc, generation, buffer.image)) return
+                back = 1 - back
+                last = next
+                lastPresented = now
+                if (!mayLoop && index == frameCount - 1) return
             }
         } finally {
+            stream?.close()
             val ticket = animateTicket ?: claimReserved(doc, generation)
             animateTicket = null
             if (ticket != null) {
                 val admitted = ledger.stopAnimate(documentId, ticket)
                 if (admitted != null) resumeAdmitted(admitted)
             }
-            unpublished.forEach(frameBitmaps::recycle)
         }
     }
 
@@ -437,18 +465,27 @@ internal class PanelPlayerPool(
     ): Boolean {
         if (!isCurrent(documentId, doc, generation)) return false
         doc.shown.value = frame
-        doc.hasFrame.value = true
         return true
     }
 
-    private fun readCached(documentId: Long, tag: PanelTag, side: Int): PanelFrameClip? {
-        val bucket = panelBucketForSide(side) ?: return null
-        return PanelFrameCache.read(PanelFrameCache.file(cacheDir, documentId, bucket, tag), side)
+    private fun rememberPoster(key: String, image: ImageBitmap) {
+        val old = posters.put(key, image)
+        posterBytes += image.width.toLong() * image.height * 4
+        if (old != null) posterBytes -= old.width.toLong() * old.height * 4
+        while (posterBytes > 16L * 1024 * 1024) {
+            val oldest = posters.entries.iterator()
+            val bitmap = oldest.next().value
+            posterBytes -= bitmap.width.toLong() * bitmap.height * 4
+            oldest.remove()
+        }
     }
 
-    private fun readBucket(documentId: Long, tag: PanelTag, side: Int): PanelFrameClip? {
+    private fun openCachedAnimation(documentId: Long, tag: PanelTag, side: Int): CachedPanelFrames? {
         val bucket = panelBucketForSide(side) ?: return null
-        return PanelFrameCache.read(PanelFrameCache.file(cacheDir, documentId, bucket, tag))
+        val frames = PanelFrameCache.open(PanelFrameCache.file(cacheDir, documentId, bucket, tag)) ?: return null
+        if (frames.count > 1) return frames
+        frames.close()
+        return null
     }
 
     private fun writeRequestedBucket(
@@ -458,7 +495,6 @@ internal class PanelPlayerPool(
         clip: PanelFrameClip
     ) {
         val bucket = panelBucketForSide(side) ?: return
-        if (maxOf(clip.width, clip.height) < side) return
         val (width, height) = scaledSize(clip.width, clip.height, side)
         val frames = if (width == clip.width && height == clip.height) {
             clip.frames
@@ -511,20 +547,6 @@ internal fun rememberPanelReady(
 }
 
 @Composable
-internal fun rememberBandLatch(inBand: Boolean, holdMs: Long = 250L): Boolean {
-    var latched by remember { mutableStateOf(inBand) }
-    LaunchedEffect(inBand) {
-        if (inBand) {
-            latched = true
-        } else {
-            delay(holdMs)
-            latched = false
-        }
-    }
-    return latched
-}
-
-@Composable
 internal fun panelAnimationsEnabled(): Boolean {
     if (!LocalMediaAnimationEnabled.current) return false
     val scale = Settings.Global.getFloat(
@@ -541,6 +563,7 @@ internal fun PanelPooledGlyph(
     file: File,
     playback: PanelCellPlayback,
     modifier: Modifier = Modifier,
+    poster: File? = null,
 ) {
     val pool = LocalPanelPool.current ?: return
     val viewId = remember(documentId, playback.bucket) { UUID.randomUUID().toString() }
@@ -551,21 +574,19 @@ internal fun PanelPooledGlyph(
     LaunchedEffect(playback) {
         pool.update(viewId, playback)
     }
-    val hasFrame by pool.hasFrame(documentId)
     Box(modifier) {
-        Canvas(Modifier.fillMaxSize()) {
-            val frame = pool.frame(documentId) ?: return@Canvas
-            val scale = minOf(size.width / frame.width, size.height / frame.height)
-            val width = (frame.width * scale).roundToInt().coerceAtLeast(1)
-            val height = (frame.height * scale).roundToInt().coerceAtLeast(1)
-            drawImage(
-                image = frame,
-                dstOffset = IntOffset(
-                    ((size.width - width) / 2f).roundToInt(),
-                    ((size.height - height) / 2f).roundToInt(),
-                ),
-                dstSize = IntSize(width, height),
+        if (poster != null) {
+            AsyncImage(
+                model = poster,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize().drawWithContent {
+                    if (pool.frame(documentId) == null) drawContent()
+                },
             )
+        }
+        Canvas(Modifier.fillMaxSize()) {
+            pool.frame(documentId)?.let { drawPickerFrame(it) }
         }
     }
 }

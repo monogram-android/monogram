@@ -43,7 +43,9 @@ import org.monogram.core.common.perfOp
 import org.monogram.core.common.telegram.TelegramError
 import org.monogram.core.models.INSTANT_VIEW_MEDIA_MSG_ID
 import org.monogram.core.models.Message
+import org.monogram.core.models.MessageId
 import org.monogram.core.models.PeerId
+import org.monogram.core.models.SavedGif
 import org.monogram.core.models.ScheduledMessage
 import java.io.File
 import java.nio.file.Files
@@ -162,12 +164,13 @@ class MediaRepository(
 
     @OptIn(UnstableApi::class)
     fun createMessageDataSourceFactory(message: Message): DataSource.Factory {
+        val priority = if (message.mediaKind == "gif") MediaPriority.GIF_FULLSCREEN else MediaPriority.DISPLAY
         return TelegramVideoDataSource.Factory(
             message,
             streamRoot,
             telegramChunkFetcher,
             cache,
-            awaitPart = { offset -> prefetchPlaybackPart(message, offset, MediaPriority.DISPLAY) },
+            awaitPart = { offset -> prefetchPlaybackPart(message, offset, priority) },
             prefetchPart = { offset -> prefetchPlaybackPart(message, offset) },
         )
     }
@@ -184,6 +187,35 @@ class MediaRepository(
         return fetchStreamingPart(message, key, offset, priority, fetcher, playbackLookahead = priority < MediaPriority.VISIBLE)
     }
 
+    fun openGifSource(gif: SavedGif, priority: Int): GifMediaSource? =
+        openGifSource(
+            Message(
+                id = MessageId(PeerId(gif.documentId), 0),
+                senderId = null,
+                text = null,
+                date = 0,
+                outgoing = false,
+                mediaCacheKey = gif.cacheKey,
+                mediaKind = "gif",
+                fileSize = gif.size,
+            ),
+            priority,
+        )
+
+    fun openGifSource(message: Message, priority: Int): GifMediaSource? {
+        val size = message.fileSize?.takeIf { it > 0 } ?: return null
+        val key = streamMediaKey(message) ?: return null
+        val fetcher = telegramChunkFetcher ?: return null
+        return GifMediaSource(size, STREAM_PART) { offset ->
+            val partKey = streamPartKey(key, offset)
+            when (val result = fetchStreamingPart(message, key, offset, priority, fetcher)) {
+                is Outcome.Ok -> cache.acquire(partKey)?.let { Outcome.Ok(it) }
+                    ?: Outcome.Err("GIF range evicted")
+                is Outcome.Err -> result
+            }
+        }
+    }
+
     @OptIn(UnstableApi::class)
     fun createCachedDataSourceFactory(key: String): DataSource.Factory = DataSource.Factory { LeasedFileDataSource(cache, key) }
 
@@ -194,6 +226,7 @@ class MediaRepository(
             maintainOnInit = false,
             enforceSize = cacheLimitBytes != null,
         )
+    val gifPosters = GifPosterCache(File(cacheRoot, "gif-posters"))
     private val progress = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val generation = MutableStateFlow(0L)
     private val cacheClearedGeneration = MutableStateFlow(0L)
@@ -442,7 +475,7 @@ class MediaRepository(
     }
 
     fun clearCache(): Long {
-        val freed = cache.clear()
+        val freed = gifPosters.clear() + cache.clear()
         synchronized(inlineThumbs) { inlineThumbs.clear() }
         markAllCachedFilesChanged()
         return freed
@@ -1769,6 +1802,9 @@ class MediaRepository(
         override fun compareTo(other: QueuedTelegram): Int {
             val byPriority = other.priority.compareTo(priority)
             if (byPriority != 0) return byPriority
+            if (priority == MediaPriority.GIF_GRID_CENTER || priority == MediaPriority.GIF_GRID_EDGE) {
+                return other.sequence.compareTo(sequence)
+            }
             return sequence.compareTo(other.sequence)
         }
     }

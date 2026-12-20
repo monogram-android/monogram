@@ -33,6 +33,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -45,7 +46,9 @@ import org.monogram.core.ui.rememberEnsuredFile
 import org.monogram.feature.dialog.PickerPoster
 import org.monogram.feature.dialog.PosterLoadGate
 import org.monogram.feature.dialog.posterRequestKey
+import org.monogram.network.http.MediaPriority
 import org.monogram.network.http.MediaRepository
+import org.monogram.network.http.mediaThumbCacheKey
 import java.io.File
 
 internal val LocalDialogMedia = staticCompositionLocalOf<MediaRepository?> { null }
@@ -152,6 +155,7 @@ internal fun CustomEmojiGlyph(
     onClick: (() -> Unit)? = null,
     playback: PanelCellPlayback? = null,
     animate: Boolean? = null,
+    priority: Int = MediaPriority.DEFAULT,
 ) {
     val repo = LocalDialogMedia.current
     val animationEnabled = if (playback == null) LocalMediaAnimationEnabled.current else false
@@ -171,7 +175,12 @@ internal fun CustomEmojiGlyph(
         resolve = { repo?.cachedFile("emoji:$documentId") },
         ensure = {
             val media = repo ?: return@rememberEnsuredFile null
-            when (val result = media.ensureCustomEmoji(documentId)) {
+            val demandPriority = if (playback != null && priority == MediaPriority.DEFAULT) {
+                MediaPriority.VISIBLE
+            } else {
+                priority
+            }
+            when (val result = media.ensureCustomEmoji(documentId, priority = demandPriority)) {
                 is Outcome.Ok -> result.value
                 is Outcome.Err -> null
             }
@@ -186,6 +195,14 @@ internal fun CustomEmojiGlyph(
     val fallbackContent: (@Composable () -> Unit)? = fallback.takeIf(String::isNotBlank)?.let { emoji ->
         { Text(text = emoji, style = TextStyle(fontSize = 18.sp)) }
     }
+    val thumbnail = if (playback != null && repo != null) {
+        val key = mediaThumbCacheKey("emoji:$documentId")
+        val generation by remember(repo, key) { repo.cacheGeneration(key) }
+            .collectAsStateWithLifecycle(initialValue = 0L)
+        remember(repo, key, generation) { repo.cachedFile(key) }
+    } else {
+        null
+    }
     Box(
         modifier = Modifier
             .size(size)
@@ -193,10 +210,18 @@ internal fun CustomEmojiGlyph(
             .then(visibilityModifier),
         contentAlignment = Alignment.Center,
     ) {
+        if (thumbnail != null && local == null) {
+            AsyncImage(
+                model = thumbnail,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         if (local == null) {
             if (fallbackContent != null) {
                 fallbackContent()
-            } else if (compact) {
+            } else if (compact && thumbnail == null) {
                 MonogramLoading(size = size / 3)
             }
             return@Box
@@ -208,6 +233,7 @@ internal fun CustomEmojiGlyph(
                     file = local,
                     playback = playback,
                     modifier = Modifier.fillMaxSize(),
+                    poster = thumbnail,
                 )
             }
 

@@ -76,6 +76,13 @@ class MediaDurationTest {
     }
 
     @Test
+    fun longCaptionWidensBubblePastNarrowPicture() {
+        assertEquals(168, captionBubbleWidthDp(168, 80))
+        assertEquals(300, captionBubbleWidthDp(168, 280))
+        assertEquals(BUBBLE_MAX_WIDTH_DP, captionBubbleWidthDp(168, 900))
+    }
+
+    @Test
     fun onlyPicturesVideosAndGifsBleedToTheBubbleEdge() {
         assertEquals(true, isEdgeMediaKind("photo"))
         assertEquals(true, isEdgeMediaKind("video"))

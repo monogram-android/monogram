@@ -25,6 +25,7 @@ import org.monogram.core.models.Chat
 import org.monogram.core.models.CloudDraft
 import org.monogram.core.models.ForumIo
 import org.monogram.core.models.LastSeen
+import org.monogram.core.models.MessageSendOptions
 import org.monogram.core.models.Message
 import org.monogram.core.models.NotifyDefaults
 import org.monogram.core.models.NotifySettings
@@ -762,7 +763,13 @@ internal class DialogExecutor(
             }
 
             is DialogStore.Intent.Send -> {
-                send(intent.text)
+                // Plain media sends use the durable outbox too, so a transient
+                // failure or process death cannot strand a pending bubble.
+                if (snapshot().pendingAttach.isNotEmpty() && canQueueMediaSend()) {
+                    queueMediaSend(intent.text, MessageSendOptions())
+                } else {
+                    send(intent.text)
+                }
             }
 
             DialogStore.Intent.RetryFailed -> {

@@ -25,6 +25,9 @@ internal fun mediaOptionsAllowed(state: DialogStore.State): Boolean {
     ) && state.canSendPlain
 }
 
+internal fun DialogExecutor.canQueueMediaSend(state: DialogStore.State = snapshot()): Boolean =
+    warmup?.outgoingMediaFiles != null && mediaOptionsAllowed(state)
+
 internal fun DialogExecutor.queueMediaSend(text: String?, options: MessageSendOptions) {
     val cache = warmup ?: return
     val current = snapshot()

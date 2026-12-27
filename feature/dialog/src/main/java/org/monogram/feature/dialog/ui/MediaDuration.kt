@@ -144,6 +144,10 @@ internal fun bubbleEdgeMediaDisplaySize(kind: String?, width: Int?, height: Int?
         maxWidthDp = BUBBLE_MAX_WIDTH_DP,
     )
 
+/** A long caption widens the bubble past a narrow picture instead of wrapping to its width. */
+internal fun captionBubbleWidthDp(mediaWidthDp: Int, captionWidthDp: Int): Int =
+    maxOf(mediaWidthDp, (captionWidthDp + 20).coerceAtMost(BUBBLE_MAX_WIDTH_DP))
+
 internal fun isEdgeMediaKind(kind: String?): Boolean = when (kind) {
     "photo", "video", "gif" -> true
     else -> false

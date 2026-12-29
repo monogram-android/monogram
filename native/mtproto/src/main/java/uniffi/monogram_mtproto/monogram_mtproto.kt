@@ -7792,16 +7792,6 @@ sealed class UpdateEventDto {
         companion object
     }
 
-    data class OutgoingMessageId(
-        val `randomId`: kotlin.Long,
-        val `messageId`: kotlin.Int) : UpdateEventDto()
-
-    {
-
-
-        companion object
-    }
-
 
 
 
@@ -7917,10 +7907,6 @@ public object FfiConverterTypeUpdateEventDto : FfiConverterRustBuffer<UpdateEven
                 )
             28 -> UpdateEventDto.FolderOrderChanged(
                 FfiConverterSequenceInt.read(buf),
-                )
-            29 -> UpdateEventDto.OutgoingMessageId(
-                FfiConverterLong.read(buf),
-                FfiConverterInt.read(buf),
                 )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
@@ -8142,14 +8128,6 @@ public object FfiConverterTypeUpdateEventDto : FfiConverterRustBuffer<UpdateEven
                 + FfiConverterSequenceInt.allocationSize(value.`order`)
             )
         }
-        is UpdateEventDto.OutgoingMessageId -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-                + FfiConverterLong.allocationSize(value.`randomId`)
-                + FfiConverterInt.allocationSize(value.`messageId`)
-            )
-        }
     }
 
     override fun write(value: UpdateEventDto, buf: ByteBuffer) {
@@ -8311,12 +8289,6 @@ public object FfiConverterTypeUpdateEventDto : FfiConverterRustBuffer<UpdateEven
             is UpdateEventDto.FolderOrderChanged -> {
                 buf.putInt(28)
                 FfiConverterSequenceInt.write(value.`order`, buf)
-                Unit
-            }
-            is UpdateEventDto.OutgoingMessageId -> {
-                buf.putInt(29)
-                FfiConverterLong.write(value.`randomId`, buf)
-                FfiConverterInt.write(value.`messageId`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }

@@ -74,7 +74,9 @@ fun orderedFolderChats(
         chats.map { chat ->
             val order = pinOrder[chat.id.value]
             val pinned = order != null
-            if (chat.pinned == pinned && (order == null || chat.pinnedOrder == order)) {
+            // Outside the folder pins every row carries MAX_VALUE, so a
+            // stale rank on an unpinned row is rewritten, not kept.
+            if (chat.pinned == pinned && chat.pinnedOrder == (order ?: Int.MAX_VALUE)) {
                 chat
             } else {
                 chat.copy(pinned = pinned, pinnedOrder = order ?: Int.MAX_VALUE)

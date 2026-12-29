@@ -31,6 +31,17 @@ class ChatListMembershipTest {
     }
 
     @Test
+    fun stalePinnedOrderOnUnpinnedChatDoesNotOutrankNewerChats() {
+        val pinned = chat(id = 1, title = "Pinned", lastMessageDate = 10)
+            .copy(pinned = true, pinnedOrder = 0)
+        val stale = chat(id = 2, title = "Old", lastMessageDate = 20)
+            .copy(pinnedOrder = 0)
+        val newer = chat(id = 3, title = "New", lastMessageDate = 30)
+        val sorted = sortChats(listOf(stale, newer, pinned))
+        assertEquals(listOf(1L, 3L, 2L), sorted.map { it.id.value })
+    }
+
+    @Test
     fun leftDialogIsDroppedFromAppendedPagesToo() {
         val existing = listOf(chat(id = 1, title = "Anna"))
         val page = listOf(

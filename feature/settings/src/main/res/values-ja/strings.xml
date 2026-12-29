@@ -226,6 +226,8 @@
     <string name="settings_chat_list">チャットリスト</string>
     <string name="settings_muted_counter">ミュートのカウンターを表示</string>
     <string name="settings_muted_counter_sub">ミュートした未読チャットを表示</string>
+    <string name="settings_animations">アニメーション</string>
+    <string name="settings_animations_sub">画面遷移をアニメーション表示</string>
     <string name="settings_folders_at_bottom">フォルダを下部に表示</string>
     <string name="settings_folders_at_bottom_sub">フローティングバーでチャットフォルダを表示</string>
     <string name="settings_preview_lines">チャット行</string>

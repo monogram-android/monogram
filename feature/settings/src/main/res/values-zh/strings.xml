@@ -226,6 +226,8 @@
     <string name="settings_chat_list">聊天列表</string>
     <string name="settings_muted_counter">显示已静音计数</string>
     <string name="settings_muted_counter_sub">显示已静音的未读聊天</string>
+    <string name="settings_animations">动画</string>
+    <string name="settings_animations_sub">为屏幕切换添加动画</string>
     <string name="settings_folders_at_bottom">文件夹在底部</string>
     <string name="settings_folders_at_bottom_sub">在底部悬浮栏中显示聊天文件夹</string>
     <string name="settings_preview_lines">聊天行</string>

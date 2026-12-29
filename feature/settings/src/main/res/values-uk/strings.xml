@@ -226,6 +226,8 @@
     <string name="settings_chat_list">Список чатів</string>
     <string name="settings_muted_counter">Показувати лічильник беззвучних</string>
     <string name="settings_muted_counter_sub">Показувати беззвучні непрочитані чати</string>
+    <string name="settings_animations">Анімації</string>
+    <string name="settings_animations_sub">Анімувати переходи між екранами</string>
     <string name="settings_folders_at_bottom">Папки знизу</string>
     <string name="settings_folders_at_bottom_sub">Показувати папки в плаваючій панелі</string>
     <string name="settings_preview_lines">Рядок чату</string>

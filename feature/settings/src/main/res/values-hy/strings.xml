@@ -226,6 +226,8 @@
     <string name="settings_chat_list">Զրույցների ցանկ</string>
     <string name="settings_muted_counter">Ցույց տալ անձայն հաշվիչը</string>
     <string name="settings_muted_counter_sub">Ցույց տալ անձայն չկարդացված զրույցները</string>
+    <string name="settings_animations">Անիմացիաներ</string>
+    <string name="settings_animations_sub">Անիմացնել էկրանի անցումները</string>
     <string name="settings_folders_at_bottom">Թղթապանակները ներքևում</string>
     <string name="settings_folders_at_bottom_sub">Ցուցադրել զրույցների թղթապանակները լողացող վահանակում</string>
     <string name="settings_preview_lines">Զրույցի տող</string>

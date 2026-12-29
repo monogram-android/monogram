@@ -57,12 +57,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.arkivanov.decompose.ExperimentalDecomposeApi
 import com.arkivanov.decompose.extensions.compose.stack.Children
-import com.arkivanov.decompose.extensions.compose.stack.animation.fade
-import com.arkivanov.decompose.extensions.compose.stack.animation.plus
+import com.arkivanov.decompose.extensions.compose.stack.animation.Direction
 import com.arkivanov.decompose.extensions.compose.stack.animation.predictiveback.predictiveBackAnimatable
 import com.arkivanov.decompose.extensions.compose.stack.animation.predictiveback.predictiveBackAnimation
-import com.arkivanov.decompose.extensions.compose.stack.animation.slide
 import com.arkivanov.decompose.extensions.compose.stack.animation.stackAnimation
+import com.arkivanov.decompose.extensions.compose.stack.animation.stackAnimator
 import com.arkivanov.decompose.extensions.compose.subscribeAsState
 import com.arkivanov.essenty.backhandler.BackCallback
 import com.arkivanov.essenty.backhandler.BackDispatcher
@@ -78,8 +77,8 @@ import org.monogram.core.ui.DownloadSettings
 import org.monogram.core.ui.components.AppBarSyncTitle
 import org.monogram.core.ui.components.AppStatusBanner
 import org.monogram.core.ui.components.AppSyncStatus
+import org.monogram.core.ui.components.animationsEnabled
 import org.monogram.core.ui.components.rememberAvatarVideoPoster
-import org.monogram.core.ui.media.mediaViewerMotionEnabled
 import org.monogram.core.ui.rememberCacheGeneration
 import org.monogram.core.ui.rememberEnsuredFile
 import org.monogram.core.ui.rememberStrippedPreview
@@ -116,7 +115,7 @@ fun SettingsContent(
     val page = pages.active.instance
     val layoutDirection = LocalLayoutDirection.current
     val direction = if (layoutDirection == LayoutDirection.Ltr) 1f else -1f
-    val motion = mediaViewerMotionEnabled()
+    val motion = animationsEnabled()
     val pageBackHandler = remember(component, gestureDispatcher) {
         MultiBackHandler(listOfNotNull(component.backHandler, gestureDispatcher))
     }
@@ -125,9 +124,23 @@ fun SettingsContent(
     val pageAnimation = remember(pageBackHandler, direction, motion) {
         val spec =
             tween<Float>(durationMillis = if (motion) 280 else 0, easing = FastOutSlowInEasing)
+        // Both pages stay opaque: fading either one let the container
+        // background show through mid-transition. The front page slides
+        // over the back page, which only parallaxes a quarter width.
+        val pageSlide = stackAnimator(animationSpec = spec) { factor, animDirection, content ->
+            content(
+                Modifier.graphicsLayer {
+                    val width = size.width
+                    translationX = when (animDirection) {
+                        Direction.ENTER_FRONT, Direction.EXIT_FRONT -> direction * width * factor
+                        Direction.ENTER_BACK, Direction.EXIT_BACK -> -direction * width * 0.25f * factor
+                    }
+                },
+            )
+        }
         predictiveBackAnimation<SettingsPage, SettingsPage>(
             backHandler = pageBackHandler,
-            fallbackAnimation = stackAnimation(fade(animationSpec = spec) + slide(animationSpec = spec)),
+            fallbackAnimation = stackAnimation(pageSlide),
             selector = { event, _, _ ->
                 predictiveBackAnimatable(
                     initialBackEvent = event,

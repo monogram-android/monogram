@@ -226,6 +226,8 @@
     <string name="settings_chat_list">Sohbet listesi</string>
     <string name="settings_muted_counter">Sessiz sayacını göster</string>
     <string name="settings_muted_counter_sub">Sessiz okunmamış sohbetleri göster</string>
+    <string name="settings_animations">Animasyonlar</string>
+    <string name="settings_animations_sub">Ekran geçişlerini canlandır</string>
     <string name="settings_folders_at_bottom">Klasörler altta</string>
     <string name="settings_folders_at_bottom_sub">Sohbet klasörlerini yüzen çubukta göster</string>
     <string name="settings_preview_lines">Sohbet satırı</string>

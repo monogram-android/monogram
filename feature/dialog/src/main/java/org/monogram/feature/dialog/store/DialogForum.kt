@@ -114,7 +114,7 @@ internal fun DialogExecutor.loadTopics(
             AppLog.api("dialog", "getForumTopics start chat=${chatId.value}")
             val result = client.getForumTopics(
                 chatId,
-                offsetDate = last?.date ?: 0,
+                offsetDate = last?.topMessageDate?.takeIf { it != 0 } ?: last?.date ?: 0,
                 offsetId = last?.topMessageId ?: 0,
                 offsetTopic = last?.id ?: 0,
             )

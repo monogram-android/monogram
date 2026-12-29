@@ -221,6 +221,46 @@ class FolderChipsTest {
     }
 
     @Test
+    fun tabRowHiddenWithoutCustomFolders() {
+        val noFolders =
+            folderChipItems(
+                chats = emptyList(),
+                folders = emptyList(),
+                allChatsLabel = "All chats",
+                showMutedCounter = false,
+            )
+        assertEquals(1, noFolders.size)
+        assertTrue(noFolders.single().isAll)
+        assertFalse(showsFolderChipRow(noFolders))
+        assertFalse(showsFolderChipRow(emptyList()))
+        val archiveOnly =
+            folderChipItems(
+                chats = emptyList(),
+                folders = listOf(archiveFolder("Archive"), Folder(id = 0, title = "All")),
+                allChatsLabel = "All chats",
+                showMutedCounter = false,
+            )
+        assertFalse(showsFolderChipRow(archiveOnly))
+        val withAll =
+            folderChipItems(
+                chats = emptyList(),
+                folders = listOf(Folder(id = 7, title = "Work")),
+                allChatsLabel = "All chats",
+                showMutedCounter = false,
+            )
+        assertTrue(showsFolderChipRow(withAll))
+        val withoutAll =
+            folderChipItems(
+                chats = emptyList(),
+                folders = listOf(Folder(id = 7, title = "Work")),
+                allChatsLabel = "All chats",
+                showMutedCounter = false,
+                showAllChats = false,
+            )
+        assertTrue(showsFolderChipRow(withoutAll))
+    }
+
+    @Test
     fun hidingAllChatsExcludesAllChip() {
         val chips =
             folderChipItems(

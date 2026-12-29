@@ -226,6 +226,8 @@
     <string name="settings_chat_list">Lista de conversas</string>
     <string name="settings_muted_counter">Mostrar contador de silenciadas</string>
     <string name="settings_muted_counter_sub">Mostrar conversas não lidas silenciadas</string>
+    <string name="settings_animations">Animações</string>
+    <string name="settings_animations_sub">Animar as transições de tela</string>
     <string name="settings_folders_at_bottom">Pastas na parte inferior</string>
     <string name="settings_folders_at_bottom_sub">Mostrar pastas numa barra flutuante</string>
     <string name="settings_preview_lines">Linha da conversa</string>

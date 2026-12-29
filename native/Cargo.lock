@@ -857,8 +857,7 @@ dependencies = [
 
 [[package]]
 name = "mono-proto"
-version = "0.2.0+layer.233"
-source = "git+https://github.com/monogram-android/mono-rs?rev=07b78fd3b85be3b26fc9e84625b193b63b171b9c#07b78fd3b85be3b26fc9e84625b193b63b171b9c"
+version = "0.2.0+layer.238"
 dependencies = [
  "bnum",
  "mono-proto-codec",
@@ -867,7 +866,6 @@ dependencies = [
 [[package]]
 name = "mono-proto-client"
 version = "0.1.0"
-source = "git+https://github.com/monogram-android/mono-rs?rev=07b78fd3b85be3b26fc9e84625b193b63b171b9c#07b78fd3b85be3b26fc9e84625b193b63b171b9c"
 dependencies = [
  "mono-proto",
  "mono-proto-crypto",
@@ -891,7 +889,6 @@ dependencies = [
 [[package]]
 name = "mono-proto-codec"
 version = "0.1.0"
-source = "git+https://github.com/monogram-android/mono-rs?rev=07b78fd3b85be3b26fc9e84625b193b63b171b9c#07b78fd3b85be3b26fc9e84625b193b63b171b9c"
 dependencies = [
  "bnum",
  "simdutf8",
@@ -901,7 +898,6 @@ dependencies = [
 [[package]]
 name = "mono-proto-crypto"
 version = "0.1.0"
-source = "git+https://github.com/monogram-android/mono-rs?rev=07b78fd3b85be3b26fc9e84625b193b63b171b9c#07b78fd3b85be3b26fc9e84625b193b63b171b9c"
 dependencies = [
  "aes",
  "cipher",
@@ -919,7 +915,6 @@ dependencies = [
 [[package]]
 name = "mono-proto-engine"
 version = "0.1.0"
-source = "git+https://github.com/monogram-android/mono-rs?rev=07b78fd3b85be3b26fc9e84625b193b63b171b9c#07b78fd3b85be3b26fc9e84625b193b63b171b9c"
 dependencies = [
  "flate2",
  "mono-proto-codec",
@@ -933,7 +928,6 @@ dependencies = [
 [[package]]
 name = "mono-proto-media"
 version = "0.1.0"
-source = "git+https://github.com/monogram-android/mono-rs?rev=07b78fd3b85be3b26fc9e84625b193b63b171b9c#07b78fd3b85be3b26fc9e84625b193b63b171b9c"
 dependencies = [
  "aes",
  "cipher",
@@ -953,7 +947,6 @@ dependencies = [
 [[package]]
 name = "mono-proto-messages"
 version = "0.1.0"
-source = "git+https://github.com/monogram-android/mono-rs?rev=07b78fd3b85be3b26fc9e84625b193b63b171b9c#07b78fd3b85be3b26fc9e84625b193b63b171b9c"
 dependencies = [
  "mono-proto",
  "mono-proto-crypto",
@@ -968,7 +961,6 @@ dependencies = [
 [[package]]
 name = "mono-proto-observability"
 version = "0.1.0"
-source = "git+https://github.com/monogram-android/mono-rs?rev=07b78fd3b85be3b26fc9e84625b193b63b171b9c#07b78fd3b85be3b26fc9e84625b193b63b171b9c"
 dependencies = [
  "parking_lot",
  "serde",
@@ -978,7 +970,6 @@ dependencies = [
 [[package]]
 name = "mono-proto-runtime"
 version = "0.1.0"
-source = "git+https://github.com/monogram-android/mono-rs?rev=07b78fd3b85be3b26fc9e84625b193b63b171b9c#07b78fd3b85be3b26fc9e84625b193b63b171b9c"
 dependencies = [
  "aes",
  "bnum",
@@ -1008,7 +999,6 @@ dependencies = [
 [[package]]
 name = "mono-proto-session"
 version = "0.1.0"
-source = "git+https://github.com/monogram-android/mono-rs?rev=07b78fd3b85be3b26fc9e84625b193b63b171b9c#07b78fd3b85be3b26fc9e84625b193b63b171b9c"
 dependencies = [
  "getrandom 0.4.3",
  "serde",
@@ -1019,7 +1009,6 @@ dependencies = [
 [[package]]
 name = "mono-proto-socket"
 version = "0.1.0"
-source = "git+https://github.com/monogram-android/mono-rs?rev=07b78fd3b85be3b26fc9e84625b193b63b171b9c#07b78fd3b85be3b26fc9e84625b193b63b171b9c"
 dependencies = [
  "base64",
  "mono-proto-crypto",
@@ -1034,7 +1023,6 @@ dependencies = [
 [[package]]
 name = "mono-proto-storage"
 version = "0.1.0"
-source = "git+https://github.com/monogram-android/mono-rs?rev=07b78fd3b85be3b26fc9e84625b193b63b171b9c#07b78fd3b85be3b26fc9e84625b193b63b171b9c"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -1052,7 +1040,6 @@ dependencies = [
 [[package]]
 name = "mono-proto-transport"
 version = "0.1.0"
-source = "git+https://github.com/monogram-android/mono-rs?rev=07b78fd3b85be3b26fc9e84625b193b63b171b9c#07b78fd3b85be3b26fc9e84625b193b63b171b9c"
 dependencies = [
  "crc32fast",
  "getrandom 0.4.3",
@@ -1063,7 +1050,6 @@ dependencies = [
 [[package]]
 name = "mono-proto-types"
 version = "0.1.0"
-source = "git+https://github.com/monogram-android/mono-rs?rev=07b78fd3b85be3b26fc9e84625b193b63b171b9c#07b78fd3b85be3b26fc9e84625b193b63b171b9c"
 dependencies = [
  "compact_str 0.10.0",
  "indexmap",
@@ -1078,7 +1064,6 @@ dependencies = [
 [[package]]
 name = "mono-proto-updates"
 version = "0.1.0"
-source = "git+https://github.com/monogram-android/mono-rs?rev=07b78fd3b85be3b26fc9e84625b193b63b171b9c#07b78fd3b85be3b26fc9e84625b193b63b171b9c"
 dependencies = [
  "mono-proto",
  "mono-proto-media",
@@ -1923,7 +1908,7 @@ dependencies = [
 
 [[package]]
 name = "tlottie"
-version = "1.0.7"
+version = "1.0.6"
 
 [[package]]
 name = "toml"

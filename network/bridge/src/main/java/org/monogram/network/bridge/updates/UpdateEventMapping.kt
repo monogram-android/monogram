@@ -2,6 +2,7 @@ package org.monogram.network.bridge.updates
 
 import org.monogram.core.common.AppLog
 import org.monogram.core.models.PeerId
+import org.monogram.core.models.parseUpdateMessageIdMarker
 import org.monogram.network.bridge.MtprotoUpdate
 import org.monogram.network.bridge.chat.toChatModels
 import uniffi.monogram_mtproto.UpdateEventDto
@@ -37,6 +38,14 @@ internal fun UpdateEventDto.toMtprotoUpdates(): List<MtprotoUpdate> = when (val 
                 event.result.toMessageModel(),
             ),
         )
+    }
+
+    is UpdateEventDto.OutgoingMessageId -> {
+        if (event.randomId == 0L || event.messageId <= 0) {
+            emptyList()
+        } else {
+            listOf(MtprotoUpdate.OutgoingMessageId(event.randomId, event.messageId))
+        }
     }
 
     is UpdateEventDto.ScheduledMessageChanged -> {
@@ -206,8 +215,9 @@ private fun ignoredUpdates(kind: String): List<MtprotoUpdate> {
         }
 
         kind.startsWith("UpdateMessageId:") -> {
-            AppLog.api("updates", "message id mapped")
-            listOf(MtprotoUpdate.Ignored(kind))
+            listOfNotNull(parseUpdateMessageIdMarker(kind)?.let { (randomId, messageId) ->
+                MtprotoUpdate.OutgoingMessageId(randomId, messageId)
+            })
         }
 
         kind.startsWith("unread_mentions_delta:") -> {

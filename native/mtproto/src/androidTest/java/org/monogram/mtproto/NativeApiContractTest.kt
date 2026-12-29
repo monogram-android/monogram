@@ -70,8 +70,8 @@ class NativeApiContractTest {
     fun rebuiltLibrarySmokeTestCoversGeneratedBindingAndLifecycle() {
         val native = MtprotoNativeLoader.loadOrStub()
         assertNotSame(MtprotoNative.Stub, native)
-        assertTrue(native.libraryVersion().contains("layer 233"))
-        assertEquals(233, native.apiLayer())
+        assertTrue(native.libraryVersion().contains("layer 238"))
+        assertEquals(238, native.apiLayer())
         assertNotNull(uniffi.monogram_mtproto.generateQrCode("synthetic-login", 16u))
 
         native.setDownloadChunkKib(512)
@@ -126,7 +126,7 @@ class NativeApiContractTest {
     fun messagingEntryPointsLoadAndRejectUnknownHandles() {
         val native = MtprotoNativeLoader.loadOrStub()
         assertNotSame(MtprotoNative.Stub, native)
-        assertEquals(233, native.apiLayer())
+        assertEquals(238, native.apiLayer())
         val draft = CloudDraft(7L, 0, "synthetic draft", null, 0, 0, false, false)
         val upload =
             uniffi.monogram_mtproto.UploadItemDto(
@@ -340,7 +340,7 @@ class NativeApiContractTest {
     fun textToolsEntryPointsLoadAndRejectUnknownHandles() {
         val native = MtprotoNativeLoader.loadOrStub()
         assertNotSame(MtprotoNative.Stub, native)
-        assertEquals(233, native.apiLayer())
+        assertEquals(238, native.apiLayer())
         val text =
             uniffi.monogram_mtproto.TextToolTextDto(text = "synthetic text", entitiesJson = null)
         val calls: List<() -> Unit> =

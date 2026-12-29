@@ -707,6 +707,10 @@ pub enum UpdateEventDto {
     FolderOrderChanged {
         order: Vec<i32>,
     },
+    OutgoingMessageId {
+        random_id: i64,
+        message_id: i32,
+    },
 }
 
 pub type ChannelCursorDto = mono_proto_types::dto::ChannelCursorDto;

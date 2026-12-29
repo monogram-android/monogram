@@ -6170,7 +6170,7 @@ class DialogForumStoreTest {
                 store.accept(DialogStore.Intent.Send("two"))
                 advanceUntilIdle()
                 assertEquals(2, store.state.messages.count { it.outgoing && it.pending })
-                client.events.emit(MtprotoUpdate.Ignored("UpdateMessageId:999:44"))
+                client.events.emit(MtprotoUpdate.OutgoingMessageId(999L, 44))
                 advanceUntilIdle()
                 assertEquals(
                     "two in-flight sends must not guess which UpdateMessageId belongs to which",
@@ -6208,10 +6208,10 @@ class DialogForumStoreTest {
                 val randomId = checkNotNull(pending.randomId)
                 val sentId = client.nextSendId
                 val unrelatedRandomId = if (randomId == 999L) 1000L else 999L
-                client.events.emit(MtprotoUpdate.Ignored("UpdateMessageId:$unrelatedRandomId:44"))
+                client.events.emit(MtprotoUpdate.OutgoingMessageId(unrelatedRandomId, 44))
                 advanceUntilIdle()
                 assertEquals(pending, store.state.messages.single { it.text == "solo" })
-                client.events.emit(MtprotoUpdate.Ignored("UpdateMessageId:$randomId:$sentId"))
+                client.events.emit(MtprotoUpdate.OutgoingMessageId(randomId, sentId))
                 gate.complete(Unit)
                 advanceUntilIdle()
                 val sent = store.state.messages.single { it.randomId == randomId }
@@ -6358,7 +6358,7 @@ class DialogForumStoreTest {
                 assertEquals(localMediaCacheKey(file.absolutePath), pending.mediaCacheKey)
                 assertFalse(pending.failed)
                 val randomId = pending.randomId!!
-                client.events.emit(MtprotoUpdate.Ignored("UpdateMessageId:$randomId:44"))
+                client.events.emit(MtprotoUpdate.OutgoingMessageId(randomId, 44))
                 advanceUntilIdle()
                 val bound = store.state.messages.single { it.id.id == 44 }
                 assertFalse(bound.pending)
@@ -7998,7 +7998,7 @@ class DialogForumStoreTest {
                 val pending = store.state.messages.single { it.pending && it.text == "race" }
                 val randomId = pending.randomId!!
                 val nextId = client.nextSendId
-                client.events.emit(MtprotoUpdate.Ignored("UpdateMessageId:$randomId:$nextId"))
+                client.events.emit(MtprotoUpdate.OutgoingMessageId(randomId, nextId))
                 advanceUntilIdle()
                 assertEquals(1, store.state.messages.count { it.text == "race" })
                 gate.complete(Unit)

@@ -23,15 +23,6 @@ class OutgoingMediaTest {
     }
 
     @Test
-    fun parseUpdateMessageIdReadsRandomAndServerId() {
-        assertEquals(99L to 44, parseUpdateMessageId("UpdateMessageId:99:44"))
-        assertNull(parseUpdateMessageId("UpdateMessageId"))
-        assertNull(parseUpdateMessageId("UpdateMessageId:0:12"))
-        assertNull(parseUpdateMessageId("UpdateMessageId:9:0"))
-        assertNull(parseUpdateMessageId("difference_too_long"))
-    }
-
-    @Test
     fun timeoutIsTransientSendFailure() {
         val timeout = TelegramError.parse("rpc timeout")
         assertTrue(isTransientSendFailure(timeout))

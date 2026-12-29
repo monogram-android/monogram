@@ -734,6 +734,7 @@ internal class UpdatesPump(
         is UpdateEventDto.MessagesDeleted,
         is UpdateEventDto.ChannelHistoryLost,
         is UpdateEventDto.OutgoingMessageAcknowledged,
+        is UpdateEventDto.OutgoingMessageId,
         is UpdateEventDto.MessagePinsChanged,
         is UpdateEventDto.MessageReactions,
         is UpdateEventDto.PollChanged,

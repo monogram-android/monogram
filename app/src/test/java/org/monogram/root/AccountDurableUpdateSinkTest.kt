@@ -12,7 +12,7 @@ import org.monogram.network.bridge.UpdatesCursor
 
 class AccountDurableUpdateSinkTest {
     @Test
-    fun updateMessageIdMarkerBindsPendingRowInWarmup() = runBlocking {
+    fun outgoingMessageIdBindsPendingRowInWarmup() = runBlocking {
         val recorded = mutableListOf<Pair<Long, Int>>()
         val warmup = object : OfflineWarmup(db = null) {
             override suspend fun applyDurableBatch(
@@ -37,7 +37,7 @@ class AccountDurableUpdateSinkTest {
                 batchId = 10L,
                 cursor = UpdatesCursor(1, 0, 1, 1),
                 channelCursors = emptyMap(),
-                updates = listOf(MtprotoUpdate.Ignored("UpdateMessageId:999:44")),
+                updates = listOf(MtprotoUpdate.OutgoingMessageId(999L, 44)),
             ),
         )
         assertTrue(committed)

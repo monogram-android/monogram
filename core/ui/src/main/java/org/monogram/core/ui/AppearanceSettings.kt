@@ -76,6 +76,7 @@ data class AppearanceState(
     val sendByEnter: Boolean = false,
     val fixLinkPreviews: Boolean = true,
     val showAiWritingButton: Boolean = true,
+    val animationsEnabled: Boolean = true,
     val ivFontSize: Int = AppearanceSettings.DEFAULT_IV_FONT_SIZE,
     val messageTextSize: Int = AppearanceSettings.DEFAULT_MESSAGE_TEXT_SIZE,
     val lineSpacing: Float = AppearanceSettings.DEFAULT_LINE_SPACING,
@@ -127,6 +128,7 @@ object AppearanceSettings {
     private const val KEY_SEND_BY_ENTER = "send_by_enter"
     private const val KEY_FIX_LINK_PREVIEWS = "fix_link_previews"
     private const val KEY_SHOW_AI_WRITING_BUTTON = "show_ai_writing_button"
+    private const val KEY_ANIMATIONS = "animations_enabled"
     private const val KEY_IV_FONT_SIZE = "iv_font_size"
     private const val KEY_LIST_PANE_WIDTH = "list_pane_width"
 
@@ -176,6 +178,7 @@ object AppearanceSettings {
             sendByEnter = prefs.getBoolean(KEY_SEND_BY_ENTER, false),
             fixLinkPreviews = prefs.getBoolean(KEY_FIX_LINK_PREVIEWS, true),
             showAiWritingButton = prefs.getBoolean(KEY_SHOW_AI_WRITING_BUTTON, true),
+            animationsEnabled = prefs.getBoolean(KEY_ANIMATIONS, true),
             ivFontSize = parseIvFontSize(prefs.getInt(KEY_IV_FONT_SIZE, DEFAULT_IV_FONT_SIZE)),
             messageTextSize = parseMessageTextSize(
                 prefs.getInt(KEY_MESSAGE_TEXT_SIZE, DEFAULT_MESSAGE_TEXT_SIZE),
@@ -287,6 +290,11 @@ object AppearanceSettings {
         persist()
     }
 
+    fun setAnimationsEnabled(enabled: Boolean) {
+        mutable.update { it.copy(animationsEnabled = enabled) }
+        persist()
+    }
+
     fun setListPaneWidth(width: Int) {
         mutable.update { it.copy(listPaneWidth = parseListPaneWidth(width)) }
         persist()
@@ -335,6 +343,7 @@ object AppearanceSettings {
                 .putBoolean(KEY_SEND_BY_ENTER, current.sendByEnter)
                 .putBoolean(KEY_FIX_LINK_PREVIEWS, current.fixLinkPreviews)
                 .putBoolean(KEY_SHOW_AI_WRITING_BUTTON, current.showAiWritingButton)
+                .putBoolean(KEY_ANIMATIONS, current.animationsEnabled)
                 .putInt(KEY_IV_FONT_SIZE, current.ivFontSize)
                 .putInt(KEY_MESSAGE_TEXT_SIZE, current.messageTextSize)
                 .putFloat(KEY_LINE_SPACING, current.lineSpacing)

@@ -9,6 +9,8 @@ data class ForumTopic(
     val iconColor: Int = 0,
     val iconEmojiId: Long? = null,
     val topMessageId: Int = 0,
+    /** Date of [topMessageId]; forum pagination cursor date, 0 when unknown. */
+    val topMessageDate: Int = 0,
     val date: Int = 0,
     val unreadCount: Int = 0,
     val unreadMentionsCount: Int = 0,
@@ -98,13 +100,20 @@ object ForumIo {
         return topicId(message, true) == want
     }
 
-    /** Hidden General sits above the list, then pinned, then the rest by date. */
+    /**
+     * Hidden General sits above the list, then pinned topics, then the rest by
+     * most recent message. `date` is the topic creation date, so it only breaks
+     * ties (topics without a known last message); message ids grow with time
+     * in a channel.
+     */
     fun sortForumTopics(topics: List<ForumTopic>): List<ForumTopic> {
         if (topics.size <= 1) return topics
         return topics.sortedWith(
             compareByDescending<ForumTopic> { it.hidden }
                 .thenByDescending { it.pinned }
-                .thenByDescending { it.date },
+                .thenByDescending { it.topMessageId }
+                .thenByDescending { it.date }
+                .thenByDescending { it.id },
         )
     }
 

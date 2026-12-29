@@ -99,6 +99,7 @@ internal fun ForumTopicDto.toModel(): ForumTopic = ForumTopic(
     iconColor = iconColor,
     iconEmojiId = iconEmojiId,
     topMessageId = topMessage,
+    topMessageDate = topMessageDate,
     date = date,
     unreadCount = unreadCount,
     unreadMentionsCount = unreadMentionsCount,

@@ -95,6 +95,33 @@ class ForumIoTest {
     }
 
     @Test
+    fun topicsOrderByMostRecentMessageNotCreationDate() {
+        val oldButActive = ForumTopic(id = 2, title = "Old", date = 100, topMessageId = 900)
+        val newButQuiet = ForumTopic(id = 3, title = "New", date = 999, topMessageId = 50)
+        val middle = ForumTopic(id = 4, title = "Middle", date = 500, topMessageId = 400)
+        val sorted = ForumIo.sortForumTopics(listOf(newButQuiet, middle, oldButActive))
+        assertEquals(listOf(2, 4, 3), sorted.map { it.id })
+    }
+
+    @Test
+    fun pinnedTopicsStayAboveMoreRecentUnpinnedTopics() {
+        val pinnedQuiet = ForumTopic(id = 2, title = "Pinned", pinned = true, date = 100, topMessageId = 10)
+        val pinnedActive = ForumTopic(id = 3, title = "Pinned active", pinned = true, date = 90, topMessageId = 80)
+        val unpinnedActive = ForumTopic(id = 4, title = "Active", date = 999, topMessageId = 900)
+        val sorted = ForumIo.sortForumTopics(listOf(unpinnedActive, pinnedQuiet, pinnedActive))
+        assertEquals(listOf(3, 2, 4), sorted.map { it.id })
+    }
+
+    @Test
+    fun topicsWithoutLastMessageFallBackToCreationDate() {
+        val active = ForumTopic(id = 2, title = "Active", date = 100, topMessageId = 5)
+        val emptyNew = ForumTopic(id = 3, title = "Empty new", date = 999)
+        val emptyOld = ForumTopic(id = 4, title = "Empty old", date = 500)
+        val sorted = ForumIo.sortForumTopics(listOf(emptyOld, emptyNew, active))
+        assertEquals(listOf(2, 3, 4), sorted.map { it.id })
+    }
+
+    @Test
     fun outgoingTopicStampUsesTopicAsReply() {
         val (reply, top) = ForumIo.sendReplyIds(42, 9)
         assertEquals(9, reply)

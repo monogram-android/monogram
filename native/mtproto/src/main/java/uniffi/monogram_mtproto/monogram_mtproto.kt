@@ -3869,6 +3869,8 @@ data class DialogsPageDto (
     var `nextCursor`: DialogsCursorDto?
     ,
     var `isSlice`: kotlin.Boolean
+    ,
+    var `archiveUnreadChats`: kotlin.Int? = null
 
 ){
 
@@ -3889,6 +3891,7 @@ public object FfiConverterTypeDialogsPageDto: FfiConverterRustBuffer<DialogsPage
             FfiConverterInt.read(buf),
             FfiConverterOptionalTypeDialogsCursorDto.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterOptionalInt.read(buf),
         )
     }
 
@@ -3896,7 +3899,8 @@ public object FfiConverterTypeDialogsPageDto: FfiConverterRustBuffer<DialogsPage
             FfiConverterSequenceTypeChatDto.allocationSize(value.`chats`) +
             FfiConverterInt.allocationSize(value.`rawCount`) +
             FfiConverterOptionalTypeDialogsCursorDto.allocationSize(value.`nextCursor`) +
-            FfiConverterBoolean.allocationSize(value.`isSlice`)
+            FfiConverterBoolean.allocationSize(value.`isSlice`) +
+            FfiConverterOptionalInt.allocationSize(value.`archiveUnreadChats`)
     )
 
     override fun write(value: DialogsPageDto, buf: ByteBuffer) {
@@ -3904,6 +3908,7 @@ public object FfiConverterTypeDialogsPageDto: FfiConverterRustBuffer<DialogsPage
             FfiConverterInt.write(value.`rawCount`, buf)
             FfiConverterOptionalTypeDialogsCursorDto.write(value.`nextCursor`, buf)
             FfiConverterBoolean.write(value.`isSlice`, buf)
+            FfiConverterOptionalInt.write(value.`archiveUnreadChats`, buf)
     }
 }
 
@@ -4112,6 +4117,8 @@ data class ForumTopicDto (
     ,
     var `topMessage`: kotlin.Int
     ,
+    var `topMessageDate`: kotlin.Int
+    ,
     var `date`: kotlin.Int
     ,
     var `unreadCount`: kotlin.Int
@@ -4163,6 +4170,7 @@ public object FfiConverterTypeForumTopicDto: FfiConverterRustBuffer<ForumTopicDt
             FfiConverterInt.read(buf),
             FfiConverterInt.read(buf),
             FfiConverterInt.read(buf),
+            FfiConverterInt.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
@@ -4180,6 +4188,7 @@ public object FfiConverterTypeForumTopicDto: FfiConverterRustBuffer<ForumTopicDt
             FfiConverterInt.allocationSize(value.`iconColor`) +
             FfiConverterOptionalLong.allocationSize(value.`iconEmojiId`) +
             FfiConverterInt.allocationSize(value.`topMessage`) +
+            FfiConverterInt.allocationSize(value.`topMessageDate`) +
             FfiConverterInt.allocationSize(value.`date`) +
             FfiConverterInt.allocationSize(value.`unreadCount`) +
             FfiConverterInt.allocationSize(value.`unreadMentionsCount`) +
@@ -4201,6 +4210,7 @@ public object FfiConverterTypeForumTopicDto: FfiConverterRustBuffer<ForumTopicDt
             FfiConverterInt.write(value.`iconColor`, buf)
             FfiConverterOptionalLong.write(value.`iconEmojiId`, buf)
             FfiConverterInt.write(value.`topMessage`, buf)
+            FfiConverterInt.write(value.`topMessageDate`, buf)
             FfiConverterInt.write(value.`date`, buf)
             FfiConverterInt.write(value.`unreadCount`, buf)
             FfiConverterInt.write(value.`unreadMentionsCount`, buf)
@@ -4910,6 +4920,10 @@ data class MessageDto (
     var `isRich`: kotlin.Boolean? = null
     ,
     var `replyQuoteOffset`: kotlin.Int? = null
+    ,
+    var `mediaSpoiler`: kotlin.Boolean? = null
+    ,
+    var `mediaTtlSeconds`: kotlin.Int? = null
 
 ){
 
@@ -4974,6 +4988,8 @@ public object FfiConverterTypeMessageDto: FfiConverterRustBuffer<MessageDto> {
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalBoolean.read(buf),
             FfiConverterOptionalInt.read(buf),
+            FfiConverterOptionalBoolean.read(buf),
+            FfiConverterOptionalInt.read(buf),
         )
     }
 
@@ -5025,7 +5041,9 @@ public object FfiConverterTypeMessageDto: FfiConverterRustBuffer<MessageDto> {
             FfiConverterOptionalString.allocationSize(value.`replySenderName`) +
             FfiConverterOptionalString.allocationSize(value.`replyMediaKind`) +
             FfiConverterOptionalBoolean.allocationSize(value.`isRich`) +
-            FfiConverterOptionalInt.allocationSize(value.`replyQuoteOffset`)
+            FfiConverterOptionalInt.allocationSize(value.`replyQuoteOffset`) +
+            FfiConverterOptionalBoolean.allocationSize(value.`mediaSpoiler`) +
+            FfiConverterOptionalInt.allocationSize(value.`mediaTtlSeconds`)
     )
 
     override fun write(value: MessageDto, buf: ByteBuffer) {
@@ -5077,6 +5095,8 @@ public object FfiConverterTypeMessageDto: FfiConverterRustBuffer<MessageDto> {
             FfiConverterOptionalString.write(value.`replyMediaKind`, buf)
             FfiConverterOptionalBoolean.write(value.`isRich`, buf)
             FfiConverterOptionalInt.write(value.`replyQuoteOffset`, buf)
+            FfiConverterOptionalBoolean.write(value.`mediaSpoiler`, buf)
+            FfiConverterOptionalInt.write(value.`mediaTtlSeconds`, buf)
     }
 }
 
@@ -6728,6 +6748,10 @@ data class UploadItemDto (
     var `height`: kotlin.Int
     ,
     var `randomId`: kotlin.Long
+    ,
+    var `spoiler`: kotlin.Boolean = false
+    ,
+    var `ttlSeconds`: kotlin.Int? = null
 
 ){
 
@@ -6754,6 +6778,8 @@ public object FfiConverterTypeUploadItemDto: FfiConverterRustBuffer<UploadItemDt
             FfiConverterInt.read(buf),
             FfiConverterInt.read(buf),
             FfiConverterLong.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalInt.read(buf),
         )
     }
 
@@ -6767,7 +6793,9 @@ public object FfiConverterTypeUploadItemDto: FfiConverterRustBuffer<UploadItemDt
             FfiConverterInt.allocationSize(value.`duration`) +
             FfiConverterInt.allocationSize(value.`width`) +
             FfiConverterInt.allocationSize(value.`height`) +
-            FfiConverterLong.allocationSize(value.`randomId`)
+            FfiConverterLong.allocationSize(value.`randomId`) +
+            FfiConverterBoolean.allocationSize(value.`spoiler`) +
+            FfiConverterOptionalInt.allocationSize(value.`ttlSeconds`)
     )
 
     override fun write(value: UploadItemDto, buf: ByteBuffer) {
@@ -6781,6 +6809,8 @@ public object FfiConverterTypeUploadItemDto: FfiConverterRustBuffer<UploadItemDt
             FfiConverterInt.write(value.`width`, buf)
             FfiConverterInt.write(value.`height`, buf)
             FfiConverterLong.write(value.`randomId`, buf)
+            FfiConverterBoolean.write(value.`spoiler`, buf)
+            FfiConverterOptionalInt.write(value.`ttlSeconds`, buf)
     }
 }
 

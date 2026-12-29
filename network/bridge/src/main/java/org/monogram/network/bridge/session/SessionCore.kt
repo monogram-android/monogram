@@ -151,7 +151,13 @@ internal class SessionCore(
     override suspend fun exportLoginToken(): Outcome<QrLogin> {
         sessionDead = false
         when (val connected = connect()) {
-            is Outcome.Err -> return connected
+            is Outcome.Err -> return if (
+                connected.telegramError.type == "SESSION_PASSWORD_NEEDED"
+            ) {
+                Outcome.Ok(QrLogin.AwaitingPassword)
+            } else {
+                connected
+            }
             is Outcome.Ok -> Unit
         }
         return try {
@@ -180,7 +186,12 @@ internal class SessionCore(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            fail(e, "auth.exportLoginToken failed")
+            if (TelegramError.parse(failureText(e)).type == "SESSION_PASSWORD_NEEDED") {
+                Outcome.Ok(QrLogin.AwaitingPassword)
+            } else {
+                // Pending QR authorization belongs to AuthStore, not the signed-in account.
+                fail(e, "auth.exportLoginToken failed", degradeHome = false)
+            }
         }
     }
 

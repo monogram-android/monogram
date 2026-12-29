@@ -133,7 +133,6 @@ internal class AuthStoreFactory(
         private var qrJob: Job? = null
         private var passwordJob: Job? = null
         private var qrPasswordPending = false
-        private var qrScreenActive = true
 
         override fun executeIntent(intent: AuthStore.Intent) {
             when (intent) {
@@ -158,17 +157,11 @@ internal class AuthStoreFactory(
                 AuthStore.Intent.BackToPhone -> backToPhone()
                 AuthStore.Intent.StartQrLogin -> if (!state().loading) startQrLogin()
                 AuthStore.Intent.ResumeQrLogin -> {
-                    qrScreenActive = true
-                    if (qrJob?.isActive != true) {
-                        when {
-                            state().phase is AuthStore.Phase.QrEntry -> startQrLogin()
-                            qrPasswordPending && state().phase is AuthStore.Phase.PasswordEntry &&
-                                !state().loading -> watchQrPassword()
-                        }
+                    if (qrJob?.isActive != true && state().phase is AuthStore.Phase.QrEntry) {
+                        startQrLogin()
                     }
                 }
                 AuthStore.Intent.PauseQrLogin -> {
-                    qrScreenActive = false
                     qrJob?.cancel()
                     if (state().phase is AuthStore.Phase.QrEntry) {
                         dispatch(Msg.Phase(AuthStore.Phase.QrEntry()))
@@ -249,18 +242,19 @@ internal class AuthStoreFactory(
                     dispatch(Msg.Loading(true))
                     val code = when (val result = client.exportLoginToken()) {
                         is Outcome.Err -> {
-                            dispatch(Msg.Phase(AuthStore.Phase.QrEntry()))
-                            dispatch(Msg.Error(AuthStore.Error.Rpc(result.telegramError)))
-                            dispatch(Msg.Loading(false))
+                            if (result.telegramError.type == "SESSION_PASSWORD_NEEDED") {
+                                enterQrPassword()
+                            } else {
+                                dispatch(Msg.Phase(AuthStore.Phase.QrEntry()))
+                                dispatch(Msg.Error(AuthStore.Error.Rpc(result.telegramError)))
+                                dispatch(Msg.Loading(false))
+                            }
                             return@launch
                         }
                         is Outcome.Ok -> when (val login = result.value) {
                             is QrLogin.Code -> login
                             QrLogin.AwaitingPassword -> {
-                                qrPasswordPending = true
-                                dispatch(Msg.Phase(AuthStore.Phase.PasswordEntry))
-                                dispatch(Msg.Loading(false))
-                                watchQrPassword()
+                                enterQrPassword()
                                 return@launch
                             }
                             is QrLogin.Authorized -> {
@@ -279,6 +273,10 @@ internal class AuthStoreFactory(
                         when (val update = client.pollLoginToken()) {
                             is Outcome.Ok -> if (update.value) break
                             is Outcome.Err -> {
+                                if (update.telegramError.type == "SESSION_PASSWORD_NEEDED") {
+                                    enterQrPassword()
+                                    return@launch
+                                }
                                 if (update.telegramError.requiresReauth) {
                                     backToPhone()
                                     return@launch
@@ -294,43 +292,13 @@ internal class AuthStoreFactory(
             }
         }
 
-        private fun watchQrPassword() {
-            qrJob?.cancel()
-            if (!qrScreenActive) return
-            qrJob = scope.launch {
-                var pollsSinceProbe = 0
-                while (isActive && qrPasswordPending && state().phase is AuthStore.Phase.PasswordEntry) {
-                    delay(1000)
-                    val result = client.pollLoginToken()
-                    if (result is Outcome.Err && result.telegramError.requiresReauth) {
-                        backToPhone()
-                        return@launch
-                    }
-                    // A quiet update stream does not verify that the pending authorization exists.
-                    if (result is Outcome.Ok && !result.value && ++pollsSinceProbe < 3) continue
-                    pollsSinceProbe = 0
-                    when (val probe = client.exportLoginToken()) {
-                        is Outcome.Ok -> when (val login = probe.value) {
-                            QrLogin.AwaitingPassword -> Unit
-                            is QrLogin.Code -> {
-                                backToPhone()
-                                return@launch
-                            }
-                            is QrLogin.Authorized -> {
-                                qrPasswordPending = false
-                                dispatch(Msg.Phase(AuthStore.Phase.Authorized(login.session)))
-                                dispatch(Msg.Loading(false))
-                                publish(AuthStore.Label.Authorized(login.session))
-                                return@launch
-                            }
-                        }
-                        is Outcome.Err -> if (probe.telegramError.requiresReauth) {
-                            backToPhone()
-                            return@launch
-                        }
-                    }
-                }
-            }
+        // The pending authorization is completed by checkPassword alone.
+        // Re-exporting a login token here would supersede it with a fresh
+        // QR token and drop the password step back to phone entry.
+        private fun enterQrPassword() {
+            qrPasswordPending = true
+            dispatch(Msg.Phase(AuthStore.Phase.PasswordEntry))
+            dispatch(Msg.Loading(false))
         }
 
         private fun sendCode() {
@@ -502,9 +470,6 @@ internal class AuthStoreFactory(
                     }
                 }
                 dispatch(Msg.Loading(false))
-                if (qrPasswordPending && state().phase is AuthStore.Phase.PasswordEntry) {
-                    watchQrPassword()
-                }
             }
         }
     }

@@ -80,11 +80,8 @@ import com.arkivanov.decompose.ExperimentalDecomposeApi
 import com.arkivanov.decompose.FaultyDecomposeApi
 import com.arkivanov.decompose.extensions.compose.stack.Children
 import com.arkivanov.decompose.extensions.compose.stack.animation.Direction
-import com.arkivanov.decompose.extensions.compose.stack.animation.fade
-import com.arkivanov.decompose.extensions.compose.stack.animation.plus
 import com.arkivanov.decompose.extensions.compose.stack.animation.predictiveback.predictiveBackAnimatable
 import com.arkivanov.decompose.extensions.compose.stack.animation.predictiveback.predictiveBackAnimation
-import com.arkivanov.decompose.extensions.compose.stack.animation.slide
 import com.arkivanov.decompose.extensions.compose.stack.animation.stackAnimation
 import com.arkivanov.decompose.extensions.compose.stack.animation.stackAnimator
 import com.arkivanov.decompose.extensions.compose.subscribeAsState
@@ -95,6 +92,7 @@ import org.monogram.core.models.canSelectAsForwardRecipient
 import org.monogram.core.ui.AppearanceSettings
 import org.monogram.core.ui.collectWhenActive
 import org.monogram.core.ui.components.LocalMediaAnimationEnabled
+import org.monogram.core.ui.components.animationsEnabled
 import org.monogram.core.ui.media.LocalPictureInPictureActive
 import org.monogram.core.ui.media.MediaMotion
 import org.monogram.core.ui.media.MediaPlaybackHolder
@@ -187,7 +185,7 @@ private fun RootPlaybackContent(
     }
     val layoutDirection = LocalLayoutDirection.current
     val direction = if (layoutDirection == LayoutDirection.Ltr) 1f else -1f
-    val motion = mediaViewerMotionEnabled()
+    val motion = animationsEnabled()
     val gestureDispatcher = remember {
         com.arkivanov.essenty.backhandler.BackDispatcher()
     }
@@ -197,31 +195,23 @@ private fun RootPlaybackContent(
     val animation = remember(backHandler, direction, motion) {
         val spec =
             tween<Float>(durationMillis = if (motion) 280 else 0, easing = FastOutSlowInEasing)
-        val settingsSlide = fade(animationSpec = spec) + slide(animationSpec = spec)
+        // Both screens stay opaque: fading either one let the container
+        // background show through mid-transition. The front screen slides
+        // over the back screen, which only parallaxes a quarter width.
         val screenSlide = stackAnimator(animationSpec = spec) { factor, animDirection, content ->
-            val alphaProgress = 1f - factor
             content(
                 Modifier.graphicsLayer {
                     val width = size.width
                     translationX = when (animDirection) {
-                        Direction.ENTER_FRONT -> width * factor
-                        Direction.EXIT_FRONT -> width * factor
-                        Direction.ENTER_BACK -> width * factor * 0.25f
-                        Direction.EXIT_BACK -> width * factor
+                        Direction.ENTER_FRONT, Direction.EXIT_FRONT -> width * factor
+                        Direction.ENTER_BACK, Direction.EXIT_BACK -> -width * 0.25f * factor
                     }
-                    alpha = alphaProgress
                 },
             )
         }
         predictiveBackAnimation<RootComponent.Config, RootComponent.Child>(
             backHandler = backHandler,
-            fallbackAnimation = stackAnimation { child, other, _ ->
-                val settingsNav =
-                    child.configuration is RootComponent.Config.Settings || other.configuration is RootComponent.Config.Settings
-                val proxyNav =
-                    child.configuration is RootComponent.Config.Proxy || other.configuration is RootComponent.Config.Proxy
-                if (settingsNav || proxyNav) settingsSlide else screenSlide
-            },
+            fallbackAnimation = stackAnimation(screenSlide),
             selector = { event, _, _ ->
                 predictiveBackAnimatable(
                     initialBackEvent = event,
@@ -310,6 +300,19 @@ private fun RootPlaybackContent(
                 compactHome && currentStack.active.instance !is RootComponent.Child.Home && recipient == null
             val dialogCovered =
                 dialogEntry != null && currentStack.active.instance !is RootComponent.Child.Dialog
+            // Stay under the exiting screen until its slide settles, instead
+            // of jumping above it in the frame Home becomes active again.
+            var homeRaised by remember { mutableStateOf(!homeCovered) }
+            LaunchedEffect(homeCovered, motion) {
+                when {
+                    homeCovered -> homeRaised = false
+                    !motion -> homeRaised = true
+                    else -> {
+                        delay(300)
+                        homeRaised = true
+                    }
+                }
+            }
             // Leave loops running through the screen change, then park them on frame 0.
             val homeMediaHeld = rememberDelayedHold(homeCovered)
             val dialogMediaHeld = rememberDelayedHold(dialogCovered)
@@ -552,7 +555,7 @@ private fun RootPlaybackContent(
                             Box(
                                 Modifier
                                     .fillMaxSize()
-                                    .zIndex(if (homeCovered) -1f else 0f)
+                                    .zIndex(if (homeCovered || !homeRaised) -1f else 0f)
                                     .then(
                                         if (homeCovered) {
                                             Modifier.semantics { hideFromAccessibility() }

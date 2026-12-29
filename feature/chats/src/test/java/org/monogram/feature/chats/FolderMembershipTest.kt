@@ -409,6 +409,26 @@ class FolderMembershipTest {
     }
 
     @Test
+    fun stalePinnedOrderOnUnpinnedChatDoesNotOutrankNewerChats() {
+        val folder =
+            Folder(
+                id = 9,
+                title = "People",
+                chatIds = listOf(PeerId(1), PeerId(2), PeerId(3)),
+                pinnedChatIds = listOf(PeerId(3)),
+            )
+        val chats =
+            listOf(
+                chat(1, date = 10).copy(pinnedOrder = 0, lastMessageId = 1),
+                chat(2, date = 30).copy(lastMessageId = 2),
+                chat(3, date = 20).copy(lastMessageId = 3),
+            )
+        val shown = visibleChats(chats, listOf(folder), 9)
+        assertEquals(listOf(3L, 2L, 1L), shown.map { it.id.value })
+        assertEquals(Int.MAX_VALUE, shown[2].pinnedOrder)
+    }
+
+    @Test
     fun folderWithoutPinsIgnoresMainListPins() {
         val folder =
             Folder(

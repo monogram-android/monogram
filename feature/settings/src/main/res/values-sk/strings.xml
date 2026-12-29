@@ -226,6 +226,8 @@
     <string name="settings_chat_list">Zoznam chatov</string>
     <string name="settings_muted_counter">Zobraziť počítadlo stlmených</string>
     <string name="settings_muted_counter_sub">Zobraziť stlmené neprečítané chaty</string>
+    <string name="settings_animations">Animácie</string>
+    <string name="settings_animations_sub">Animovať prechody obrazoviek</string>
     <string name="settings_folders_at_bottom">Priečinky dole</string>
     <string name="settings_folders_at_bottom_sub">Zobraziť priečinky v plávajúcom paneli</string>
     <string name="settings_preview_lines">Riadok chatu</string>

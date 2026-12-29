@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.MarkChatRead
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
@@ -112,6 +113,8 @@ internal fun ChatsTopBar(
     onAddAccount: () -> Unit = {},
     accountMenuLabel: String = "Accounts",
     addAccountLabel: String = "Add account",
+    archiveLabel: String = "Archived Chats",
+    onOpenArchive: (() -> Unit)? = null,
 ) {
     // Pinned single-row bar: it never moves, only its surface tone and content change.
     val containerColor by animateColorAsState(
@@ -193,6 +196,8 @@ internal fun ChatsTopBar(
                 onAddAccount = onAddAccount,
                 accountMenuLabel = accountMenuLabel,
                 addAccountLabel = addAccountLabel,
+                archiveLabel = archiveLabel,
+                onOpenArchive = onOpenArchive,
             )
         },
         colors = TopAppBarDefaults.topAppBarColors(
@@ -352,6 +357,8 @@ private fun AccountAvatar(
     onAddAccount: () -> Unit,
     accountMenuLabel: String,
     addAccountLabel: String,
+    archiveLabel: String,
+    onOpenArchive: (() -> Unit)?,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Box {
@@ -423,6 +430,16 @@ private fun AccountAvatar(
                 }
                 AppMenuDivider()
                 AppMenuGroup {
+                    if (onOpenArchive != null) {
+                        AppMenuItem(
+                            text = archiveLabel,
+                            icon = Icons.Outlined.Inventory2,
+                            onClick = {
+                                menuOpen = false
+                                onOpenArchive()
+                            },
+                        )
+                    }
                     AppMenuItem(
                         text = addAccountLabel,
                         icon = Icons.Outlined.Add,

@@ -424,6 +424,9 @@ fun ChatsContent(
             FolderChips(folderChipItems(badges, folderSnapshot, allChatsLabel, showMutedCounter, showAllChats))
         }
     val showFolderChips = remember(chipItems) { showsFolderChipRow(chipItems.items) }
+    LaunchedEffect(showFolderChips) {
+        if (!showFolderChips) folderMenu = null
+    }
     val chipFolderIds = remember(chipItems) { chipItems.items.map { it.id } }
     val allChats = remember { ChatListSnapshot() }
     val shownChats = remember { ChatListSnapshot() }
@@ -632,6 +635,8 @@ fun ChatsContent(
                         onAddAccount = component::addAccount,
                         accountMenuLabel = stringResource(R.string.chats_accounts),
                         addAccountLabel = stringResource(R.string.chats_add_account),
+                        archiveLabel = archiveLabel,
+                        onOpenArchive = if (!showFolderChips && !archive) stableOpenArchive else null,
                         proxyStatus = proxyStatus,
                         proxyStatusLabel = stringResource(R.string.chats_proxy_status),
                     )

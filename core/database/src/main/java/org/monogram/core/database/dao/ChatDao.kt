@@ -68,17 +68,19 @@ interface ChatDao {
         delta: Int,
     )
 
-    @Query("SELECT * FROM chats ORDER BY pinned DESC, pinnedOrder ASC, lastMessageDate DESC, id DESC")
+    // Unpinned rows rank last regardless of any stale pinnedOrder left on
+    // the row, so they order by date alone.
+    @Query("SELECT * FROM chats ORDER BY pinned DESC, (CASE WHEN pinned THEN pinnedOrder ELSE 2147483647 END) ASC, lastMessageDate DESC, id DESC")
     suspend fun observeAll(): List<ChatEntity>
 
-    @Query("SELECT * FROM chats ORDER BY pinned DESC, pinnedOrder ASC, lastMessageDate DESC, id DESC")
+    @Query("SELECT * FROM chats ORDER BY pinned DESC, (CASE WHEN pinned THEN pinnedOrder ELSE 2147483647 END) ASC, lastMessageDate DESC, id DESC")
     fun observeCatalog(): Flow<List<ChatEntity>>
 
     @Query(
         """
         SELECT * FROM chats
         WHERE `left` = 0 AND archived = 0
-        ORDER BY pinned DESC, pinnedOrder ASC, lastMessageDate DESC, id DESC
+        ORDER BY pinned DESC, (CASE WHEN pinned THEN pinnedOrder ELSE 2147483647 END) ASC, lastMessageDate DESC, id DESC
         LIMIT :limit OFFSET :offset
         """,
     )
@@ -91,7 +93,7 @@ interface ChatDao {
         """
         SELECT * FROM chats
         WHERE `left` = 0 AND archived = 1
-        ORDER BY pinned DESC, pinnedOrder ASC, lastMessageDate DESC, id DESC
+        ORDER BY pinned DESC, (CASE WHEN pinned THEN pinnedOrder ELSE 2147483647 END) ASC, lastMessageDate DESC, id DESC
         LIMIT :limit
         """,
     )
@@ -112,7 +114,7 @@ interface ChatDao {
         """
         SELECT * FROM chats
         WHERE `left` = 0 AND archived = :archived
-        ORDER BY pinned ASC, pinnedOrder DESC, lastMessageDate ASC, id ASC
+        ORDER BY pinned ASC, (CASE WHEN pinned THEN pinnedOrder ELSE 2147483647 END) DESC, lastMessageDate ASC, id ASC
         LIMIT 1
         """,
     )
@@ -123,13 +125,13 @@ interface ChatDao {
         SELECT * FROM chats
         WHERE `left` = 0 AND archived = :archived AND (
             pinned < :pinned OR
-            (pinned = :pinned AND pinnedOrder > :pinnedOrder) OR
-            (pinned = :pinned AND pinnedOrder = :pinnedOrder AND
+            (pinned = :pinned AND (CASE WHEN pinned THEN pinnedOrder ELSE 2147483647 END) > (CASE WHEN :pinned THEN :pinnedOrder ELSE 2147483647 END)) OR
+            (pinned = :pinned AND (CASE WHEN pinned THEN pinnedOrder ELSE 2147483647 END) = (CASE WHEN :pinned THEN :pinnedOrder ELSE 2147483647 END) AND
                 (:date IS NOT NULL AND (lastMessageDate < :date OR lastMessageDate IS NULL))) OR
-            (pinned = :pinned AND pinnedOrder = :pinnedOrder AND
+            (pinned = :pinned AND (CASE WHEN pinned THEN pinnedOrder ELSE 2147483647 END) = (CASE WHEN :pinned THEN :pinnedOrder ELSE 2147483647 END) AND
                 lastMessageDate IS :date AND id < :id)
         )
-        ORDER BY pinned DESC, pinnedOrder ASC, lastMessageDate DESC, id DESC
+        ORDER BY pinned DESC, (CASE WHEN pinned THEN pinnedOrder ELSE 2147483647 END) ASC, lastMessageDate DESC, id DESC
         LIMIT :limit
         """,
     )

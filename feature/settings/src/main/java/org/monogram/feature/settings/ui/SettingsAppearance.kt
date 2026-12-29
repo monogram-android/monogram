@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Animation
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.BrightnessAuto
 import androidx.compose.material.icons.outlined.Check
@@ -131,6 +132,15 @@ internal fun LazyListScope.appearanceItems(
             )
             SettingsCardDivider()
             MessageTextSizeRow(appearance)
+            SettingsCardDivider()
+            SwitchRow(
+                icon = Icons.Outlined.Animation,
+                iconColor = MaterialTheme.colorScheme.secondary,
+                title = stringResource(R.string.settings_animations),
+                subtitle = stringResource(R.string.settings_animations_sub),
+                checked = appearance.animationsEnabled,
+                onCheckedChange = AppearanceSettings::setAnimationsEnabled,
+            )
         }
     }
 

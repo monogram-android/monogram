@@ -226,6 +226,8 @@
     <string name="settings_chat_list">Chat list</string>
     <string name="settings_muted_counter">Show muted counter</string>
     <string name="settings_muted_counter_sub">Show muted unread chats</string>
+    <string name="settings_animations">Animations</string>
+    <string name="settings_animations_sub">Animate screen transitions</string>
     <string name="settings_folders_at_bottom">Folders at the bottom</string>
     <string name="settings_folders_at_bottom_sub">Show chat folders in a floating bar</string>
     <string name="settings_preview_lines">Chat row</string>

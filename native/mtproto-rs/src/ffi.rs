@@ -1077,6 +1077,7 @@ pub fn forward_messages(
         message_ids,
         to_chat_id,
         drop_author,
+        false,
     )
 }
 

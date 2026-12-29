@@ -5,8 +5,19 @@ import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.IntOffset
+import org.monogram.core.ui.AppearanceSettings
+
+/** In-app Animations toggle alone; the platform animator scale does not veto navigation. */
+@Composable
+fun animationsEnabled(): Boolean {
+    val appearance by AppearanceSettings.state.collectAsState()
+    return appearance.animationsEnabled
+}
 
 fun LazyItemScope.listItemMotion(
     animateAppearance: Boolean = true,

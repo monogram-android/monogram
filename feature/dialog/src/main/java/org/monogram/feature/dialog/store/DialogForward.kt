@@ -66,7 +66,6 @@ import org.monogram.feature.dialog.localMediaCacheKey
 import org.monogram.feature.dialog.localMediaPath
 import org.monogram.feature.dialog.mergeSenderTags
 import org.monogram.feature.dialog.nextRetryText
-import org.monogram.feature.dialog.parseUpdateMessageId
 import org.monogram.network.bridge.MtprotoClient
 import org.monogram.network.bridge.MtprotoUpdate
 import kotlin.time.Duration.Companion.milliseconds

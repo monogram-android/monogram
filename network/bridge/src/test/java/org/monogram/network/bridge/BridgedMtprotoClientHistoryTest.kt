@@ -2118,6 +2118,7 @@ class BridgedMtprotoClientHistoryTest {
             assertEquals(1, topics.size)
             assertEquals(1, topics.single().id)
             assertEquals("General", topics.single().title)
+            assertEquals(2, topics.single().topMessageDate)
             assertEquals(3, topics.single().unreadCount)
             assertEquals(42L, native.lastForumChatId)
             client.close()
@@ -3721,6 +3722,7 @@ class BridgedMtprotoClientHistoryTest {
                             iconColor = 0x6FB9F0,
                             iconEmojiId = null,
                             topMessage = 10,
+                            topMessageDate = 2,
                             date = 1,
                             unreadCount = 3,
                             unreadMentionsCount = 0,
@@ -3739,6 +3741,7 @@ class BridgedMtprotoClientHistoryTest {
                             iconColor = 0,
                             iconEmojiId = null,
                             topMessage = 0,
+                            topMessageDate = 0,
                             date = 0,
                             unreadCount = 0,
                             unreadMentionsCount = 0,

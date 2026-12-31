@@ -24,17 +24,17 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 tlottie = { path = "../../vendor/tlottie", default-features = false, features = ["cpu", "std"] }
-mono-proto-client = { git = "https://github.com/monogram-android/mono-rs", rev = "07b78fd3b85be3b26fc9e84625b193b63b171b9c", version = "0.1.0" }
-mono-proto = { git = "https://github.com/monogram-android/mono-rs", rev = "07b78fd3b85be3b26fc9e84625b193b63b171b9c", version = "0.2.0" }
-mono-proto-media = { git = "https://github.com/monogram-android/mono-rs", rev = "07b78fd3b85be3b26fc9e84625b193b63b171b9c", version = "0.1.0" }
-mono-proto-messages = { git = "https://github.com/monogram-android/mono-rs", rev = "07b78fd3b85be3b26fc9e84625b193b63b171b9c", version = "0.1.0" }
-mono-proto-observability = { git = "https://github.com/monogram-android/mono-rs", rev = "07b78fd3b85be3b26fc9e84625b193b63b171b9c", version = "0.1.0" }
-mono-proto-runtime = { git = "https://github.com/monogram-android/mono-rs", rev = "07b78fd3b85be3b26fc9e84625b193b63b171b9c", version = "0.1.0" }
-mono-proto-socket = { git = "https://github.com/monogram-android/mono-rs", rev = "07b78fd3b85be3b26fc9e84625b193b63b171b9c", version = "0.1.0" }
-mono-proto-types = { git = "https://github.com/monogram-android/mono-rs", rev = "07b78fd3b85be3b26fc9e84625b193b63b171b9c", version = "0.1.0" }
+mono-proto-client = { git = "https://github.com/monogram-android/mono-rs", rev = "7baebff8ae9a36ada881cb9d965ffe9a7edc2bea", version = "0.1.0" }
+mono-proto = { git = "https://github.com/monogram-android/mono-rs", rev = "7baebff8ae9a36ada881cb9d965ffe9a7edc2bea", version = "0.2.0" }
+mono-proto-media = { git = "https://github.com/monogram-android/mono-rs", rev = "7baebff8ae9a36ada881cb9d965ffe9a7edc2bea", version = "0.1.0" }
+mono-proto-messages = { git = "https://github.com/monogram-android/mono-rs", rev = "7baebff8ae9a36ada881cb9d965ffe9a7edc2bea", version = "0.1.0" }
+mono-proto-observability = { git = "https://github.com/monogram-android/mono-rs", rev = "7baebff8ae9a36ada881cb9d965ffe9a7edc2bea", version = "0.1.0" }
+mono-proto-runtime = { git = "https://github.com/monogram-android/mono-rs", rev = "7baebff8ae9a36ada881cb9d965ffe9a7edc2bea", version = "0.1.0" }
+mono-proto-socket = { git = "https://github.com/monogram-android/mono-rs", rev = "7baebff8ae9a36ada881cb9d965ffe9a7edc2bea", version = "0.1.0" }
+mono-proto-types = { git = "https://github.com/monogram-android/mono-rs", rev = "7baebff8ae9a36ada881cb9d965ffe9a7edc2bea", version = "0.1.0" }
 
 [dev-dependencies]
-mono-proto-client = { git = "https://github.com/monogram-android/mono-rs", rev = "07b78fd3b85be3b26fc9e84625b193b63b171b9c", version = "0.1.0", features = ["test-support"] }
+mono-proto-client = { git = "https://github.com/monogram-android/mono-rs", rev = "7baebff8ae9a36ada881cb9d965ffe9a7edc2bea", version = "0.1.0", features = ["test-support"] }
 
 [build-dependencies]
 uniffi = { version = "0.32", features = ["build"] }

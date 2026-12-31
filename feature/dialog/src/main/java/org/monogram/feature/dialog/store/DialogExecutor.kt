@@ -50,7 +50,6 @@ import org.monogram.feature.dialog.encodeSenderTags
 import org.monogram.feature.dialog.forgetEvictedDialogMeta
 import org.monogram.feature.dialog.historyHasMore
 import org.monogram.feature.dialog.mergeSenderTags
-import org.monogram.feature.dialog.parseUpdateMessageId
 import org.monogram.feature.dialog.pinnedMetaKey
 import org.monogram.feature.dialog.readOnlyBarAction
 import org.monogram.feature.dialog.tagsMetaKey
@@ -464,11 +463,11 @@ internal class DialogExecutor(
                         }
                     }
 
+                    is MtprotoUpdate.OutgoingMessageId -> {
+                        bindPendingId(update.randomId, update.messageId)
+                    }
+
                     is MtprotoUpdate.Ignored -> {
-                        parseUpdateMessageId(update.kind)?.let { (randomId, messageId) ->
-                            bindPendingId(randomId, messageId)
-                            return@onEach
-                        }
                         if (state().searchQuery.isBlank() &&
                             (update.kind == "difference_too_long" || update.kind == "channel_difference_too_long:${chatId.value}")
                         ) {

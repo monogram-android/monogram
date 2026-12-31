@@ -77,6 +77,11 @@ sealed class MtprotoUpdate {
         val result: OutgoingMessageResult,
     ) : MtprotoUpdate()
 
+    data class OutgoingMessageId(
+        val randomId: Long,
+        val messageId: Int,
+    ) : MtprotoUpdate()
+
     data class ScheduledMessageChanged(
         val message: ScheduledMessage,
     ) : MtprotoUpdate()

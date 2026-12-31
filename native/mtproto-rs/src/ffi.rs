@@ -1334,15 +1334,18 @@ pub fn set_visible_update_dialog(handle: u64, peer: Option<i64>) {
 pub fn drain_updates(handle: u64) -> Result<UpdateDrainDto, MtprotoError> {
     let drain = mono_proto_client::updates::drain_updates(handle)?;
     Ok(UpdateDrainDto {
-        batches: drain.batches,
-        live_events: drain.live_events,
+        batches: drain.batches.into_iter().map(Into::into).collect(),
+        live_events: drain.live_events.into_iter().map(Into::into).collect(),
         replay_required: drain.replay_required,
     })
 }
 
 #[uniffi::export]
 pub fn pending_update_batches(handle: u64) -> Result<Vec<UpdateBatchDto>, MtprotoError> {
-    mono_proto_client::updates::pending_update_batches(handle)
+    Ok(mono_proto_client::updates::pending_update_batches(handle)?
+        .into_iter()
+        .map(Into::into)
+        .collect())
 }
 
 #[uniffi::export]

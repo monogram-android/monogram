@@ -73,3 +73,28 @@ fn adapter_settings_controls_proxy_and_progress_preserve_boundary_behavior() {
     callback("/tmp/file", 12, 34);
     assert_eq!(*events.lock().unwrap(), vec![("/tmp/file".into(), 12, 34)]);
 }
+
+#[test]
+fn protocol_metadata_crosses_ffi_as_ignored() {
+    let event = mono_proto_types::events::UpdateEventDto::ProtocolMetadata {
+        update: Box::new(
+            mono_proto_types::events::ProtocolMetadataDto::ChannelTooLong {
+                chat_id: -1001,
+                hint: Box::new(
+                    mono_proto::layer_238::api::UpdateChannelTooLongConstructor {
+                        flags: 0,
+                        channel_id: 1001,
+                        pts: None,
+                        last_msg_id: None,
+                        last_msg_date: None,
+                        last_message: None,
+                    },
+                ),
+            },
+        ),
+    };
+    assert!(matches!(
+        UpdateEventDto::from(event),
+        UpdateEventDto::Ignored { kind } if kind == "protocol_metadata"
+    ));
+}

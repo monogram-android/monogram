@@ -601,9 +601,10 @@ pub struct ChecklistTextEditDto {
     pub expected_entities_json: Option<String>,
 }
 
-pub type UpdateEventDto = mono_proto_types::events::UpdateEventDto;
-
-#[uniffi::remote(Enum)]
+/// FFI projection of `mono_proto_types::events::UpdateEventDto`.
+/// `ProtocolMetadata` carries generated TL payloads with no FFI form, so it
+/// crosses as `Ignored` instead of leaking protocol types into Kotlin.
+#[derive(uniffi::Enum)]
 pub enum UpdateEventDto {
     PollChanged {
         poll_id: i64,
@@ -721,15 +722,149 @@ pub struct ChannelCursorDto {
     pub pts: i32,
 }
 
-pub type UpdateBatchDto = mono_proto_types::dto::UpdateBatchDto;
-
-#[uniffi::remote(Record)]
+#[derive(uniffi::Record)]
 pub struct UpdateBatchDto {
     pub account_generation: i64,
     pub batch_id: i64,
     pub events: Vec<UpdateEventDto>,
     pub cursor_after: Option<UpdatesStateDto>,
     pub channel_pts_after: Vec<ChannelCursorDto>,
+}
+
+impl From<mono_proto_types::events::UpdateEventDto> for UpdateEventDto {
+    fn from(event: mono_proto_types::events::UpdateEventDto) -> Self {
+        use mono_proto_types::events::UpdateEventDto as Source;
+        match event {
+            Source::PollChanged { poll_id } => Self::PollChanged { poll_id },
+            Source::ChatsChanged => Self::ChatsChanged,
+            Source::ChannelHistoryLost { chat_id } => Self::ChannelHistoryLost { chat_id },
+            Source::MessagePinsChanged { chat_id } => Self::MessagePinsChanged { chat_id },
+            Source::DialogPinsChanged { folder_id } => Self::DialogPinsChanged { folder_id },
+            Source::FoldersChanged => Self::FoldersChanged,
+            Source::DraftChanged { draft } => Self::DraftChanged { draft },
+            Source::OutgoingMessageAcknowledged { random_id, result } => {
+                Self::OutgoingMessageAcknowledged { random_id, result }
+            }
+            Source::OutgoingMessageId {
+                random_id,
+                message_id,
+            } => Self::OutgoingMessageId {
+                random_id,
+                message_id,
+            },
+            Source::ScheduledMessageChanged { message } => {
+                Self::ScheduledMessageChanged { message }
+            }
+            Source::ScheduledMessagesDeleted {
+                chat_id,
+                message_ids,
+                sent_message_ids,
+            } => Self::ScheduledMessagesDeleted {
+                chat_id,
+                message_ids,
+                sent_message_ids,
+            },
+            Source::NewMessage { message } => Self::NewMessage { message },
+            Source::MessageContentInvalidated {
+                chat_id,
+                message_id,
+            } => Self::MessageContentInvalidated {
+                chat_id,
+                message_id,
+            },
+            Source::MessageEdited { message } => Self::MessageEdited { message },
+            Source::MessagesDeleted {
+                chat_id,
+                message_ids,
+            } => Self::MessagesDeleted {
+                chat_id,
+                message_ids,
+            },
+            Source::PeerTyping {
+                chat_id,
+                user_id,
+                thread_id,
+                typing,
+                action,
+            } => Self::PeerTyping {
+                chat_id,
+                user_id,
+                thread_id,
+                typing,
+                action,
+            },
+            Source::PeerStatus {
+                user_id,
+                status,
+                status_at,
+            } => Self::PeerStatus {
+                user_id,
+                status,
+                status_at,
+            },
+            Source::PeerEmojiStatus {
+                user_id,
+                document_id,
+                until,
+            } => Self::PeerEmojiStatus {
+                user_id,
+                document_id,
+                until,
+            },
+            Source::PeerDisplayNameChanged { user_id, title } => {
+                Self::PeerDisplayNameChanged { user_id, title }
+            }
+            Source::ReadInbox {
+                chat_id,
+                max_id,
+                still_unread,
+            } => Self::ReadInbox {
+                chat_id,
+                max_id,
+                still_unread,
+            },
+            Source::ReadOutbox { chat_id, max_id } => Self::ReadOutbox { chat_id, max_id },
+            Source::SavedGifsChanged => Self::SavedGifsChanged,
+            Source::MessageReactions {
+                chat_id,
+                message_id,
+                reactions_json,
+            } => Self::MessageReactions {
+                chat_id,
+                message_id,
+                reactions_json,
+            },
+            Source::DiscussionInbox {
+                channel_id,
+                top_message_id,
+                read_max_id,
+            } => Self::DiscussionInbox {
+                channel_id,
+                top_message_id,
+                read_max_id,
+            },
+            Source::DialogsPatched { chats } => Self::DialogsPatched { chats },
+            Source::SyncState { is_syncing } => Self::SyncState { is_syncing },
+            Source::ProtocolMetadata { .. } => Self::Ignored {
+                kind: "protocol_metadata".into(),
+            },
+            Source::Ignored { kind } => Self::Ignored { kind },
+            Source::FolderChanged { id, folder } => Self::FolderChanged { id, folder },
+            Source::FolderOrderChanged { order } => Self::FolderOrderChanged { order },
+        }
+    }
+}
+
+impl From<mono_proto_types::dto::UpdateBatchDto> for UpdateBatchDto {
+    fn from(batch: mono_proto_types::dto::UpdateBatchDto) -> Self {
+        Self {
+            account_generation: batch.account_generation,
+            batch_id: batch.batch_id,
+            events: batch.events.into_iter().map(Into::into).collect(),
+            cursor_after: batch.cursor_after,
+            channel_pts_after: batch.channel_pts_after,
+        }
+    }
 }
 
 #[derive(uniffi::Record)]

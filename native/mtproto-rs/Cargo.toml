@@ -7,6 +7,9 @@ license = "GPL-3.0-only"
 description = "UniFFI MTProto bridge for Monogram"
 publish = false
 
+[lints]
+workspace = true
+
 [lib]
 name = "monogram_mtproto"
 crate-type = ["cdylib", "rlib"]

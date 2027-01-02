@@ -1,0 +1,4 @@
+# Nested futures sum along the await chain, so the 16 KiB default is too
+# large for Android thread stacks. Flag at 4 KiB; Box::pin only the
+# futures that are actually large.
+future-size-threshold = 4096

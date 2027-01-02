@@ -7,6 +7,9 @@ license = "MPL-2.0"
 description = "UniFFI tree-sitter markup bridge for Monogram (Telegram markdown, code highlight, math spans)"
 publish = false
 
+[lints]
+workspace = true
+
 [lib]
 name = "monogram_markup"
 crate-type = ["cdylib", "rlib"]

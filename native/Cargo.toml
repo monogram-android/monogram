@@ -2,6 +2,9 @@
 resolver = "3"
 members = ["mtproto-rs", "markup-rs"]
 
+[workspace.lints.clippy]
+large_futures = "warn"
+
 [profile.release]
 opt-level = "z"
 lto = true
